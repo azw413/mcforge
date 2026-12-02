@@ -462,13 +462,27 @@ fn build_file_header(container: &Container, image: &ElfImage) -> FileHeader {
 
 fn build_section_header(section: &Section, plan: &PlannedSection) -> SectionHeader {
     // sh_type: prefer the captured raw value when present; else map
-    // from the neutral kind.
-    let sh_type = section.raw_sh_type.unwrap_or_else(|| match section.kind {
-        SectionKind::Text | SectionKind::Data | SectionKind::Rodata => elf::SHT_PROGBITS,
-        SectionKind::Bss => elf::SHT_NOBITS,
-        SectionKind::Debug => elf::SHT_PROGBITS,
-        SectionKind::Other => elf::SHT_PROGBITS,
-    });
+    // from the neutral kind. Exception: a copied source `.shstrtab`
+    // is demoted to PROGBITS. This writer regenerates the section
+    // header string table itself (`write_shstrtab`), so the source
+    // copy is dead weight carried only to keep source section
+    // indices stable (sh_link/sh_info references depend on them).
+    // Emitted as a second SHT_STRTAB it makes the output unreadable
+    // for `object::write::elf::Builder::read` — which accepts only
+    // the single e_shstrndx-referenced table — so downstream tools
+    // (a downstream tool's output re-read by a downstream tool) fail
+    // with "Unsupported SHT_STRTAB section". As PROGBITS the bytes
+    // are inert and the file round-trips.
+    let sh_type = if section.name == ".shstrtab" {
+        elf::SHT_PROGBITS
+    } else {
+        section.raw_sh_type.unwrap_or_else(|| match section.kind {
+            SectionKind::Text | SectionKind::Data | SectionKind::Rodata => elf::SHT_PROGBITS,
+            SectionKind::Bss => elf::SHT_NOBITS,
+            SectionKind::Debug => elf::SHT_PROGBITS,
+            SectionKind::Other => elf::SHT_PROGBITS,
+        })
+    };
     let sh_flags = match section.flags {
         Some(crate::container::SectionFlags::Elf { sh_flags }) => sh_flags,
         None => default_sh_flags_for_kind(section.kind),

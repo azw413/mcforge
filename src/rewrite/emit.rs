@@ -148,7 +148,7 @@ fn emit_instruction<I: Isa>(
     let is_relocatable = container.is_some_and(|c| {
         matches!(c.kind, crate::container::ContainerKind::Relocatable)
     });
-    if !(is_relocatable && reloc.is_some()) {
+    if !(is_relocatable && reloc.is_some()) && instr_layout.strategy == EmitStrategy::Normal {
         if let Some(raw) =
             verbatim_bytes::<I>(instruction, instr_layout.address, block_addresses, container)
         {
@@ -180,6 +180,22 @@ fn emit_instruction<I: Isa>(
             // branch's target.
             let operands_template = lower_operands_with_placeholder::<I>(instruction);
             let out = I::encode_widened_conditional(
+                instruction.mnemonic,
+                &operands_template,
+                instr_layout.address,
+                target_address,
+            )
+            .map_err(|e| EmitError::Encode(format!("{e:?}")))?;
+            output.bytes.extend_from_slice(&out.bytes);
+        }
+        EmitStrategy::WidenedPcRelData => {
+            let target = instruction
+                .pc_relative_target()
+                .ok_or(EmitError::MissingWideningTarget)?;
+            let target_address =
+                crate::rewrite::layout::resolve_target(target, block_addresses, container)?;
+            let operands_template = lower_operands_with_placeholder::<I>(instruction);
+            let out = I::encode_widened_pcrel_data(
                 instruction.mnemonic,
                 &operands_template,
                 instr_layout.address,

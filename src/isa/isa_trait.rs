@@ -147,6 +147,33 @@ pub trait Isa: 'static + Sized + Debug {
     /// inner unconditional branch.
     fn widened_conditional_range() -> i64;
 
+    /// Whether a byte-granular PC-relative *data* address
+    /// mnemonic (AArch64 `adr`, ±1 MiB) can be widened into a
+    /// longer-reach sequence (`adrp` + `add`, ±4 GiB) when the
+    /// layout pass moves it out of range of its target. Unlike
+    /// a conditional branch there is no inverse condition to
+    /// skip over — the widening rewrites the addressing form
+    /// itself. Default `false` (ISAs without such a form never
+    /// widen; an out-of-range operand stays a hard
+    /// `DisplacementTooLarge`).
+    fn is_widenable_pcrel_data(_mnemonic: Self::Mnemonic) -> bool {
+        false
+    }
+
+    /// Encoded byte size of the widened PC-relative-data
+    /// sequence. Only meaningful when
+    /// [`is_widenable_pcrel_data`](Isa::is_widenable_pcrel_data)
+    /// holds.
+    fn widened_pcrel_data_size() -> u64 {
+        8
+    }
+
+    /// Effective half-range of the widened PC-relative-data
+    /// sequence's page-reach.
+    fn widened_pcrel_data_range() -> i64 {
+        i64::MAX
+    }
+
     // --- Encoding ------------------------------------------
 
     /// Encode an instruction at `address`.
@@ -169,6 +196,30 @@ pub trait Isa: 'static + Sized + Debug {
         here: u64,
         far_target: u64,
     ) -> Result<IsaEncodeOutput, Self::EncodeError>;
+
+    /// Encode a widened PC-relative data-address sequence:
+    ///
+    /// ```text
+    ///   adrp <rd>, <far_target page>
+    ///   add  <rd>, <rd>, #<far_target page-offset>
+    /// ```
+    ///
+    /// `operands_template` carries the original instruction's
+    /// operands with the register in slot 0; the PC-relative
+    /// target operand is a placeholder — implementations use
+    /// `far_target` instead. Only called for mnemonics where
+    /// [`is_widenable_pcrel_data`](Isa::is_widenable_pcrel_data)
+    /// holds; the default panics, mirroring the expectation
+    /// that the layout pass never selects the strategy then.
+    fn encode_widened_pcrel_data(
+        mnemonic: Self::Mnemonic,
+        operands_template: &[Self::Operand],
+        here: u64,
+        far_target: u64,
+    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
+        let _ = (mnemonic, operands_template, here, far_target);
+        unimplemented!("encode_widened_pcrel_data: ISA has no widenable PC-relative data form")
+    }
 
     // --- Relocation mapping --------------------------------
 

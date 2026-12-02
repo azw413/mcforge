@@ -152,6 +152,62 @@ impl Isa for Aarch64Isa {
         Ok(IsaEncodeOutput { bytes })
     }
 
+    fn is_widenable_pcrel_data(mnemonic: Self::Mnemonic) -> bool {
+        mnemonic == Aarch64Mnemonic::Adr
+    }
+
+    fn widened_pcrel_data_size() -> u64 {
+        // adrp + add
+        8
+    }
+
+    fn widened_pcrel_data_range() -> i64 {
+        // adrp: signed imm21 page count (±2^20 pages) scaled by
+        // 4096 → ±2^32 bytes; the trailing add covers the
+        // within-page offset exactly.
+        1i64 << 32
+    }
+
+    fn encode_widened_pcrel_data(
+        mnemonic: Self::Mnemonic,
+        operands_template: &[Self::Operand],
+        here: u64,
+        far_target: u64,
+    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
+        assert!(
+            mnemonic == Aarch64Mnemonic::Adr,
+            "widened PC-relative data encoding only applies to adr"
+        );
+        // The original adr is `adr <Xd>, <target>` — the
+        // destination register is operand 0. Reuse it verbatim
+        // so the widened sequence writes the same register.
+        let register = operands_template
+            .first()
+            .filter(|o| matches!(o, DecodedOperand::Register(_)))
+            .cloned()
+            .expect("adr operands_template missing destination register");
+        let page = far_target & !0xfff;
+        let page_offset = (far_target & 0xfff) as i64;
+        let adrp_word = encode_instruction(&InstructionTemplate {
+            address: here,
+            mnemonic: Aarch64Mnemonic::Adrp,
+            operands: vec![register.clone(), DecodedOperand::PageTarget(page)],
+        })?;
+        let add_word = encode_instruction(&InstructionTemplate {
+            address: here.wrapping_add(4),
+            mnemonic: Aarch64Mnemonic::Add,
+            operands: vec![
+                register.clone(),
+                register,
+                DecodedOperand::Immediate(page_offset),
+            ],
+        })?;
+        let mut bytes = Vec::with_capacity(8);
+        bytes.extend_from_slice(&adrp_word.to_le_bytes());
+        bytes.extend_from_slice(&add_word.to_le_bytes());
+        Ok(IsaEncodeOutput { bytes })
+    }
+
     fn relocation_kind_for(
         mnemonic: Self::Mnemonic,
         kind: PcRelKind,

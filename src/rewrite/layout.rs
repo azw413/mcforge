@@ -22,6 +22,14 @@ pub enum EmitStrategy {
     /// .Lskip:
     /// ```
     InvertedConditional,
+    /// Widen a byte-granular PC-relative data address
+    /// (AArch64 `adr`, ±1 MiB) into a page-reach sequence:
+    ///
+    /// ```text
+    /// adrp <rd>, <far_target page>
+    /// add  <rd>, <rd>, #<far_target page-offset>
+    /// ```
+    WidenedPcRelData,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -239,6 +247,12 @@ fn widen_out_of_range<I: Isa>(
                         instruction_layouts[block_index][instr_index].size =
                             I::widened_conditional_size();
                         grew = true;
+                    } else if I::is_widenable_pcrel_data(instr.mnemonic) {
+                        instruction_layouts[block_index][instr_index].strategy =
+                            EmitStrategy::WidenedPcRelData;
+                        instruction_layouts[block_index][instr_index].size =
+                            I::widened_pcrel_data_size();
+                        grew = true;
                     } else if size_probe {
                         // Size probe: an out-of-range unconditional branch doesn't
                         // change size, and the probe base is unrelated to the final
@@ -253,7 +267,7 @@ fn widen_out_of_range<I: Isa>(
                         });
                     }
                 }
-                EmitStrategy::InvertedConditional => {
+                EmitStrategy::InvertedConditional | EmitStrategy::WidenedPcRelData => {
                     if size_probe {
                         continue;
                     }
@@ -277,6 +291,7 @@ pub(crate) fn effective_range<I: Isa>(
     match strategy {
         EmitStrategy::Normal => I::pcrel_range_bytes(mnemonic),
         EmitStrategy::InvertedConditional => Some(I::widened_conditional_range()),
+        EmitStrategy::WidenedPcRelData => Some(I::widened_pcrel_data_range()),
     }
 }
 

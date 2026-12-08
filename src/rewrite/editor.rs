@@ -7,8 +7,8 @@
 //! six-step ceremony to three:
 //!
 //! ```ignore
-//! use armv8_encode::container::Container;
-//! use armv8_encode::rewrite::{Target, TextEditor};
+//! use mcforge::container::Container;
+//! use mcforge::rewrite::{Target, TextEditor};
 //!
 //! let bytes = std::fs::read("libgreet.so")?;
 //! let container = Container::from_bytes(&bytes)?;
@@ -121,6 +121,19 @@ pub enum TextEditorError {
     /// populated. This indicates a reader bug; production paths
     /// always populate it for ET_DYN/ET_EXEC inputs.
     AppendMissingElfImage,
+    /// [`BinaryState::set_appended_section_names`] was given a name
+    /// that can't be written into the output.
+    InvalidAppendedName(String),
+    /// An operation this editor doesn't support on PE yet (see
+    /// `PeAppendedSection.md` for what's planned).
+    PeUnsupported(String),
+    /// Appended code on PE x64 contains a call but has no exception-table
+    /// (`.pdata`) entry: it wasn't copied from a function whose unwind
+    /// information could be shared (e.g. it was built from scratch). If an
+    /// exception unwound through it, the process would terminate.
+    PeAppendNeedsUnwindInfo { name: String },
+    /// A function can't be moved safely; `reason` says why.
+    CannotRelocateFunction { address: u64, reason: String },
     /// An appended function's body emitted one or more relocations
     /// that the appended-segment writer can't yet apply. Defined and
     /// PLT-stubbed references are *folded* to a resolved displacement at
@@ -268,6 +281,17 @@ impl std::fmt::Display for TextEditorError {
                 write!(f, "section {name:?} is not text-kind; cannot disassemble")
             }
             Self::SymbolNotFound(name) => write!(f, "no symbol named {name:?}"),
+            Self::InvalidAppendedName(msg) => write!(f, "invalid appended name: {msg}"),
+            Self::PeUnsupported(what) => write!(f, "not supported on PE yet: {what}"),
+            Self::PeAppendNeedsUnwindInfo { name } => write!(
+                f,
+                "appended function {name:?} contains a call but has no unwind \
+                 information (only code moved from a function with shareable \
+                 unwind data gets it)"
+            ),
+            Self::CannotRelocateFunction { address, reason } => {
+                write!(f, "can't move the function at {address:#x}: {reason}")
+            }
             Self::Disassemble(err) => write!(f, "disassembly failed: {err:?}"),
             Self::DisassembleArmv7(msg) => write!(f, "armv7 disassembly failed: {msg}"),
             Self::DisassembleX86(msg) => write!(f, "x86 disassembly failed: {msg}"),
@@ -472,6 +496,139 @@ fn commit_lifted_any(
         LiftedTextSectionAny::Arm(s) => commit_lifted_section(s, container),
         LiftedTextSectionAny::X86(s) => commit_lifted_x86(s, container),
     }
+}
+
+/// Per-function PE bookkeeping, collected at append time.
+#[derive(Default)]
+struct PeFixups {
+    base_relocs: Vec<crate::container::PeBaseReloc>,
+    runtime_functions: Vec<crate::container::PeRuntimeFunction>,
+}
+
+/// Exception-handler symbols whose data is position-independent relative
+/// to the function start (GCC's C++ and C SEH personalities: the LSDA's
+/// call sites and landing pads are offsets from the function start).
+const SHAREABLE_HANDLERS: &[&str] = &[
+    "__gxx_personality_seh0",
+    "__gcc_personality_seh0",
+    "_GCC_specific_handler",
+];
+
+/// The exception-table entry for the moved copy of source entry `rf`,
+/// sharing its `UNWIND_INFO`, or why it can't be shared. `copied` lists
+/// (source address, source size, new address, layout size) per copied
+/// instruction.
+///
+/// Sharing is valid when every offset the unwind data refers to is
+/// unchanged in the copy: the prologue for unwind codes (version 1); the
+/// whole function for version 2 (epilog codes count from the end) and for
+/// handlers, whose data locates call sites and landing pads by offset.
+/// Handlers with absolute code addresses in their data (MSVC's) aren't
+/// supported yet, nor is chained unwind info.
+fn share_unwind_info(
+    image: &crate::container::PeImage,
+    container: &Container,
+    rf: &crate::container::PeRuntimeFunction,
+    copied: &[(u64, u64, u64, u64)],
+) -> Result<crate::container::PeRuntimeFunction, String> {
+    let base = image.image_base;
+    let (begin, end) = (base + rf.begin as u64, base + rf.end as u64);
+    let mut inside: Vec<_> = copied.iter().filter(|c| c.0 >= begin && c.0 < end).copied().collect();
+    inside.sort_unstable();
+    let covered: u64 = inside.iter().map(|c| c.1).sum();
+    if inside.first().map(|c| c.0) != Some(begin) || covered != end - begin {
+        return Err(format!(
+            "only part of the code covered by its exception-table entry ({begin:#x}..{end:#x}) is moved"
+        ));
+    }
+    let info = image
+        .unwind_info(rf.unwind_info)
+        .ok_or_else(|| format!("unreadable unwind info at RVA {:#x}", rf.unwind_info))?;
+    if info.chained {
+        return Err("chained unwind info isn't supported yet".into());
+    }
+    if let Some(handler) = info.handler {
+        let name = container
+            .symbols
+            .iter()
+            .find(|s| s.address == base + handler as u64 && !s.name.is_empty())
+            .map(|s| s.name.as_str());
+        if !name.is_some_and(|n| SHAREABLE_HANDLERS.contains(&n)) {
+            return Err(format!(
+                "its exception handler ({}) may hold absolute code addresses, which \
+                 aren't rewritten yet",
+                name.unwrap_or("unknown")
+            ));
+        }
+    }
+
+    let new_begin = inside[0].2;
+    let strict = info.handler.is_some() || info.version >= 2;
+    for &(source, len, new, size) in &inside {
+        let offset = source - begin;
+        if (strict || offset < info.prolog_size as u64) && (new - new_begin != offset || size != len) {
+            return Err(format!(
+                "its layout changed at {source:#x} (a short branch re-encoded as rel32?), so \
+                 its {} no longer matches",
+                if strict { "exception data" } else { "prologue unwind codes" },
+            ));
+        }
+    }
+    let new_end = inside.iter().map(|c| c.2 + c.3).max().unwrap();
+    let rva = |va: u64| u32::try_from(va - base).map_err(|_| "copy is outside the image".to_string());
+    Ok(crate::container::PeRuntimeFunction {
+        begin: rva(new_begin)?,
+        end: rva(new_end)?,
+        unwind_info: rf.unwind_info,
+    })
+}
+
+/// PE commit with appended code or data: one new executable section after
+/// every existing one, written by
+/// [`pe_writer::write_with_appended_section`](crate::container::pe_writer::write_with_appended_section),
+/// carrying the base relocations recorded for the appended bytes. `updated`
+/// already holds the lifted-text edits (e.g. trampolines).
+/// `queued_unsupported` names any queued operation PE can't do yet.
+fn commit_pe_append(
+    section_name: &str,
+    queued_unsupported: Option<&str>,
+    section_overrides: &[(usize, Vec<u8>)],
+    mut updated: Container,
+    appended: AppendedFunctionsState,
+) -> Result<Vec<u8>, TextEditorError> {
+    use crate::container::pe_writer;
+
+    let unsupported = queued_unsupported
+        .or_else(|| (!appended.exports.is_empty()).then_some("exported functions"));
+    if let Some(what) = unsupported {
+        return Err(TextEditorError::PeUnsupported(what.to_string()));
+    }
+    for (index, bytes) in section_overrides {
+        updated.sections[*index].bytes = bytes.clone();
+    }
+    if appended.bytes.is_empty() {
+        return pe_writer::write(&updated).map_err(TextEditorError::from);
+    }
+
+    let section = pe_writer::PeAppendedSection {
+        name: section_name.to_string(),
+        bytes: appended.bytes,
+        characteristics: pe_writer::CODE_SECTION_CHARACTERISTICS,
+        base_relocs: appended.pe_base_relocs,
+        runtime_functions: appended.pe_runtime_functions,
+    };
+    let out = pe_writer::write_with_appended_section(&updated, &section)?;
+    let image_base = updated.pe_image.as_ref().map_or(0, |i| i.image_base);
+    if image_base + out.rva as u64 != appended.segment_vaddr {
+        return Err(TextEditorError::ContainerWrite(
+            crate::container::ContainerWriteError::PeLayout(format!(
+                "appended code was laid out for {:#x} but the section landed at {:#x}",
+                appended.segment_vaddr,
+                image_base + out.rva as u64,
+            )),
+        ));
+    }
+    Ok(out.bytes)
 }
 
 /// Emit a lifted fixed-width section as it should appear **after a `__TEXT`
@@ -715,6 +872,26 @@ impl X86LiftedTextSection {
     /// is written verbatim. `rel32` reaches ±2 GiB, so the appended segment is
     /// always in range. Use with [`BinaryEditor::prepare_text_patch`] (patch
     /// mode); the function's now-dead body past the 5 bytes is never executed.
+    /// Record raw `bytes` to overwrite at `address` at commit (patch mode),
+    /// e.g. `int3` fill over a moved function's dead body. Refuses overlap
+    /// with an existing patch.
+    pub fn add_patch(&mut self, address: u64, bytes: Vec<u8>) -> Result<(), TextEditorError> {
+        let end = address + bytes.len() as u64;
+        if let Some((at, existing)) = self
+            .patches
+            .iter()
+            .find(|(at, existing)| address < at + existing.len() as u64 && *at < end)
+        {
+            return Err(TextEditorError::X86Encode(format!(
+                "patch at {address:#x} ({} bytes) overlaps the patch at {at:#x} ({} bytes)",
+                bytes.len(),
+                existing.len()
+            )));
+        }
+        self.patches.push((address, bytes));
+        Ok(())
+    }
+
     pub fn add_trampoline(&mut self, entry: u64, target: u64) -> Result<(), TextEditorError> {
         let instr = iced_x86::Instruction::with_branch(iced_x86::Code::Jmp_rel32_64, target)
             .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
@@ -723,6 +900,17 @@ impl X86LiftedTextSection {
         self.patches.push((entry, bytes));
         Ok(())
     }
+}
+
+/// Options for [`BinaryEditor::relocate_function`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RelocateOptions {
+    /// Fill the original body after the trampoline with `int3`, so the
+    /// original code is gone from the output. Refused if anything else
+    /// refers into the body (a branch from another function, an export, or
+    /// a base-relocated pointer). Without it, the body is left in place,
+    /// which keeps such references working.
+    pub scrub_original: bool,
 }
 
 /// High-level editor for an ELF/Mach-O binary.
@@ -867,32 +1055,12 @@ pub struct BinaryState {
     /// uniform-shift growth geometry `(growth_point, delta)`. Commit
     /// routes to [`Self::build_grown_macho`] when this is set.
     pending_text_grow: Option<(u64, u64)>,
-    /// Section-header names given to the appended ELF segments. Set via
-    /// [`Self::set_appended_section_names`].
+    /// Names given to the appended segments/sections. Random per editor
+    /// unless set via [`Self::set_appended_section_names`].
     appended_names: AppendedSectionNames,
 }
 
-/// Section-header names for the segments an ELF commit appends: the
-/// R-X code (+ read-only data) segment and the separate R-W segment of
-/// [`BinaryState::add_writable_data`]. The loader ignores section
-/// names, so callers that don't want the defaults to identify the tool
-/// can pick anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppendedSectionNames {
-    /// Name of the appended code segment's section.
-    pub code: String,
-    /// Name of the appended writable segment's section.
-    pub writable: String,
-}
-
-impl Default for AppendedSectionNames {
-    fn default() -> Self {
-        Self {
-            code: ".text.armv8_encode_appended".to_string(),
-            writable: ".data.armv8_encode_writable".to_string(),
-        }
-    }
-}
+pub use crate::container::AppendedSectionNames;
 
 /// Opaque handle to a reserved text-space region. Passed back to the
 /// region-scoped placement methods. `Copy` so it composes with the
@@ -1177,6 +1345,13 @@ struct AppendedFunctionsState {
     /// reconstructed (including alignment padding) from offsets
     /// alone. Empty until the first `add_function` / `add_data`.
     items: Vec<RetainedAppend>,
+    /// PE only: base relocations for absolute addresses inside the
+    /// appended bytes (e.g. a moved function's `movabs` of a global),
+    /// passed to the PE writer at commit.
+    pe_base_relocs: Vec<crate::container::PeBaseReloc>,
+    /// PE x64 only: exception-table entries for appended code (moved
+    /// functions sharing their original unwind information).
+    pe_runtime_functions: Vec<crate::container::PeRuntimeFunction>,
 }
 
 impl AppendedFunctionsState {
@@ -1469,7 +1644,7 @@ impl BinaryEditor {
                 macho_raw_byte_overrides: Vec::new(),
                 reserved_text_region: None,
                 pending_text_grow: None,
-                appended_names: AppendedSectionNames::default(),
+                appended_names: AppendedSectionNames::random(),
             },
             text: None,
         })
@@ -1614,6 +1789,221 @@ impl BinaryEditor {
             overlays: Vec::new(),
         }));
         Ok(undecodable)
+    }
+
+    /// Move the x86-64 function at `entry` into the appended code region and
+    /// patch a `jmp` trampoline over its original entry, so every existing
+    /// caller, function pointer and export reaches the copy. Returns the
+    /// copy's symbol.
+    ///
+    /// The function's extent comes from its exception-table entry (PE) or a
+    /// sized symbol; the whole extent is moved, landing pads included. On
+    /// PE the copy gets base relocations and, when its unwind information
+    /// can be shared, an exception-table entry (see
+    /// [`BinaryState::add_function_from_plan`]).
+    ///
+    /// **Jump tables** (`switch`) are recognised (see
+    /// [`crate::isa::x86::jump_table`]) and cloned into the appended region
+    /// with entries for the copy, and the copy's table references point at
+    /// the clone — so the moved function dispatches into itself. Not yet on
+    /// Mach-O.
+    ///
+    /// With [`RelocateOptions::scrub_original`], the original body after the
+    /// trampoline is filled with `int3`, provided nothing else refers into it.
+    ///
+    /// Refused, before anything changes, with
+    /// [`TextEditorError::CannotRelocateFunction`] when: the extent is
+    /// unknown or shorter than the 5-byte trampoline; the bytes don't decode
+    /// exactly up to the end; an indirect jump isn't a recognised jump table
+    /// (or a tail call through a RIP-relative pointer slot); a jump-table
+    /// entry lands outside the function or mid-instruction; scrubbing was
+    /// asked for but something refers into the body; or a different text
+    /// section is already lifted for editing. Further refusals come from the
+    /// append itself (e.g. unwind information that can't be shared for a
+    /// function that calls).
+    pub fn relocate_function(
+        &mut self,
+        entry: u64,
+        options: RelocateOptions,
+    ) -> Result<SymbolId, TextEditorError> {
+        use crate::isa::x86::jump_table::find_jump_tables;
+        use crate::isa::x86::X86Isa;
+        use iced_x86::{Mnemonic, OpKind};
+        let refuse = |reason: String| TextEditorError::CannotRelocateFunction { address: entry, reason };
+
+        let container = &self.binary.container;
+        if container.architecture != Architecture::X86_64 {
+            return Err(refuse("only x86-64 is supported so far".into()));
+        }
+        let end = self.binary.function_extent(entry).ok_or_else(|| {
+            refuse("its extent is unknown (no exception-table entry or sized symbol)".into())
+        })?;
+        if end < entry + 5 {
+            return Err(refuse("it's shorter than the 5-byte trampoline".into()));
+        }
+        let section = container
+            .section_for_address(entry)
+            .map(|id| container.section(id))
+            .ok_or_else(|| refuse("it isn't in any section".into()))?;
+        let section_id = section.id;
+        let section_name = section.name.clone();
+        let start = (entry - section.address) as usize;
+        let stop = usize::try_from(end - section.address)
+            .ok()
+            .filter(|&stop| stop <= section.bytes.len())
+            .ok_or_else(|| refuse("its extent runs past its section".into()))?;
+        let code = &section.bytes[start..stop];
+
+        let mut instructions = Vec::new();
+        let mut offset = 0;
+        let mut dispatches = false;
+        while offset < code.len() {
+            let address = entry + offset as u64;
+            let insn = X86Isa::decode(address, &code[offset..])
+                .ok_or_else(|| refuse(format!("the bytes at {address:#x} don't decode")))?;
+            if insn.mnemonic() == Mnemonic::Jmp && insn.operands.is_empty() {
+                match insn.instr.op0_kind() {
+                    OpKind::Register => dispatches = true, // a jump table, checked below
+                    OpKind::Memory if insn.instr.is_ip_rel_memory_operand() => {} // tail call via a slot
+                    _ => {
+                        return Err(refuse(format!(
+                            "it contains an indirect jump through memory at {address:#x}, \
+                             which isn't supported"
+                        )))
+                    }
+                }
+            }
+            offset += insn.size_bytes() as usize;
+            instructions.push(insn);
+        }
+        if offset != code.len() {
+            return Err(refuse("its last instruction runs past its end".into()));
+        }
+
+        let tables = if dispatches {
+            if container.format == crate::container::BinaryFormat::Macho {
+                return Err(refuse("jump tables in moved code aren't supported on Mach-O yet".into()));
+            }
+            let image_base = container.pe_image.as_ref().map(|i| i.image_base);
+            let read_u32 = |va: u64| {
+                let section = container.section(container.section_for_address(va)?);
+                let at = usize::try_from(va - section.address).ok()?;
+                Some(u32::from_le_bytes(section.bytes.get(at..at + 4)?.try_into().ok()?))
+            };
+            let tables = find_jump_tables(&instructions, image_base, read_u32).map_err(&refuse)?;
+            let boundaries: std::collections::HashSet<u64> = instructions.iter().map(|i| i.address).collect();
+            for table in &tables {
+                if let Some(bad) = table.targets.iter().find(|t| !boundaries.contains(t)) {
+                    return Err(refuse(format!(
+                        "the jump table at {:#x} has an entry ({bad:#x}) outside the function \
+                         or mid-instruction",
+                        table.table
+                    )));
+                }
+            }
+            tables
+        } else {
+            Vec::new()
+        };
+
+        match &self.text {
+            None => {}
+            Some(LiftedTextSectionAny::X86(t)) if t.section_id == section_id && t.instructions.is_empty() => {}
+            Some(_) => {
+                return Err(refuse(
+                    "another text section is already lifted for editing (relocation \
+                     patches the original in byte-patch mode)"
+                        .into(),
+                ))
+            }
+        }
+        if options.scrub_original {
+            if let Some(reason) = self.binary.interior_reference(entry, end) {
+                return Err(refuse(format!("can't scrub the original: {reason}")));
+            }
+        }
+
+        let name = container
+            .symbols
+            .iter()
+            .find(|s| s.address == entry && !s.name.is_empty() && !s.is_undefined)
+            .map_or_else(|| format!("sub_{entry:x}"), |s| s.name.clone());
+        let cfg = build_cfg(&instructions);
+        let plan = RewritePlanGeneric::<X86Isa>::lift_from_decoded_with_container(
+            &cfg,
+            &instructions,
+            container,
+        );
+        // The copy keeps its table references pointing at the original table
+        // for now; they're fixed-size RIP-relative/disp32 encodings, so the
+        // layout doesn't depend on where the clone goes.
+        let copy = self
+            .binary
+            .add_function_from_plan(&format!("{name}_moved"), plan.clone())?;
+        let copy_address = self.binary.symbol_address(copy);
+
+        if !tables.is_empty() {
+            // Where each original instruction landed in the copy (the same
+            // deterministic layout the append just emitted).
+            let layout = lay_out(&plan, copy_address, Some(&self.binary.container))?;
+            let mut moved_to = std::collections::HashMap::new();
+            for (block, placed) in plan.blocks.iter().zip(&layout.instruction_layouts) {
+                for (op, at) in block.ops.iter().zip(placed) {
+                    if let RewriteOp::Instruction(insn) = op {
+                        if let Some(source) = insn.original_address {
+                            moved_to.insert(source, at.address);
+                        }
+                    }
+                }
+            }
+            for (index, table) in tables.iter().enumerate() {
+                // The clone goes right after everything appended so far.
+                let clone = self.binary.pending_append_vaddr(4)?;
+                let mut entries = Vec::with_capacity(table.targets.len() * 4);
+                for target in &table.targets {
+                    let entry_bytes = table
+                        .encode_entry(clone, moved_to[target])
+                        .ok_or_else(|| refuse(format!("jump-table entry for {target:#x} is out of range")))?;
+                    entries.extend_from_slice(&entry_bytes);
+                }
+                let clone_symbol = self.binary.add_data(&format!("{name}_moved.jt{index}"), &entries, 4)?;
+                debug_assert_eq!(self.binary.symbol_address(clone_symbol), clone);
+
+                for reference in &table.references {
+                    let source = instructions
+                        .iter()
+                        .find(|i| i.address == *reference)
+                        .expect("reference is one of the function's instructions");
+                    let mut retargeted = source.instr;
+                    let displacement = match table.kind {
+                        crate::isa::x86::jump_table::JumpTableKind::TableRelative => clone,
+                        crate::isa::x86::jump_table::JumpTableKind::ImageRelative { image_base } => {
+                            clone - image_base
+                        }
+                    };
+                    retargeted.set_memory_displacement64(displacement);
+                    let at = moved_to[reference];
+                    let bytes = x86::encode_instruction(&retargeted, at, x86::Bitness::Bits64)
+                        .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
+                    if bytes.len() as u64 != source.size_bytes() {
+                        return Err(TextEditorError::X86Encode(format!(
+                            "retargeting the jump-table reference at {reference:#x} changed its size"
+                        )));
+                    }
+                    self.binary.overwrite_appended(at, &bytes)?;
+                }
+            }
+        }
+
+        if self.text.is_none() {
+            self.prepare_text_patch(&section_name)?;
+        }
+        let text = self.text.as_mut().and_then(|t| t.x86_mut()).expect("x86 patch section");
+        text.add_trampoline(entry, copy_address)?;
+        if options.scrub_original && end > entry + 5 {
+            text.add_patch(entry + 5, vec![0xcc; (end - entry - 5) as usize])?;
+        }
+        Ok(copy)
     }
 
     /// Prepare an x86/x86-64 text section for **byte-patch mode**: record its
@@ -1837,7 +2227,7 @@ impl BinaryEditor {
         let block_sizes: Vec<u64> = plan
             .blocks
             .iter()
-            .map(|b| b.ops.iter().map(|op| op.source_byte_size()).sum())
+            .map(|b| b.ops.iter().map(|op| op.layout_byte_size()).sum())
             .collect();
         if block_sizes.iter().any(|&s| s == 0) {
             return Ok(None);
@@ -2135,11 +2525,24 @@ impl BinaryState {
         self.no_new_segments = true;
     }
 
-    /// Name the sections of the segments an ELF commit appends
-    /// (defaults: [`AppendedSectionNames::default`]). Mach-O output is
-    /// unaffected.
-    pub fn set_appended_section_names(&mut self, names: AppendedSectionNames) {
+    /// Name the segments and sections a commit appends, for ELF and
+    /// Mach-O output. Without this call each editor uses a fresh
+    /// [`AppendedSectionNames::random`] set, so no fixed name marks
+    /// rewritten binaries; set names explicitly for reproducible output.
+    /// Fails if a name is empty, contains NUL, or (Mach-O) exceeds 16
+    /// bytes.
+    pub fn set_appended_section_names(
+        &mut self,
+        names: AppendedSectionNames,
+    ) -> Result<(), TextEditorError> {
+        names.validate().map_err(TextEditorError::InvalidAppendedName)?;
         self.appended_names = names;
+        Ok(())
+    }
+
+    /// The names this editor will give appended segments/sections.
+    pub fn appended_section_names(&self) -> &AppendedSectionNames {
+        &self.appended_names
     }
 
     /// Stage a freshly-serialised `LC_DYLD_CHAINED_FIXUPS`
@@ -2436,9 +2839,21 @@ impl BinaryState {
                 let aligned = (max_input_vaddr + GAP + PAGE - 1) & !(PAGE - 1);
                 Ok(aligned.max(PAGE))
             }
-            // PE append-segment placement is not implemented yet.
+            // PE: one new section after every existing one. The writer
+            // places it at exactly this RVA.
             crate::container::BinaryFormat::Pe => {
-                Err(TextEditorError::AppendUnsupportedKind(self.container.kind))
+                let image = self
+                    .container
+                    .pe_image
+                    .as_ref()
+                    .ok_or(TextEditorError::AppendUnsupportedKind(self.container.kind))?;
+                if self.appended_writable.is_some() {
+                    return Err(TextEditorError::PeUnsupported(
+                        "writable appended data".into(),
+                    ));
+                }
+                let rva = crate::container::pe_writer::appended_section_rva(image)?;
+                Ok(image.image_base + rva as u64)
             }
         }
     }
@@ -2536,6 +2951,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         let id = RegionId(0);
         self.reserved_text_region = Some((id, plan.region()));
@@ -2601,6 +3018,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         Ok(())
     }
@@ -2656,6 +3075,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         let id = RegionId(0);
         self.reserved_text_region = Some((
@@ -3128,6 +3549,8 @@ impl BinaryState {
                 bytes: Vec::new(),
                 exports: Vec::new(),
                 items: Vec::new(),
+                pe_base_relocs: Vec::new(),
+                pe_runtime_functions: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -3161,6 +3584,13 @@ impl BinaryState {
 
         let layout = lay_out(&plan, function_vaddr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
+        let pe_fixups = match self.pe_appended_function_fixups(name, &plan, &layout, false) {
+            Ok(relocs) => relocs,
+            Err(err) => {
+                self.container.symbols.pop(); // roll back the provisional symbol
+                return Err(err);
+            }
+        };
 
         // Append to the cumulative segment buffer.
         let state = self.appended.get_or_insert(AppendedFunctionsState {
@@ -3168,6 +3598,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         // Retain the plan (ISA-erased) so the Mach-O commit fallback can
         // re-emit this function at a fresh base if the intra-`__TEXT` base
@@ -3177,6 +3609,8 @@ impl BinaryState {
             offset: cumulative_offset,
             plan: wrap_retained_plan(plan),
         });
+        state.pe_base_relocs.extend(pe_fixups.base_relocs);
+        state.pe_runtime_functions.extend(pe_fixups.runtime_functions);
         state.bytes.extend_from_slice(&output.bytes);
 
         Ok(symbol_id)
@@ -3197,6 +3631,18 @@ impl BinaryState {
         &mut self,
         name: &str,
         plan: RewritePlanGeneric<I>,
+    ) -> Result<SymbolId, TextEditorError> {
+        self.add_function_from_plan_impl(name, plan, false)
+    }
+
+    /// [`Self::add_function_from_plan`], where `own_unwind` says the caller
+    /// will register unwind information for the function itself (so the PE
+    /// guard against code that calls without any doesn't apply).
+    fn add_function_from_plan_impl<I: Isa>(
+        &mut self,
+        name: &str,
+        plan: RewritePlanGeneric<I>,
+        own_unwind: bool,
     ) -> Result<SymbolId, TextEditorError> {
         if plan.blocks.iter().all(|b| b.ops.is_empty()) {
             return Err(TextEditorError::EmptyFunction(name.to_string()));
@@ -3233,6 +3679,8 @@ impl BinaryState {
                 bytes: Vec::new(),
                 exports: Vec::new(),
                 items: Vec::new(),
+                pe_base_relocs: Vec::new(),
+                pe_runtime_functions: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -3254,6 +3702,13 @@ impl BinaryState {
 
         let layout = lay_out(&plan, function_vaddr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
+        let pe_fixups = match self.pe_appended_function_fixups(name, &plan, &layout, own_unwind) {
+            Ok(relocs) => relocs,
+            Err(err) => {
+                self.container.symbols.pop(); // roll back the provisional symbol
+                return Err(err);
+            }
+        };
         // The appended-segment writer copies `output.bytes` verbatim and emits
         // no dynamic relocations for them. Emit folds every *resolvable*
         // reference (intra-binary branches/calls and PLT-stubbed externals) to a
@@ -3277,6 +3732,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         // Retain the plan (ISA-erased) so the Mach-O commit fallback can
         // re-emit this function at a fresh base if the intra-`__TEXT` base
@@ -3286,9 +3743,263 @@ impl BinaryState {
             offset: cumulative_offset,
             plan: wrap_retained_plan(plan),
         });
+        state.pe_base_relocs.extend(pe_fixups.base_relocs);
+        state.pe_runtime_functions.extend(pe_fixups.runtime_functions);
         state.bytes.extend_from_slice(&output.bytes);
 
         Ok(symbol_id)
+    }
+
+    /// The IAT slot of the PE import called `name` (e.g. `"GetProcAddress"`):
+    /// the pointer the loader fills with the function's address. Call
+    /// through it with [`crate::isa::x86::call_through`]. `None` if the
+    /// image doesn't import it (or isn't PE).
+    pub fn pe_import_slot(&self, name: &str) -> Option<u64> {
+        self.container
+            .pe_image
+            .as_ref()?
+            .imports
+            .iter()
+            .find(|i| i.name.as_deref() == Some(name))
+            .map(|i| i.iat_address)
+    }
+
+    /// Append a new x86-64 function: `body` wrapped in a standard frame
+    /// ([`crate::isa::x86::X86Frame`]) — `sub rsp, N` on entry, `add rsp, N;
+    /// ret` at the end — with `locals` bytes of locals at `[rsp+32]` and the
+    /// 32-byte shadow space callees need. `rsp` is 16-byte aligned at calls.
+    ///
+    /// `body` runs on entry with the caller's arguments still in registers
+    /// and must fall through to the end (no `ret` of its own); the return
+    /// value is whatever it leaves in `rax`. Build it from
+    /// [`crate::isa::x86::synthesized`] instructions (`call_through`,
+    /// `lea_rip`, ...), branches, and position-independent `RewriteOp::Raw`
+    /// bytes.
+    ///
+    /// On PE x64 the frame's `UNWIND_INFO` is appended as data and the
+    /// function gets an exception-table entry, so it may call other code:
+    /// exceptions and stack walks unwind through it correctly.
+    pub fn add_x86_function(
+        &mut self,
+        name: &str,
+        locals: u32,
+        body: Vec<crate::rewrite::ir::RewriteOp<crate::isa::x86::X86Isa>>,
+    ) -> Result<SymbolId, TextEditorError> {
+        use crate::rewrite::ir::{RewriteBlock, RewriteOp};
+        if self.container.architecture != Architecture::X86_64 {
+            return Err(TextEditorError::X86Encode(
+                "add_x86_function needs an x86-64 container".into(),
+            ));
+        }
+        let frame = crate::isa::x86::X86Frame::new(locals).ok_or_else(|| {
+            TextEditorError::X86Encode(format!("{locals} bytes of locals is too large a frame"))
+        })?;
+        let mut ops = vec![RewriteOp::Raw(frame.prologue.clone())];
+        ops.extend(body);
+        ops.push(RewriteOp::Raw(frame.epilogue.clone()));
+        let plan = RewritePlanGeneric {
+            blocks: vec![RewriteBlock { id: crate::mc::BasicBlockId(0), ops }],
+        };
+        let symbol = self.add_function_from_plan_impl(name, plan, true)?;
+
+        let pe_x64 = self.container.pe_image.as_ref().and_then(|image| {
+            let amd64 = image.headers.as_ref()?.machine == crate::container::pe_image::PE_MACHINE_AMD64;
+            amd64.then_some(image.image_base)
+        });
+        if let Some(image_base) = pe_x64 {
+            let begin = self.symbol_address(symbol);
+            let end = begin + self.container.symbols[symbol.0].size;
+            let info = self.add_data(&format!("{name}.unwind"), &frame.unwind_info(), 4)?;
+            let info_address = self.symbol_address(info);
+            let rva = |va: u64| {
+                u32::try_from(va - image_base).map_err(|_| {
+                    TextEditorError::X86Encode("appended function is outside the image".into())
+                })
+            };
+            let entry = crate::container::PeRuntimeFunction {
+                begin: rva(begin)?,
+                end: rva(end)?,
+                unwind_info: rva(info_address)?,
+            };
+            self.appended
+                .as_mut()
+                .expect("function was just appended")
+                .pe_runtime_functions
+                .push(entry);
+        }
+        Ok(symbol)
+    }
+
+    /// Overwrite bytes already appended (at absolute `address`), e.g. to
+    /// retarget an instruction once the address it refers to is known. The
+    /// length can't change.
+    fn overwrite_appended(&mut self, address: u64, bytes: &[u8]) -> Result<(), TextEditorError> {
+        let state = self
+            .appended
+            .as_mut()
+            .ok_or_else(|| TextEditorError::X86Encode("nothing appended to overwrite".into()))?;
+        let at = address
+            .checked_sub(state.segment_vaddr)
+            .map(|o| o as usize)
+            .filter(|&o| o + bytes.len() <= state.bytes.len())
+            .ok_or_else(|| TextEditorError::X86Encode(format!("{address:#x} isn't in the appended bytes")))?;
+        state.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Why the body `(entry, end)` of a function can't be scrubbed, if
+    /// anything else refers into it: an export, a base-relocated pointer, or
+    /// a direct branch from another function (found by decoding every other
+    /// function: PE exception-table ranges, or sized function symbols).
+    /// Doesn't see jump tables of other functions.
+    fn interior_reference(&self, entry: u64, end: u64) -> Option<String> {
+        use crate::isa::x86::X86Isa;
+        let inside = |a: u64| a > entry && a < end;
+        let container = &self.container;
+        let read = |va: u64, len: usize| -> Option<&[u8]> {
+            let section = container.section(container.section_for_address(va)?);
+            let at = usize::try_from(va - section.address).ok()?;
+            section.bytes.get(at..at + len)
+        };
+
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        if let Some(image) = &container.pe_image {
+            if let Some(export) = image.exports.iter().find(|e| inside(e.address)) {
+                return Some(format!("export {:?} points into it", export.name.as_deref().unwrap_or("?")));
+            }
+            for reloc in image.base_relocs.iter().filter(|r| r.typ == crate::container::pe_writer::IMAGE_REL_BASED_DIR64) {
+                if let Some(value) = read(reloc.address, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())) {
+                    if inside(value) {
+                        return Some(format!("a pointer at {:#x} points into it", reloc.address));
+                    }
+                }
+            }
+            ranges.extend(image.runtime_functions.iter().map(|rf| {
+                (image.image_base + rf.begin as u64, image.image_base + rf.end as u64)
+            }));
+        } else {
+            ranges.extend(
+                container
+                    .symbols
+                    .iter()
+                    .filter(|s| s.kind == SymbolKind::Function && s.size > 0 && !s.is_undefined)
+                    .map(|s| (s.address, s.address + s.size)),
+            );
+        }
+        for (start, stop) in ranges.into_iter().filter(|&(a, b)| b <= entry || a >= end) {
+            let Some(code) = read(start, (stop - start) as usize) else { continue };
+            let mut offset = 0;
+            while offset < code.len() {
+                let Some(insn) = X86Isa::decode(start + offset as u64, &code[offset..]) else { break };
+                if let Some(crate::isa::x86::X86Operand::Branch(target)) = insn.operands.first() {
+                    if inside(*target) {
+                        return Some(format!("a branch at {:#x} jumps into it", insn.address));
+                    }
+                }
+                offset += insn.size_bytes() as usize;
+            }
+        }
+        None
+    }
+
+    /// End address of the function starting at `entry`: from its PE
+    /// exception-table entry, or else a defined symbol with a size.
+    fn function_extent(&self, entry: u64) -> Option<u64> {
+        if let Some(image) = &self.container.pe_image {
+            let rva = entry.checked_sub(image.image_base)?;
+            if let Some(rf) = image.runtime_functions.iter().find(|rf| rf.begin as u64 == rva) {
+                return Some(image.image_base + rf.end as u64);
+            }
+        }
+        self.container
+            .symbols
+            .iter()
+            .find(|s| s.address == entry && s.size > 0 && !s.is_undefined)
+            .map(|s| entry + s.size)
+    }
+
+    /// PE bookkeeping for an appended function laid out at `layout`. No-op
+    /// for ELF and Mach-O.
+    ///
+    /// - **Base relocations:** each op copied from the source keeps its
+    ///   bytes (the layout reserved its source size), so a relocation at
+    ///   `source + k` moves to `copy + k`.
+    /// - **Exception-table entries** (x64): a source entry fully covered by
+    ///   the copied ops gets a matching entry for the copy, sharing the
+    ///   original `UNWIND_INFO` — valid when the offsets that unwind data
+    ///   refers to are unchanged (see [`share_unwind_info`]).
+    /// - **Guard:** code containing a call needs an entry when the image
+    ///   has an exception table, or an exception unwinding through it would
+    ///   terminate the process. Without one the function is refused.
+    fn pe_appended_function_fixups<I: Isa>(
+        &self,
+        name: &str,
+        plan: &RewritePlanGeneric<I>,
+        layout: &crate::rewrite::layout::Layout,
+        own_unwind: bool,
+    ) -> Result<PeFixups, TextEditorError> {
+        let mut fixups = PeFixups::default();
+        let Some(image) = self.container.pe_image.as_ref() else {
+            return Ok(fixups);
+        };
+        let has_exception_table = image
+            .headers
+            .as_ref()
+            .and_then(|h| h.data_directories.get(3))
+            .is_some_and(|&(_, size)| size != 0);
+
+        // Every copied instruction: (source address, source size, new
+        // address, layout size).
+        let mut copied: Vec<(u64, u64, u64, u64)> = Vec::new();
+        let mut has_call = false;
+        for (block, placed) in plan.blocks.iter().zip(&layout.instruction_layouts) {
+            for (op, at) in block.ops.iter().zip(placed) {
+                let RewriteOp::Instruction(insn) = op else { continue };
+                has_call |= I::is_call(insn.mnemonic);
+                let (Some(source), Some(len)) = (insn.original_address, insn.source_size) else {
+                    continue;
+                };
+                copied.push((source, len, at.address, at.size));
+                if at.size != len {
+                    continue; // re-encoded at a different size: no copied bytes
+                }
+                fixups.base_relocs.extend(
+                    image
+                        .base_relocs
+                        .iter()
+                        .filter(|r| r.address >= source && r.address < source + len)
+                        .map(|r| crate::container::PeBaseReloc {
+                            address: at.address + (r.address - source),
+                            typ: r.typ,
+                        }),
+                );
+            }
+        }
+
+        let mut refusal = None;
+        if let (Some(lo), Some(hi)) = (
+            copied.iter().map(|c| c.0).min(),
+            copied.iter().map(|c| c.0 + c.1).max(),
+        ) {
+            let base = image.image_base;
+            for rf in image
+                .runtime_functions
+                .iter()
+                .filter(|rf| base + (rf.begin as u64) < hi && base + (rf.end as u64) > lo)
+            {
+                match share_unwind_info(image, &self.container, rf, &copied) {
+                    Ok(entry) => fixups.runtime_functions.push(entry),
+                    Err(reason) => refusal = Some((base + rf.begin as u64, reason)),
+                }
+            }
+        }
+        if has_exception_table && has_call && fixups.runtime_functions.is_empty() && !own_unwind {
+            return Err(match refusal {
+                Some((address, reason)) => TextEditorError::CannotRelocateFunction { address, reason },
+                None => TextEditorError::PeAppendNeedsUnwindInfo { name: name.to_string() },
+            });
+        }
+        Ok(fixups)
     }
 
     /// Append a new function to the binary *and* expose it as a
@@ -3645,6 +4356,7 @@ impl BinaryState {
                     .collect(),
                 original_address: None,
                 source_size: None,
+                layout_size: None,
             }
         };
         let symbolic_bl = |word: u32, target: Target| -> Result<RewriteInstruction, TextEditorError> {
@@ -3807,6 +4519,7 @@ impl BinaryState {
                     .collect(),
                 original_address: None,
                 source_size: None,
+                layout_size: None,
             }
         };
         let symbolic_bl = |word: u32, target: Target| -> Result<RewriteInstruction, TextEditorError> {
@@ -3915,6 +4628,8 @@ impl BinaryState {
             bytes: Vec::new(),
             exports: Vec::new(),
             items: Vec::new(),
+            pe_base_relocs: Vec::new(),
+            pe_runtime_functions: Vec::new(),
         });
         let cumulative = state.bytes.len() as u64;
         let aligned_cumulative = if align <= 1 {
@@ -5122,6 +5837,8 @@ impl BinaryEditor {
                 bytes: Vec::new(),
                 exports: Vec::new(),
                 items: Vec::new(),
+                pe_base_relocs: Vec::new(),
+                pe_runtime_functions: Vec::new(),
             });
         }
         // Take the lifted section and the binary state out so
@@ -5269,6 +5986,23 @@ impl BinaryEditor {
                     None => binary.container.clone(),
                 };
 
+                if matches!(binary.container.format, crate::container::BinaryFormat::Pe) {
+                    let queued_unsupported = [
+                        (!binary.pending_library_deps.is_empty(), "library dependencies"),
+                        (!binary.pending_appended_init_slots.is_empty(), "initialisers"),
+                        (binary.appended_writable.is_some(), "writable appended data"),
+                    ]
+                    .into_iter()
+                    .find_map(|(queued, what)| queued.then_some(what));
+                    return commit_pe_append(
+                        &binary.appended_names.pe_code,
+                        queued_unsupported,
+                        &binary.section_overrides,
+                        updated,
+                        appended,
+                    );
+                }
+
                 if is_macho {
                     // Caller-staged section_overrides (e.g. from
                     // text-edit commits above) are merged with
@@ -5370,10 +6104,12 @@ impl BinaryEditor {
                                 }
                             })
                             .collect();
-                    let segment = crate::container::macho_writer::AppendedSegment::new(
+                    let mut segment = crate::container::macho_writer::AppendedSegment::new(
                         appended.segment_vaddr,
                         appended.bytes,
                     );
+                    segment.segment_name = binary.appended_names.macho_segment.clone();
+                    segment.section_name = binary.appended_names.macho_section.clone();
                     let opts = crate::container::macho_writer::MachOWriteOptions {
                         sign,
                         raw_byte_overrides: binary.macho_raw_byte_overrides.clone(),
@@ -5433,7 +6169,7 @@ impl BinaryEditor {
                     let pad = (aligned - cur) as usize;
                     if pad > 0 {
                         // NOP-pad — same instruction (`nop`)
-                        // armv8-encode emits elsewhere when it
+                        // mcforge emits elsewhere when it
                         // needs filler in executable regions.
                         let nop = [0x1fu8, 0x20, 0x03, 0xd5];
                         let mut padded = Vec::with_capacity(appended.bytes.len() + pad);

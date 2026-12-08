@@ -17,8 +17,8 @@
 //! ## Example
 //!
 //! ```ignore
-//! use armv8_encode::container::Container;
-//! use armv8_encode::isa::aarch64;
+//! use mcforge::container::Container;
+//! use mcforge::isa::aarch64;
 //!
 //! let bytes = std::fs::read("hello.o")?;
 //! let container = Container::from_bytes(&bytes)?;
@@ -30,6 +30,7 @@
 //! }
 //! ```
 
+pub mod appended_names;
 mod dwarf;
 pub mod dynamic_relocs;
 pub mod dynsym_extension;
@@ -46,7 +47,7 @@ pub mod macho_swift;
 pub mod macho_symtab;
 pub(crate) mod macho_writer;
 pub mod pe_image;
-pub(crate) mod pe_writer;
+pub mod pe_writer;
 mod reader;
 mod types;
 mod writer;
@@ -71,13 +72,17 @@ pub use macho_swift::{
     read_swift_metadata, SwiftConformance, SwiftField, SwiftMetadata, SwiftProtocol, SwiftReadError,
     SwiftRef, SwiftType, SwiftTypeKind, SwiftVTableEntry,
 };
-pub use pe_image::{PeBaseReloc, PeExport, PeImage, PeImport, PeSectionFile};
+pub use pe_image::{
+    PeBaseReloc, PeExport, PeHeaders, PeImage, PeImport, PeRuntimeFunction, PeSectionFile,
+    PeSectionHeader, PeUnwindInfo,
+};
 pub use types::{
     Architecture, BinaryFormat, Container, ContainerError, ContainerKind, DwarfFunction,
     DwarfInfo, FileFlags, Function, FunctionProvenance, Relocation, RelocationId, RelocationKind,
     Section, SectionFlags, SectionId, SectionKind, Symbol, SymbolBinding, SymbolExtraFlags,
     SymbolId, SymbolKind,
 };
+pub use appended_names::AppendedSectionNames;
 pub use writer::ContainerWriteError;
 
 impl Container {

@@ -470,6 +470,7 @@ mod tests {
                 mnemonic: i.mnemonic,
                 operands: &i.operands,
                 size: i.size_bytes(),
+                layout_size: i.size_bytes(),
             })
             .collect();
         let plan = RewritePlan::<ThumbIsa>::lift_refs(&cfg, &refs);

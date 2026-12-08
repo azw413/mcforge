@@ -9,7 +9,7 @@
 //! All tests are `#[ignore]` and require:
 //!   1. Docker reachable (qemu-user via Docker Desktop or
 //!      tonistiigi/binfmt).
-//!   2. The `armv7-encode-runtime` image built by
+//!   2. The `mcforge-armv7-runtime` image built by
 //!      `tests/arm_elf32_runtime/setup.sh`.
 //!
 //! Run with:
@@ -22,11 +22,11 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use armv8_encode::container::Container;
-use armv8_encode::rewrite::BinaryEditor;
+use mcforge::container::Container;
+use mcforge::rewrite::BinaryEditor;
 
 fn image_tag() -> String {
-    std::env::var("ARMV7_RUNTIME_IMAGE").unwrap_or_else(|_| "armv7-encode-runtime".to_string())
+    std::env::var("MCFORGE_ARMV7_RUNTIME_IMAGE").unwrap_or_else(|_| "mcforge-armv7-runtime".to_string())
 }
 
 fn harness_dir() -> PathBuf {
@@ -116,7 +116,7 @@ const EXPECTED_STDOUT: &str = "hello arm\n";
 
 #[test]
 #[ignore = "requires Docker with linux/arm/v7 (qemu-user) and the \
-            armv7-encode-runtime image; run with --ignored --nocapture"]
+            mcforge-armv7-runtime image; run with --ignored --nocapture"]
 fn hello_round_trips_through_container_and_runs() {
     // Build the fixture (or reuse a previous build), record
     // the baseline output, then read → parse → re-emit via
@@ -146,7 +146,7 @@ fn hello_round_trips_through_container_and_runs() {
 
 #[test]
 #[ignore = "requires Docker with linux/arm/v7 (qemu-user) and the \
-            armv7-encode-runtime image; run with --ignored --nocapture"]
+            mcforge-armv7-runtime image; run with --ignored --nocapture"]
 fn hello_round_trips_through_binary_editor_and_runs() {
     // Same as above but goes through BinaryEditor (the higher-
     // level API). With no edits applied, commit_to_bytes must

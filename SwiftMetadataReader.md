@@ -1,4 +1,4 @@
-# Swift metadata reader for `armv8-encode` — design spec
+# Swift metadata reader for `mcforge` — design spec
 
 Status: design proposal, not yet implemented. Companion piece to the
 existing read-only Objective-C metadata reader
@@ -363,7 +363,7 @@ The caller (Glass and any other consumer) should treat all errors
 as "no Swift names available, fall back to what you had before"
 — same convention as the ObjC reader.
 
-## What armv8-encode infrastructure this leans on
+## What mcforge infrastructure this leans on
 
 - `MachOImage` — already present.
 - Per-section vaddr → file offset lookup — exists internally,
@@ -431,7 +431,7 @@ isn't useful (Swift version drift); assert against type / method
 ## Glass-side consumption (informational)
 
 For context — this is what Glass will do with the metadata once
-landed; not something armv8-encode needs to implement.
+landed; not something mcforge needs to implement.
 
 1. **Symbol map enrichment.** Same pattern as the ObjC pass:
    walk types + protocols + conformances, synthesise function

@@ -86,13 +86,77 @@ pub trait Isa: 'static + Sized + Debug {
     /// Mnemonic of the decoded instruction.
     fn decoded_mnemonic(insn: &Self::DecodedInstruction) -> Self::Mnemonic;
 
-    /// Encoded byte length of the decoded instruction. Fixed-width
-    /// ISAs (AArch64, A32) get the right answer from the default,
-    /// which defers to [`Self::instruction_source_size`]; variable-
-    /// width ISAs (x86, Thumb) must override to report the actual
-    /// decoded length so the layout pass reserves the correct space.
+    /// Encoded byte length of the decoded instruction: exactly the
+    /// bytes it occupies in the source. Fixed-width ISAs (AArch64, A32)
+    /// get the right answer from the default, which defers to
+    /// [`Self::instruction_source_size`]; variable-width ISAs (x86,
+    /// Thumb) must override to report the actual decoded length.
     fn decoded_size(insn: &Self::DecodedInstruction) -> u64 {
         Self::instruction_source_size(Self::decoded_mnemonic(insn))
+    }
+
+    /// Reach (in layout's terms: target minus the instruction's own
+    /// address) of `mnemonic` when encoded in `size` bytes. ISAs with one
+    /// form per mnemonic use the default, [`Self::pcrel_range_bytes`]; x86
+    /// distinguishes rel8 and rel32 branch forms.
+    fn pcrel_range_for_size(mnemonic: Self::Mnemonic, _size: u64) -> Option<i64> {
+        Self::pcrel_range_bytes(mnemonic)
+    }
+
+    /// Size of the longer form a PC-relative instruction currently `size`
+    /// bytes long can be relaxed to when its target is out of reach (x86:
+    /// rel8 → rel32). `None` when there is no longer form; layout then falls
+    /// back to the ISA's other widening strategies.
+    fn long_form_size(_mnemonic: Self::Mnemonic, _size: u64) -> Option<u64> {
+        None
+    }
+
+    /// Encode `mnemonic` in exactly `size` bytes — the layout's reservation,
+    /// which selects among same-mnemonic forms (x86 rel8 / rel32). Defaults
+    /// to [`Self::encode`] for ISAs with one form.
+    fn encode_sized(
+        mnemonic: Self::Mnemonic,
+        operands: &[Self::Operand],
+        address: u64,
+        _size: u64,
+    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
+        Self::encode(mnemonic, operands, address)
+    }
+
+    /// Whether `mnemonic` calls a subroutine (direct or indirect). Used to
+    /// refuse appended code that needs unwind info a writer can't produce
+    /// yet. Default `false`; ISAs override as their targets need it (x86
+    /// for PE x64 so far).
+    fn is_call(_mnemonic: Self::Mnemonic) -> bool {
+        false
+    }
+
+    /// Bytes for an *unmodified* decoded instruction copied from its source
+    /// address to `emit_addr` (a different address). `source` is its
+    /// original encoding. Return `None` when it can't simply be copied;
+    /// the emitter then re-encodes it from its operands.
+    ///
+    /// The default copies it only if it has no PC-relative operands. An ISA
+    /// whose operand model doesn't surface every PC-relative form must
+    /// override this: x86 re-encodes RIP-relative memory operands, which
+    /// its operand projection doesn't model.
+    fn relocate_unmodified(
+        decoded: &Self::DecodedInstruction,
+        source: &[u8],
+        _emit_addr: u64,
+    ) -> Option<Vec<u8>> {
+        let pc_relative = Self::decoded_operands(decoded)
+            .iter()
+            .any(|o| Self::pcrel_kind(o).is_some());
+        (!pc_relative).then(|| source.to_vec())
+    }
+
+    /// Bytes the layout pass reserves for this instruction when it is
+    /// re-emitted. Defaults to [`Self::decoded_size`]; an ISA overrides it
+    /// when re-emission uses a different-size encoding (x86 re-emits
+    /// direct branches as rel32, whatever their source form).
+    fn decoded_layout_size(insn: &Self::DecodedInstruction) -> u64 {
+        Self::decoded_size(insn)
     }
 
     /// Operand slice of the decoded instruction. Borrowed so
@@ -266,13 +330,15 @@ pub trait Isa: 'static + Sized + Debug {
     fn macro_source_size(
         original_instructions: &[crate::rewrite::ir::RewriteInstruction<Self>],
     ) -> u64 {
-        original_instructions
-            .iter()
-            .map(|i| {
-                i.source_size
-                    .unwrap_or_else(|| Self::instruction_source_size(i.mnemonic))
-            })
-            .sum()
+        original_instructions.iter().map(|i| i.source_byte_size()).sum()
+    }
+
+    /// Bytes the layout pass reserves for the macro. Default: sum of
+    /// each instruction's layout size.
+    fn macro_layout_size(
+        original_instructions: &[crate::rewrite::ir::RewriteInstruction<Self>],
+    ) -> u64 {
+        original_instructions.iter().map(|i| i.layout_byte_size()).sum()
     }
 
     /// Source-byte size of a singleton instruction. Aarch64

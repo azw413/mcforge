@@ -153,6 +153,10 @@ fn lift_pe_image(
         imports: meta.imports,
         exports: meta.exports,
         base_relocs: meta.base_relocs,
+        runtime_functions: crate::container::pe_image::PeHeaders::parse(bytes)
+            .map(|h| h.runtime_functions(bytes))
+            .unwrap_or_default(),
+        headers: crate::container::pe_image::PeHeaders::parse(bytes),
     }
 }
 

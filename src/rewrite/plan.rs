@@ -72,9 +72,12 @@ pub struct DecodedRef<'a, I: Isa> {
     pub mnemonic: I::Mnemonic,
     pub operands: &'a [I::Operand],
     /// Encoded byte length of the source instruction. Threaded into
-    /// the lifted [`RewriteInstruction::source_size`] so variable-
-    /// width ISAs lay out at their true footprint.
+    /// the lifted [`RewriteInstruction::source_size`].
     pub size: u64,
+    /// Bytes layout reserves for it when re-emitted ([`Isa::decoded_layout_size`]).
+    /// Threaded into [`RewriteInstruction::layout_size`] when it differs
+    /// from `size`.
+    pub layout_size: u64,
 }
 
 impl<I: Isa> RewritePlan<I> {
@@ -94,6 +97,7 @@ impl<I: Isa> RewritePlan<I> {
                 mnemonic: I::decoded_mnemonic(i),
                 operands: I::decoded_operands(i),
                 size: I::decoded_size(i),
+                layout_size: I::decoded_layout_size(i),
             })
             .collect();
         Self::lift_inner(cfg, &refs, None)
@@ -113,6 +117,7 @@ impl<I: Isa> RewritePlan<I> {
                 mnemonic: I::decoded_mnemonic(i),
                 operands: I::decoded_operands(i),
                 size: I::decoded_size(i),
+                layout_size: I::decoded_layout_size(i),
             })
             .collect();
         Self::lift_inner(cfg, &refs, Some(container))
@@ -424,6 +429,7 @@ fn lift_instruction<'a, I: Isa>(
         operands,
         original_address: Some(insn.address),
         source_size: Some(insn.size),
+        layout_size: (insn.layout_size != insn.size).then_some(insn.layout_size),
     }
 }
 

@@ -15,7 +15,7 @@
 //! ./tests/elf_runtime/setup.sh
 //! docker run --rm --platform=linux/arm64 \
 //!     -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work -w /work \
-//!     armv8-encode-runtime sh build.sh
+//!     mcforge-runtime sh build.sh
 //!
 //! # Then run the example:
 //! cargo run --example text_edit_so
@@ -42,14 +42,14 @@
 //!   handles same-length edits and shrinks; growth requires
 //!   rewrite-layer cooperation that lives in a future stage.
 //! - Editing `.rodata` / `.data`. Use the
-//!   [`armv8_encode::rewrite::DataSection`] API for that.
+//!   [`mcforge::rewrite::DataSection`] API for that.
 //! - Mach-O. The container layer round-trips Mach-O `.o` files
 //!   today, but `.dylib` editing depends on a Mach-O ET_DYN
 //!   writer that doesn't exist yet.
 
-use armv8_encode::container::Container;
-use armv8_encode::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand, Register, RegisterClass};
-use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+use mcforge::container::Container;
+use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand, Register, RegisterClass};
+use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
              ./tests/elf_runtime/setup.sh\n  \
              docker run --rm --platform=linux/arm64 \\\n    \
                  -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\\n    \
-                 -w /work armv8-encode-runtime sh build.sh",
+                 -w /work mcforge-runtime sh build.sh",
         );
         return ExitCode::from(1);
     }
@@ -166,6 +166,7 @@ fn main() -> ExitCode {
         ],
         original_address: Some(lsl_address),
         source_size: None,
+        layout_size: None,
     };
 
     // ---------------------------------------------------------------

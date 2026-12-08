@@ -31,7 +31,7 @@
 //! ./tests/elf_runtime/setup.sh   # one-time
 //! docker run --rm --platform=linux/arm64 \
 //!     -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work -w /work \
-//!     armv8-encode-runtime sh build.sh
+//!     mcforge-runtime sh build.sh
 //!
 //! cargo run --example export_function
 //!
@@ -40,15 +40,15 @@
 //!     tests/elf_runtime/fixtures/lib_demo/libgreet.so
 //! docker run --rm --platform=linux/arm64 \
 //!     -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work -w /work \
-//!     armv8-encode-runtime ./host_dlopen greet_quintuple 7
+//!     mcforge-runtime ./host_dlopen greet_quintuple 7
 //! # expected: result=35
 //! ```
 
-use armv8_encode::container::Container;
-use armv8_encode::isa::aarch64::{
+use mcforge::container::Container;
+use mcforge::isa::aarch64::{
     Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
 };
-use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
             "error: {lib_path:?} missing — run\n  \
              docker run --rm --platform=linux/arm64 \\\n    \
                  -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\\n    \
-                 -w /work armv8-encode-runtime sh build.sh"
+                 -w /work mcforge-runtime sh build.sh"
         );
         return ExitCode::from(1);
     }
@@ -91,6 +91,7 @@ fn main() -> ExitCode {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -104,12 +105,14 @@ fn main() -> ExitCode {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -143,7 +146,7 @@ fn main() -> ExitCode {
     println!("    tests/elf_runtime/fixtures/lib_demo/libgreet.so");
     println!("  docker run --rm --platform=linux/arm64 \\");
     println!("    -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\");
-    println!("    -w /work armv8-encode-runtime ./host_dlopen greet_quintuple 7");
+    println!("    -w /work mcforge-runtime ./host_dlopen greet_quintuple 7");
     println!("  # expected: result=35");
 
     ExitCode::SUCCESS

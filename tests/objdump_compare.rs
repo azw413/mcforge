@@ -33,7 +33,7 @@
 //! ## Strict mode
 //!
 //! Like the otool comparison test, this is `#[ignore]` by
-//! default. Set `ARMV7_COMPARE_STRICT=1` to fail the
+//! default. Set `MCFORGE_ARMV7_COMPARE_STRICT=1` to fail the
 //! test on any mismatch; otherwise it just prints a
 //! summary + first 50 mismatches and passes. Run with
 //!
@@ -43,7 +43,7 @@
 //!
 //! Requires `arm-linux-gnueabihf-objdump` on `$PATH`.
 
-use armv8_encode::isa::armv7::{
+use mcforge::isa::armv7::{
     self,
     arm::sweep::disassemble_bytes as disassemble_arm_bytes,
     arm::table_generated::ArmMnemonicGenerated,
@@ -91,9 +91,9 @@ fn report_objdump_comparison_for_libtool_checker() {
 #[test]
 #[ignore = "requires the libtool-checker.so fixture"]
 fn report_thumb_encoder_round_trip_for_libtool_checker() {
-    use armv8_encode::isa::armv7::encode::{encode_neon_row, encode_with_row};
-    use armv8_encode::isa::armv7::sweep::disassemble_bytes;
-    use armv8_encode::isa::armv7::table::ThumbWidth;
+    use mcforge::isa::armv7::encode::{encode_neon_row, encode_with_row};
+    use mcforge::isa::armv7::sweep::disassemble_bytes;
+    use mcforge::isa::armv7::table::ThumbWidth;
     use std::collections::BTreeMap;
     let mut error_formats: BTreeMap<String, usize> = BTreeMap::new();
     let mut approximate_formats: BTreeMap<String, usize> = BTreeMap::new();
@@ -203,7 +203,7 @@ fn report_thumb_encoder_round_trip_for_libtool_checker() {
 #[test]
 #[ignore = "requires the libtool-checker.so fixture"]
 fn report_arm_encoder_round_trip_for_libtool_checker() {
-    use armv8_encode::isa::armv7::arm::{
+    use mcforge::isa::armv7::arm::{
         encode::{encode_neon_row, encode_with_row}, sweep::disassemble_bytes,
     };
 
@@ -383,7 +383,7 @@ fn report_binary_comparison(binary: &Path) {
         );
     }
 
-    if std::env::var_os("ARMV7_COMPARE_STRICT").is_some() {
+    if std::env::var_os("MCFORGE_ARMV7_COMPARE_STRICT").is_some() {
         assert_eq!(
             mismatched.len(),
             0,

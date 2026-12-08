@@ -20,7 +20,7 @@ tests/elf_runtime/setup.sh
 The script probes for Docker, installs QEMU arm64 binfmt handlers if
 the host needs them (x86_64 Linux only — macOS Docker Desktop and
 native aarch64 hosts skip this step), and builds the
-`armv8-encode-runtime` image. Idempotent and safe to re-run.
+`mcforge-runtime` image. Idempotent and safe to re-run.
 
 Manual setup if you want to do it by hand:
 
@@ -29,7 +29,7 @@ Manual setup if you want to do it by hand:
 docker run --privileged --rm tonistiigi/binfmt --install arm64
 
 docker buildx build --platform linux/arm64 \
-    -t armv8-encode-runtime tests/elf_runtime
+    -t mcforge-runtime tests/elf_runtime
 ```
 
 ## Running
@@ -38,7 +38,7 @@ docker buildx build --platform linux/arm64 \
 cargo test --test elf_runtime -- --ignored --nocapture
 ```
 
-Pin a different image tag via `ARMV8_RUNTIME_IMAGE=tag` if your CI
+Pin a different image tag via `MCFORGE_RUNTIME_IMAGE=tag` if your CI
 maintains pinned digests.
 
 ## Layout

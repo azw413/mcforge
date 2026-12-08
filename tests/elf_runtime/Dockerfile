@@ -7,7 +7,7 @@
 #
 # Build:
 #   docker buildx build --platform linux/arm64 \
-#     -t armv8-encode-runtime tests/elf_runtime
+#     -t mcforge-runtime tests/elf_runtime
 #
 # When the host is x86_64 the harness uses Docker's QEMU integration
 # (binfmt_misc) — see README. The image itself is pure arm64.

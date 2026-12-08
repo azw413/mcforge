@@ -5,18 +5,18 @@
 # - Installs QEMU user-mode binfmt handlers for arm64 if the host is
 #   x86_64 and they're missing (no-op on aarch64 hosts and on macOS,
 #   where Docker Desktop ships them).
-# - Builds the `armv8-encode-runtime` image from this directory.
+# - Builds the `mcforge-runtime` image from this directory.
 #
 # Idempotent: re-running re-uses cached layers and skips the binfmt
 # install if it's already present. Safe to run on every CI job.
 #
 # Usage:
 #     tests/elf_runtime/setup.sh
-#     ARMV8_RUNTIME_IMAGE=my/tag tests/elf_runtime/setup.sh
+#     MCFORGE_RUNTIME_IMAGE=my/tag tests/elf_runtime/setup.sh
 
 set -eu
 
-IMAGE_TAG="${ARMV8_RUNTIME_IMAGE:-armv8-encode-runtime}"
+IMAGE_TAG="${MCFORGE_RUNTIME_IMAGE:-mcforge-runtime}"
 HARNESS_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # 1. Docker present?

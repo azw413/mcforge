@@ -77,18 +77,24 @@ pub struct RewriteInstruction<I: Isa> {
     pub operands: Vec<RewriteOperand<I>>,
     pub original_address: Option<u64>,
     /// Encoded byte length of the instruction as decoded from the
-    /// source, when known. Populated at lift time from
-    /// [`Isa::decoded_size`] so variable-width ISAs (x86, Thumb)
-    /// reserve their true footprint during layout. `None` for
-    /// synthesized instructions with no decoded origin; the layout
-    /// pass then falls back to [`Isa::instruction_source_size`].
+    /// source, when known: exactly the bytes it occupies in the input,
+    /// so consumers can slice the source by it and consecutive lifted
+    /// instructions tile the source. Populated at lift time from
+    /// [`Isa::decoded_size`]. `None` for synthesized instructions with
+    /// no decoded origin; [`Isa::instruction_source_size`] is used then.
     pub source_size: Option<u64>,
+    /// Bytes the layout pass reserves for this instruction, when that
+    /// differs from [`Self::source_size`]. Set at lift time from
+    /// [`Isa::decoded_layout_size`]: x86 direct branches are always
+    /// re-emitted in rel32 form, so a 2-byte `jmp short` reserves 5.
+    /// `None` means "the same as the source size".
+    pub layout_size: Option<u64>,
 }
 
 impl<I: Isa> RewriteInstruction<I> {
     /// Construct a synthesized instruction (no decoded origin).
-    /// `source_size` is left `None` so layout uses the ISA's
-    /// mnemonic-derived size estimate.
+    /// `source_size` and `layout_size` are left `None` so layout uses
+    /// the ISA's mnemonic-derived size estimate.
     pub fn new(
         mnemonic: I::Mnemonic,
         operands: Vec<RewriteOperand<I>>,
@@ -99,7 +105,19 @@ impl<I: Isa> RewriteInstruction<I> {
             operands,
             original_address,
             source_size: None,
+            layout_size: None,
         }
+    }
+
+    /// True source length; see [`Self::source_size`].
+    pub fn source_byte_size(&self) -> u64 {
+        self.source_size
+            .unwrap_or_else(|| I::instruction_source_size(self.mnemonic))
+    }
+
+    /// Reserved output footprint; see [`Self::layout_size`].
+    pub fn layout_byte_size(&self) -> u64 {
+        self.layout_size.unwrap_or_else(|| self.source_byte_size())
     }
 }
 
@@ -110,6 +128,7 @@ impl<I: Isa> Clone for RewriteInstruction<I> {
             operands: self.operands.clone(),
             original_address: self.original_address,
             source_size: self.source_size,
+            layout_size: self.layout_size,
         }
     }
 }
@@ -120,6 +139,7 @@ impl<I: Isa> PartialEq for RewriteInstruction<I> {
             && self.operands == other.operands
             && self.original_address == other.original_address
             && self.source_size == other.source_size
+            && self.layout_size == other.layout_size
     }
 }
 
@@ -132,6 +152,7 @@ impl<I: Isa> Debug for RewriteInstruction<I> {
             .field("operands", &self.operands)
             .field("original_address", &self.original_address)
             .field("source_size", &self.source_size)
+            .field("layout_size", &self.layout_size)
             .finish()
     }
 }
@@ -261,15 +282,25 @@ impl<I: Isa> Debug for MacroOp<I> {
 }
 
 impl<I: Isa> RewriteOp<I> {
+    /// Bytes this op occupies in the *source*: the true decoded length
+    /// recorded at lift time (the ISA's mnemonic-derived estimate for
+    /// synthesized instructions). Use it to slice or account for source
+    /// bytes; consecutive lifted ops tile the source exactly.
     pub fn source_byte_size(&self) -> u64 {
         match self {
-            // Prefer the true decoded length recorded at lift time;
-            // fall back to the ISA's mnemonic-derived estimate for
-            // synthesized instructions.
-            Self::Instruction(insn) => insn
-                .source_size
-                .unwrap_or_else(|| I::instruction_source_size(insn.mnemonic)),
+            Self::Instruction(insn) => insn.source_byte_size(),
             Self::Macro(macro_op) => I::macro_source_size(&macro_op.original_instructions),
+            Self::Raw(bytes) => bytes.len() as u64,
+        }
+    }
+
+    /// Bytes the layout pass reserves for this op in the *output*. Equal
+    /// to [`Self::source_byte_size`] except where re-emission changes the
+    /// encoding size (x86 direct branches, always re-emitted as rel32).
+    pub fn layout_byte_size(&self) -> u64 {
+        match self {
+            Self::Instruction(insn) => insn.layout_byte_size(),
+            Self::Macro(macro_op) => I::macro_layout_size(&macro_op.original_instructions),
             Self::Raw(bytes) => bytes.len() as u64,
         }
     }

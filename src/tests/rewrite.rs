@@ -191,6 +191,7 @@ fn replace_terminator_swaps_block_exit() {
         operands: vec![RewriteOperand::Branch(target)],
         original_address: None,
         source_size: None,
+        layout_size: None,
     };
     plan.replace_terminator(head_block_id, new_terminator).unwrap();
 
@@ -215,12 +216,14 @@ fn insert_after_address_recomputes_downstream_branch_targets() {
             operands: Vec::new(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Nop,
             operands: Vec::new(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ])
     .unwrap();
@@ -323,6 +326,7 @@ fn layout_errors_on_symbol_without_container() {
             ))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         })],
     });
 
@@ -550,6 +554,7 @@ fn undefined_symbol_target_emits_relocation_instead_of_erroring() {
             operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(0)))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         })],
     });
 
@@ -655,6 +660,7 @@ fn cbz_to_undefined_symbol_emits_branch19_relocation() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         })],
     });
 
@@ -739,12 +745,14 @@ fn defined_and_undefined_targets_coexist_in_one_emit() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(0)))],
                 original_address: None,
                 source_size: None,
+                layout_size: None,
             }),
             crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::Bl,
                 operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(1)))],
                 original_address: None,
                 source_size: None,
+                layout_size: None,
             }),
         ],
     });
@@ -1075,6 +1083,7 @@ mod macros {
                 operands: Vec::new(),
                 original_address: None,
                 source_size: None,
+                layout_size: None,
             }],
         )
         .unwrap();

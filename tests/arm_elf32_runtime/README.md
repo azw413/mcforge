@@ -33,7 +33,7 @@ tests/arm_elf32_runtime/setup.sh
 ```
 
 Installs QEMU armhf binfmt handlers if needed (no-op on macOS
-and arm64 hosts) and builds the `armv7-encode-runtime` image.
+and arm64 hosts) and builds the `mcforge-armv7-runtime` image.
 
 ## Running
 

@@ -29,9 +29,9 @@
 //! Build the lib_demo fixture first; then run with
 //! `cargo run --example add_initialiser`.
 
-use armv8_encode::container::Container;
-use armv8_encode::isa::aarch64::{self, DecodedOperand};
-use armv8_encode::rewrite::{
+use mcforge::container::Container;
+use mcforge::isa::aarch64::{self, DecodedOperand};
+use mcforge::rewrite::{
     BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
 };
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
             "error: {lib_path:?} missing — run\n  \
              docker run --rm --platform=linux/arm64 \\\n    \
                  -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\\n    \
-                 -w /work armv8-encode-runtime sh build.sh"
+                 -w /work mcforge-runtime sh build.sh"
         );
         return ExitCode::from(1);
     }
@@ -75,6 +75,7 @@ fn main() -> ExitCode {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -126,12 +127,12 @@ fn main() -> ExitCode {
     println!("    tests/elf_runtime/fixtures/lib_demo/libgreet.so");
     println!("  docker run --rm --platform=linux/arm64 \\");
     println!("    -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\");
-    println!("    -w /work armv8-encode-runtime ./host ctor");
+    println!("    -w /work mcforge-runtime ./host ctor");
     println!("  # expected: ctor_marker=17");
     println!();
     println!("  docker run --rm --platform=linux/arm64 \\");
     println!("    -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\");
-    println!("    -w /work armv8-encode-runtime ./host");
+    println!("    -w /work mcforge-runtime ./host");
     println!("  # expected: double=42 offset=107  (other functionality intact)");
 
     ExitCode::SUCCESS

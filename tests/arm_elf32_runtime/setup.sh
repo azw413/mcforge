@@ -5,7 +5,7 @@
 # - Installs QEMU user-mode binfmt handlers for arm/v7 if the
 #   host is x86_64 and they're missing (no-op on aarch64
 #   hosts and on macOS, where Docker Desktop ships them).
-# - Builds the `armv7-encode-runtime` image from this dir.
+# - Builds the `mcforge-armv7-runtime` image from this dir.
 #
 # Idempotent: safe to re-run.
 #
@@ -14,7 +14,7 @@
 
 set -eu
 
-IMAGE_TAG="${ARMV7_RUNTIME_IMAGE:-armv7-encode-runtime}"
+IMAGE_TAG="${MCFORGE_ARMV7_RUNTIME_IMAGE:-mcforge-armv7-runtime}"
 HARNESS_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # 1. Docker reachable?

@@ -25,6 +25,11 @@ use iced_x86::{
 pub enum X86Operand {
     /// Direct near branch/call target (absolute address).
     Branch(u64),
+    /// A complete synthesized instruction (see [`super::synthesized`]),
+    /// encoded as-is at its final address. Its RIP-relative memory operand
+    /// and branch target, if any, are absolute addresses; iced computes the
+    /// displacements for wherever it lands. Never produced by decoding.
+    Synthesized(Instruction),
 }
 
 /// Project the relocatable operands out of an iced instruction: a single

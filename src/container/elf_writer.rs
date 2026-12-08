@@ -69,8 +69,9 @@ pub(crate) struct AppendedSegment {
     /// at virtual address `vaddr + offset`.
     pub bytes: Vec<u8>,
     /// Section name to give this segment in the output's section
-    /// header table. Defaults to `.text.armv8_encode_appended` when
-    /// constructed via [`AppendedSegment::new`].
+    /// header table. [`AppendedSegment::new`] picks a random name (see
+    /// [`AppendedSectionNames::random`](crate::container::AppendedSectionNames::random));
+    /// the editor overrides it with its configured name.
     pub section_name: String,
     /// PT_LOAD `p_flags` for the appended segment when emitted as a
     /// single PT_LOAD (i.e. when [`Self::code_len`] is zero or
@@ -102,7 +103,7 @@ impl AppendedSegment {
         Self {
             vaddr,
             bytes,
-            section_name: ".text.armv8_encode_appended".to_string(),
+            section_name: crate::container::AppendedSectionNames::random().code,
             p_flags: elf::PF_R | elf::PF_W | elf::PF_X,
             code_len: 0,
         }

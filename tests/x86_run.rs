@@ -81,10 +81,10 @@ fn relocate_fn_and_run(
     fn_name: &str,
     tag: &str,
 ) -> Option<((String, i32), (String, i32))> {
-    use armv8_encode::container::Container;
-    use armv8_encode::isa::x86::{disassemble_bytes, Bitness, X86Isa};
-    use armv8_encode::mc::build_cfg;
-    use armv8_encode::rewrite::{plan::RewritePlan, BinaryEditor};
+    use mcforge::container::Container;
+    use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
+    use mcforge::mc::build_cfg;
+    use mcforge::rewrite::{plan::RewritePlan, BinaryEditor};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
         eprintln!("x86_run: no qemu-x86_64 / cross sysroot — skipping");
@@ -204,10 +204,10 @@ fn x86_hole_placement_runs() {
     // hole, commit, and run. The hole is a `used` but never-called `filler`
     // function whose whole body is dead, so overwriting it can't change behaviour;
     // `compute` (live) must still return 40.
-    use armv8_encode::container::Container;
-    use armv8_encode::isa::x86::{disassemble_bytes, Bitness, X86Isa};
-    use armv8_encode::mc::build_cfg;
-    use armv8_encode::rewrite::{plan::RewritePlan, BinaryEditor};
+    use mcforge::container::Container;
+    use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
+    use mcforge::mc::build_cfg;
+    use mcforge::rewrite::{plan::RewritePlan, BinaryEditor};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
         eprintln!("x86_run: no qemu-x86_64 / cross sysroot — skipping");
@@ -315,8 +315,8 @@ fn x86_hole_placement_runs() {
 #[test]
 #[ignore = "whole-.text BlockEncoder commit breaks real binaries; use the byte-patch trampoline path (prepare_text_patch + add_trampoline)"]
 fn x86_editor_noop_roundtrip_runs() {
-    use armv8_encode::container::Container;
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::container::Container;
+    use mcforge::rewrite::BinaryEditor;
 
     if !have("qemu-x86_64") {
         eprintln!("x86_run: no qemu-x86_64 — skipping");

@@ -1,5 +1,5 @@
-use armv8_encode::container::Container;
-use armv8_encode::container::dynamic_relocs::{collect_skip_spans, SkipMap};
+use mcforge::container::Container;
+use mcforge::container::dynamic_relocs::{collect_skip_spans, SkipMap};
 
 fn main() {
     let path = std::env::args().nth(1).expect("path to .so");

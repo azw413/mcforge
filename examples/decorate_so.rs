@@ -32,7 +32,7 @@
 //! ./tests/elf_runtime/setup.sh   # one-time
 //! docker run --rm --platform=linux/arm64 \
 //!     -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work -w /work \
-//!     armv8-encode-runtime sh build.sh
+//!     mcforge-runtime sh build.sh
 //!
 //! cargo run --example decorate_so
 //! ```
@@ -59,11 +59,11 @@
 //!   end-to-end. Executables work the same way structurally
 //!   but haven't yet had a runtime acceptance test.
 
-use armv8_encode::container::Container;
-use armv8_encode::isa::aarch64::{
+use mcforge::container::Container;
+use mcforge::isa::aarch64::{
     Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
 };
-use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -78,7 +78,7 @@ fn main() -> ExitCode {
              ./tests/elf_runtime/setup.sh\n  \
              docker run --rm --platform=linux/arm64 \\\n    \
                  -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\\n    \
-                 -w /work armv8-encode-runtime sh build.sh",
+                 -w /work mcforge-runtime sh build.sh",
         );
         return ExitCode::from(1);
     }
@@ -117,6 +117,7 @@ fn main() -> ExitCode {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         // add w0, w8, w0
         RewriteInstruction {
@@ -131,6 +132,7 @@ fn main() -> ExitCode {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         // ret
         RewriteInstruction {
@@ -138,6 +140,7 @@ fn main() -> ExitCode {
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -169,6 +172,7 @@ fn main() -> ExitCode {
         operands: vec![RewriteOperand::Branch(Target::Symbol(quintuple_id))],
         original_address: Some(greet_double_addr),
         source_size: None,
+        layout_size: None,
     };
     editor
         .text
@@ -191,6 +195,9 @@ fn main() -> ExitCode {
     // range and links the new function's symbol to its assigned
     // virtual address.
     // ---------------------------------------------------------------
+    // The appended section's name is random per edit (a fixed name would
+    // mark every rewritten binary); note it so we can find it below.
+    let appended_name = editor.binary.appended_section_names().code.clone();
     let rewritten = editor.commit_to_bytes().expect("commit_to_bytes");
     let out_path = PathBuf::from("/tmp/libgreet_decorated.so");
     std::fs::write(&out_path, &rewritten).expect("write rewritten .so");
@@ -206,11 +213,11 @@ fn main() -> ExitCode {
     let appended = reparsed
         .sections
         .iter()
-        .find(|s| s.name == ".text.armv8_encode_appended");
+        .find(|s| s.name == appended_name);
     match appended {
         Some(s) => println!(
-            "  ✓ appended section present at vaddr 0x{:x}, size {} bytes",
-            s.address, s.size,
+            "  ✓ appended section {} present at vaddr 0x{:x}, size {} bytes",
+            s.name, s.address, s.size,
         ),
         None => println!("  ✗ appended section missing (writer bug?)"),
     }
@@ -221,7 +228,7 @@ fn main() -> ExitCode {
     println!("    tests/elf_runtime/fixtures/lib_demo/libgreet.so");
     println!("  docker run --rm --platform=linux/arm64 \\");
     println!("    -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\");
-    println!("    -w /work armv8-encode-runtime ./host");
+    println!("    -w /work mcforge-runtime ./host");
     println!("  # expected: double=105 offset=107");
 
     ExitCode::SUCCESS

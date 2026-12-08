@@ -37,8 +37,34 @@ pub struct X86Isa;
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum X86MacroKind {}
 
-/// rel32 reaches ±2 GiB; we always emit this form.
+/// rel32 reaches ±2 GiB.
 const REL32_HALF_RANGE: i64 = i32::MAX as i64;
+/// rel8 (`jmp short`, `jcc short`): 2 bytes, reaching ±126 in layout terms
+/// (see `pcrel_range_for_size`).
+const REL8_SIZE: u64 = 2;
+const REL8_HALF_RANGE: i64 = 126;
+
+/// The rel8 encoding of a near branch (`call` has none).
+fn rel8_code(m: Mnemonic) -> Option<Code> {
+    Some(match m {
+        Mnemonic::Jmp => Code::Jmp_rel8_64,
+        Mnemonic::Je => Code::Je_rel8_64,
+        Mnemonic::Jne => Code::Jne_rel8_64,
+        Mnemonic::Jb => Code::Jb_rel8_64,
+        Mnemonic::Jae => Code::Jae_rel8_64,
+        Mnemonic::Jbe => Code::Jbe_rel8_64,
+        Mnemonic::Ja => Code::Ja_rel8_64,
+        Mnemonic::Js => Code::Js_rel8_64,
+        Mnemonic::Jns => Code::Jns_rel8_64,
+        Mnemonic::Jp => Code::Jp_rel8_64,
+        Mnemonic::Jnp => Code::Jnp_rel8_64,
+        Mnemonic::Jl => Code::Jl_rel8_64,
+        Mnemonic::Jge => Code::Jge_rel8_64,
+        Mnemonic::Jle => Code::Jle_rel8_64,
+        Mnemonic::Jg => Code::Jg_rel8_64,
+        _ => return None,
+    })
+}
 
 /// Encoded size of the rel32 form we always emit for a near branch/call:
 /// `jmp`/`call` = 5 (opcode + rel32), `jcc` = 6 (`0F 8x` + rel32).
@@ -89,13 +115,41 @@ impl Isa for X86Isa {
         insn.mnemonic()
     }
 
-    /// Variable-length. A near branch/call is always re-emitted in the rel32 form
-    /// when relocated, so the layout pass must reserve THAT size, not the original
-    /// (possibly rel8) length — otherwise downstream addresses desync. Appended
-    /// functions always relocate, so a branch never verbatim-copies at the wrong
-    /// size. Non-branch instructions report their true decoded length.
+    /// Variable-length: the true decoded length.
     fn decoded_size(insn: &Self::DecodedInstruction) -> u64 {
-        branch_rel32_size(insn.mnemonic()).unwrap_or_else(|| insn.size_bytes())
+        insn.size_bytes()
+    }
+
+    // decoded_layout_size: the default (the source size). Direct branches
+    // start in their source form — a 2-byte `jmp short` stays 2 bytes — and
+    // layout relaxes one to rel32 only when its target is out of rel8 reach
+    // (`long_form_size`). Code moved as a whole keeps its internal short
+    // branches, so its layout is unchanged.
+
+    fn is_call(mnemonic: Self::Mnemonic) -> bool {
+        mnemonic == Mnemonic::Call
+    }
+
+    /// Copy an unmodified instruction to `emit_addr`. Direct branches
+    /// re-encode from their `Branch` operand. RIP-relative memory operands
+    /// aren't in the operand model, so they're re-encoded here: iced keeps the
+    /// absolute target from decoding and recomputes the displacement for the
+    /// new address. The re-encoding must keep the same length (the layout
+    /// reserved the source size); out of ±2 GiB reach it fails and the
+    /// emitter reports the instruction as unencodable.
+    fn relocate_unmodified(
+        decoded: &Self::DecodedInstruction,
+        source: &[u8],
+        emit_addr: u64,
+    ) -> Option<Vec<u8>> {
+        if !decoded.operands.is_empty() {
+            return None;
+        }
+        if decoded.instr.is_ip_rel_memory_operand() {
+            let bytes = encode_instruction(&decoded.instr, emit_addr, Bitness::Bits64).ok()?;
+            return (bytes.len() == source.len()).then_some(bytes);
+        }
+        Some(source.to_vec())
     }
 
     fn decoded_operands(insn: &Self::DecodedInstruction) -> &[Self::Operand] {
@@ -121,12 +175,16 @@ impl Isa for X86Isa {
     fn pcrel_kind(operand: &Self::Operand) -> Option<(PcRelKind, u64)> {
         match operand {
             X86Operand::Branch(addr) => Some((PcRelKind::Branch, *addr)),
+            // Fixed encoding; iced resolves its RIP-relative/branch target at
+            // the final address, so layout has nothing to retarget or widen.
+            X86Operand::Synthesized(_) => None,
         }
     }
 
     fn substitute_pcrel(operand: &Self::Operand, address: u64) -> Self::Operand {
         match operand {
             X86Operand::Branch(_) => X86Operand::Branch(address),
+            other => other.clone(),
         }
     }
 
@@ -137,6 +195,49 @@ impl Isa for X86Isa {
 
     fn pcrel_range_bytes(mnemonic: Self::Mnemonic) -> Option<i64> {
         is_branch_mnemonic(mnemonic).then_some(REL32_HALF_RANGE)
+    }
+
+    /// rel8 forms (`jmp short`, `jcc short`: 2 bytes) reach −128..=127 from
+    /// the *end* of the instruction; layout measures from its start, which
+    /// gives −126..=129. ±126 stays inside that.
+    fn pcrel_range_for_size(mnemonic: Self::Mnemonic, size: u64) -> Option<i64> {
+        if !is_branch_mnemonic(mnemonic) {
+            return None;
+        }
+        Some(if size == REL8_SIZE { REL8_HALF_RANGE } else { REL32_HALF_RANGE })
+    }
+
+    fn long_form_size(mnemonic: Self::Mnemonic, size: u64) -> Option<u64> {
+        branch_rel32_size(mnemonic).filter(|&long| size < long)
+    }
+
+    fn encode_sized(
+        mnemonic: Self::Mnemonic,
+        operands: &[Self::Operand],
+        address: u64,
+        size: u64,
+    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
+        // Only a branch with a symbolic target has a size-selected form; a
+        // synthesized instruction (which may also be 2 bytes, e.g. `neg ecx`)
+        // carries its own encoding.
+        let branch_target = operands.iter().find_map(|o| match o {
+            X86Operand::Branch(a) => Some(*a),
+            X86Operand::Synthesized(_) => None,
+        });
+        let Some(target) = branch_target.filter(|_| size == REL8_SIZE) else {
+            return Self::encode(mnemonic, operands, address);
+        };
+        let code = rel8_code(mnemonic).ok_or_else(|| {
+            EncodeError::Iced(format!("x86 encode: {mnemonic:?} has no rel8 form"))
+        })?;
+        let instr = Instruction::with_branch(code, target).map_err(|e| EncodeError::Iced(e.to_string()))?;
+        let bytes = encode_instruction(&instr, address, Bitness::Bits64)?;
+        if bytes.len() as u64 != REL8_SIZE {
+            return Err(EncodeError::Iced(format!(
+                "x86 encode: {mnemonic:?} to {target:#x} doesn't fit rel8 at {address:#x}"
+            )));
+        }
+        Ok(IsaEncodeOutput { bytes })
     }
 
     fn invert_conditional_branch(_mnemonic: Self::Mnemonic) -> Option<Self::Mnemonic> {
@@ -159,11 +260,20 @@ impl Isa for X86Isa {
         operands: &[Self::Operand],
         address: u64,
     ) -> Result<IsaEncodeOutput, Self::EncodeError> {
-        // Skeleton: emit the synthesized near branch/call forms (rel32). The
-        // unmodified body is copied verbatim via `decode`, so this only needs the
-        // instructions downstream synthesizes (stub jump, retargeted branches).
+        // A synthesized instruction carries its full encoding.
+        if let Some(instr) = operands.iter().find_map(|o| match o {
+            X86Operand::Synthesized(instr) => Some(instr),
+            X86Operand::Branch(_) => None,
+        }) {
+            let bytes = encode_instruction(instr, address, Bitness::Bits64)?;
+            return Ok(IsaEncodeOutput { bytes });
+        }
+        // Otherwise a near branch/call in rel32 form (layout picks rel8 through
+        // `encode_sized`). Unmodified instructions are copied verbatim via
+        // `decode`, so this only needs the ones the rewrite synthesizes.
         let target = operands.iter().find_map(|o| match o {
             X86Operand::Branch(a) => Some(*a),
+            X86Operand::Synthesized(_) => None,
         });
         if let Some(target) = target {
             let code = match mnemonic {
@@ -256,6 +366,97 @@ mod tests {
         let jmp = X86Isa::decode(0x1000, &[0xe9, 0x00, 0x00, 0x00, 0x00]).unwrap();
         assert_eq!(X86Isa::decoded_size(&jmp), 5);
         assert_eq!(X86Isa::decoded_mnemonic(&jmp), Mnemonic::Jmp);
+    }
+
+    /// Indirect calls and jumps have no branch target to retarget, so they
+    /// are copied verbatim and must report their true decoded length — not
+    /// the 5-byte `rel32` size reserved for direct branches. Reported bug:
+    /// `call qword [r15+0x88]` (7 bytes) was sized as 5, and a consumer
+    /// slicing by that size dropped the top of the disp32.
+    #[test]
+    fn indirect_call_and_jmp_report_their_decoded_length() {
+        let cases: &[(&[u8], u64, &str)] = &[
+            (&[0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00], 7, "call qword [r15+0x88]"),
+            (&[0xff, 0x15, 0x00, 0x00, 0x00, 0x00], 6, "call qword [rip+0]"),
+            (&[0xff, 0xd0], 2, "call rax"),
+            (&[0x41, 0xff, 0xd3], 3, "call r11"),
+            (&[0xff, 0x25, 0x00, 0x00, 0x00, 0x00], 6, "jmp qword [rip+0]"),
+            (&[0xff, 0xe0], 2, "jmp rax"),
+            (&[0x41, 0xff, 0x24, 0xc4], 4, "jmp qword [r12+rax*8]"),
+        ];
+        for (bytes, size, what) in cases {
+            let insn = X86Isa::decode(0x1000, bytes).unwrap();
+            assert_eq!(insn.size_bytes(), *size, "{what}: decoder length");
+            assert!(X86Isa::decoded_operands(&insn).is_empty(), "{what}: no branch operand");
+            assert_eq!(X86Isa::decoded_size(&insn), *size, "{what}: source size");
+            assert_eq!(X86Isa::decoded_layout_size(&insn), *size, "{what}: layout size");
+        }
+    }
+
+    /// Direct near branches start at their source size and relax to rel32
+    /// only when out of reach: rel8 forms reach ±126 (layout terms) and
+    /// grow to 5 (`jmp`) or 6 (`jcc`) bytes; rel32 forms can't grow.
+    #[test]
+    fn direct_branches_start_at_source_size_and_relax_to_rel32() {
+        // (bytes, source size, relaxes to, reach, description)
+        type Case = (&'static [u8], u64, Option<u64>, i64, &'static str);
+        let cases: &[Case] = &[
+            (&[0xe8, 0x00, 0x00, 0x00, 0x00], 5, None, REL32_HALF_RANGE, "call rel32"),
+            (&[0xe9, 0x00, 0x00, 0x00, 0x00], 5, None, REL32_HALF_RANGE, "jmp rel32"),
+            (&[0xeb, 0x00], 2, Some(5), REL8_HALF_RANGE, "jmp rel8"),
+            (&[0x74, 0x00], 2, Some(6), REL8_HALF_RANGE, "je rel8"),
+            (&[0x0f, 0x84, 0x00, 0x00, 0x00, 0x00], 6, None, REL32_HALF_RANGE, "je rel32"),
+        ];
+        for (bytes, size, long, range, what) in cases {
+            let insn = X86Isa::decode(0x1000, bytes).unwrap();
+            let m = insn.mnemonic();
+            assert_eq!(X86Isa::decoded_size(&insn), *size, "{what}: source size");
+            assert_eq!(X86Isa::decoded_layout_size(&insn), *size, "{what}: starts at source size");
+            assert_eq!(X86Isa::long_form_size(m, *size), *long, "{what}: relaxes to");
+            assert_eq!(X86Isa::pcrel_range_for_size(m, *size), Some(*range), "{what}: reach");
+        }
+        assert_eq!(X86Isa::pcrel_range_for_size(Mnemonic::Mov, 3), None);
+    }
+
+    /// A 2-byte synthesized instruction is not a rel8 branch.
+    #[test]
+    fn encode_sized_leaves_two_byte_synthesized_instructions_alone() {
+        let neg = Instruction::with1(Code::Neg_rm32, iced_x86::Register::ECX).unwrap();
+        let out = X86Isa::encode_sized(Mnemonic::Neg, &[X86Operand::Synthesized(neg)], 0x1000, 2).unwrap();
+        assert_eq!(out.bytes, vec![0xf7, 0xd9]);
+    }
+
+    #[test]
+    fn encode_sized_selects_rel8_or_rel32() {
+        let short = X86Isa::encode_sized(Mnemonic::Je, &[X86Operand::Branch(0x1010)], 0x1000, 2).unwrap();
+        assert_eq!(short.bytes, vec![0x74, 0x0e]);
+        let long = X86Isa::encode_sized(Mnemonic::Je, &[X86Operand::Branch(0x1010)], 0x1000, 6).unwrap();
+        assert_eq!(long.bytes.len(), 6);
+        assert!(X86Isa::encode_sized(Mnemonic::Je, &[X86Operand::Branch(0x2000)], 0x1000, 2).is_err(), "out of rel8 reach");
+        assert!(X86Isa::encode_sized(Mnemonic::Call, &[X86Operand::Branch(0x1010)], 0x1000, 2).is_err(), "no rel8 call");
+    }
+
+    /// The report's repro, end to end: lift the indirect call (between two
+    /// other instructions) into a plan and check every op's size, and that
+    /// the ops tile the source bytes exactly.
+    #[test]
+    fn lifted_plan_ops_tile_source_with_indirect_call() {
+        use crate::isa::x86::{disassemble_bytes, Bitness};
+        use crate::mc::build_cfg;
+        use crate::rewrite::plan::RewritePlan;
+
+        // push rbp ; call qword [r15+0x88] ; pop rbp ; ret
+        let bytes = [0x55, 0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00, 0x5d, 0xc3];
+        let insns = disassemble_bytes(0x4000, &bytes, Bitness::Bits64).unwrap();
+        let cfg = build_cfg(&insns);
+        let plan = RewritePlan::<X86Isa>::lift_from_decoded(&cfg, &insns);
+        let sizes: Vec<u64> = plan
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter().map(|op| op.source_byte_size()))
+            .collect();
+        assert_eq!(sizes, vec![1, 7, 1, 1]);
+        assert_eq!(sizes.iter().sum::<u64>(), bytes.len() as u64);
     }
 
     #[test]

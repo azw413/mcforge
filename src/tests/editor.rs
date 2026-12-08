@@ -520,6 +520,7 @@ fn add_function_generic_thumb_appends_to_armv7_elf32() {
         }))],
         original_address: None,
         source_size: None,
+        layout_size: None,
     }];
 
     let symbol_id = editor
@@ -847,6 +848,7 @@ fn ret_body() -> Vec<crate::rewrite::RewriteInstruction> {
         operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
         original_address: None,
         source_size: None,
+        layout_size: None,
     }]
 }
 
@@ -1523,11 +1525,11 @@ fn reserve_grow_then_commit_produces_grown_dylib() {
 }
 
 /// Commit the ARMv7 fixture with one appended Thumb function and one
-/// writable buffer, optionally naming the appended sections, and return
-/// the output's section names.
+/// writable buffer, optionally naming the appended sections. Returns the
+/// names the editor used and the output's section names.
 fn appended_section_names_after_commit(
     names: Option<crate::rewrite::AppendedSectionNames>,
-) -> Vec<String> {
+) -> (crate::rewrite::AppendedSectionNames, Vec<String>) {
     use crate::isa::armv7::operand::{DecodedOperand, Register, RegisterClass};
     use crate::isa::armv7::table_generated::ThumbMnemonicGenerated;
     use crate::isa::armv7::ThumbIsa;
@@ -1536,8 +1538,9 @@ fn appended_section_names_after_commit(
     let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
     let mut editor = BinaryEditor::new(&container).expect("editor");
     if let Some(names) = names {
-        editor.binary.set_appended_section_names(names);
+        editor.binary.set_appended_section_names(names).expect("valid names");
     }
+    let used = editor.binary.appended_section_names().clone();
     let body: Vec<RewriteInstructionGeneric<ThumbIsa>> = vec![RewriteInstructionGeneric {
         mnemonic: ThumbMnemonicGenerated::Bx,
         operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(Register {
@@ -1546,20 +1549,25 @@ fn appended_section_names_after_commit(
         }))],
         original_address: None,
         source_size: None,
+        layout_size: None,
     }];
     editor.binary.add_function_generic::<ThumbIsa>("fn_a", body).expect("add_function_generic");
     editor.binary.add_writable_data("buf_a", &[0u8; 64], 8).expect("add_writable_data");
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let reparsed = Container::from_bytes(&written).expect("re-parse");
-    reparsed.sections.iter().map(|s| s.name.clone()).collect()
+    (used, reparsed.sections.iter().map(|s| s.name.clone()).collect())
 }
 
 #[test]
-fn appended_sections_use_the_default_names() {
-    let defaults = crate::rewrite::AppendedSectionNames::default();
-    let names = appended_section_names_after_commit(None);
-    assert!(names.contains(&defaults.code), "{names:?}");
-    assert!(names.contains(&defaults.writable), "{names:?}");
+fn appended_sections_get_random_names_by_default() {
+    let (first, names) = appended_section_names_after_commit(None);
+    assert!(names.contains(&first.code), "{names:?}");
+    assert!(names.contains(&first.writable), "{names:?}");
+    // A second edit must not reuse the names: a constant would mark
+    // every rewritten binary.
+    let (second, _) = appended_section_names_after_commit(None);
+    assert_ne!(first.code, second.code);
+    assert_ne!(first.writable, second.writable);
 }
 
 #[test]
@@ -1567,9 +1575,24 @@ fn appended_sections_take_caller_names() {
     let custom = crate::rewrite::AppendedSectionNames {
         code: ".text.hot".to_string(),
         writable: ".data.rel.local".to_string(),
+        macho_segment: "__TEXT_EXEC".to_string(),
+        macho_section: "__text".to_string(),
+        pe_code: ".text2".to_string(),
     };
-    let names = appended_section_names_after_commit(Some(custom.clone()));
+    let (used, names) = appended_section_names_after_commit(Some(custom.clone()));
+    assert_eq!(used, custom);
     assert!(names.contains(&custom.code), "{names:?}");
     assert!(names.contains(&custom.writable), "{names:?}");
-    assert!(!names.iter().any(|n| n.contains("armv8_encode")), "default name leaked: {names:?}");
+}
+
+#[test]
+fn set_appended_section_names_rejects_overlong_macho_name() {
+    let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    let mut names = editor.binary.appended_section_names().clone();
+    names.macho_segment = "__WAY_TOO_LONG_FOR_MACHO".to_string();
+    assert!(matches!(
+        editor.binary.set_appended_section_names(names),
+        Err(crate::rewrite::TextEditorError::InvalidAppendedName(_)),
+    ));
 }

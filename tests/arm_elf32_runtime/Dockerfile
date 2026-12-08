@@ -5,7 +5,7 @@
 #
 # Build:
 #   docker buildx build --platform linux/arm/v7 \
-#     -t armv7-encode-runtime tests/arm_elf32_runtime
+#     -t mcforge-armv7-runtime tests/arm_elf32_runtime
 #
 # When the host is x86_64 or arm64 (Apple Silicon), Docker
 # Desktop's QEMU integration handles the armv7 binfmt

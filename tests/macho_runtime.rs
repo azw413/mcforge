@@ -23,7 +23,7 @@
 //! reading + rewriting the fixture between build and run, the same
 //! way the ELF harness does.
 
-use armv8_encode::container::Container;
+use mcforge::container::Container;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -64,10 +64,48 @@ fn require_macos_arm64() {
     }
 }
 
+/// Source files copied into each test's private build directory.
+const LIB_DEMO_SOURCES: &[&str] = &["build.sh", "libgreet.c", "libdep.c", "host.c", "host_dlopen.c"];
+
+/// A fresh, test-private directory to build lib_demo into.
+///
+/// Every test rebuilds the fixture, overwrites `libgreet.dylib`
+/// with its rewritten bytes, then runs `host` against it. Sharing
+/// one directory let parallel tests clobber each other's builds
+/// and rewrites, so each test gets its own copy under
+/// `CARGO_TARGET_TMPDIR`. libtest names each test's thread after
+/// the test, which keeps the directory stable and inspectable
+/// after a failure; a counter covers the single-threaded case,
+/// where tests run on `main`.
+fn private_lib_demo_dir() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let name = match std::thread::current().name() {
+        Some(name) if name != "main" => name.replace("::", "-"),
+        _ => format!("lib_demo-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    };
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("macho_runtime")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+
+    let src = harness_dir().join("fixtures/lib_demo");
+    for file in LIB_DEMO_SOURCES {
+        std::fs::copy(src.join(file), dir.join(file))
+            .unwrap_or_else(|err| panic!("copy {file} into {}: {err}", dir.display()));
+    }
+    dir
+}
+
 /// Build the lib_demo fixture (libgreet.dylib + host) by running
-/// its build.sh. Returns paths to both artefacts.
+/// its build.sh in a test-private directory. Returns paths to
+/// both artefacts; pass the library path to `run_in_lib_demo` to
+/// run binaries from the same directory.
 fn build_lib_demo_fixture() -> (PathBuf, PathBuf) {
-    let dir = harness_dir().join("fixtures/lib_demo");
+    let dir = private_lib_demo_dir();
     let out = Command::new("sh")
         .arg("build.sh")
         .current_dir(&dir)
@@ -83,17 +121,17 @@ fn build_lib_demo_fixture() -> (PathBuf, PathBuf) {
     (dir.join("libgreet.dylib"), dir.join("host"))
 }
 
-/// Run a binary in the lib_demo fixture directory (where it can
-/// find libgreet.dylib via the @loader_path rpath baked at link
-/// time). Returns stdout. Wraps each invocation in `/usr/bin/time
-/// -p` style timeouts? No — macOS `timeout` isn't BSD; just trust
-/// the binaries to terminate. They print one line and exit.
-fn run_in_lib_demo(binary_name: &str) -> String {
-    run_in_lib_demo_with_args(binary_name, &[])
+/// Run a binary from the test's lib_demo build directory — the
+/// one holding `lib_path` — where it finds libgreet.dylib via the
+/// @loader_path rpath baked at link time. Returns stdout. There
+/// is no timeout (macOS ships no `timeout`); the binaries print
+/// one line and exit.
+fn run_in_lib_demo(lib_path: &Path, binary_name: &str) -> String {
+    run_in_lib_demo_with_args(lib_path, binary_name, &[])
 }
 
-fn run_in_lib_demo_with_args(binary_name: &str, args: &[&str]) -> String {
-    let dir = harness_dir().join("fixtures/lib_demo");
+fn run_in_lib_demo_with_args(lib_path: &Path, binary_name: &str, args: &[&str]) -> String {
+    let dir = lib_path.parent().expect("lib_demo library has a parent directory");
     let bin = dir.join(binary_name);
     let run: Output = Command::new(&bin)
         .args(args)
@@ -158,7 +196,7 @@ fn baseline_fixture_builds_signs_and_runs() {
     assert_is_arm64_macho(&host_path);
 
     // Default invocation prints both function results.
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=42 offset=107\n",
         "vanilla libgreet.dylib should print the canonical \
@@ -166,13 +204,13 @@ fn baseline_fixture_builds_signs_and_runs() {
     );
 
     // `single` invocation prints only greet_double.
-    let stdout = run_in_lib_demo_with_args("host", &["single"]);
+    let stdout = run_in_lib_demo_with_args(&lib_path, "host", &["single"]);
     assert_eq!(stdout, "double=42\n");
 
     // `ctor` invocation prints the constructor marker. The
     // constructor sets bit 0x1 at load time; without rewriting
     // the marker reads 1.
-    let stdout = run_in_lib_demo_with_args("host", &["ctor"]);
+    let stdout = run_in_lib_demo_with_args(&lib_path, "host", &["ctor"]);
     assert_eq!(stdout, "ctor_marker=1\n");
 }
 
@@ -202,8 +240,8 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -252,6 +290,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         ],
         original_address: Some(lsl_address),
         source_size: None,
+        layout_size: None,
     };
     editor
         .text
@@ -266,7 +305,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let _ = Container::from_bytes(&written).expect("re-parse rewritten libgreet.dylib");
 
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=84 offset=107\n",
         "in-place __text edit through BinaryEditor should make \
@@ -296,11 +335,11 @@ fn et_dyn_appended_function_changes_observable_output() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -321,6 +360,7 @@ fn et_dyn_appended_function_changes_observable_output() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -334,12 +374,14 @@ fn et_dyn_appended_function_changes_observable_output() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -367,10 +409,12 @@ fn et_dyn_appended_function_changes_observable_output() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(quintuple_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
 
+    let appended_segment = editor.binary.appended_section_names().macho_segment.clone();
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse rewritten libgreet.dylib");
 
@@ -387,13 +431,13 @@ fn et_dyn_appended_function_changes_observable_output() {
         .map(|s| s.name.as_str())
         .collect();
     assert!(
-        !segment_names.iter().any(|n| *n == "__APPENDED"),
+        !segment_names.iter().any(|n| *n == appended_segment),
         "intra-text placement should keep the rewritten dylib free of \
          `__APPENDED`; got segments {segment_names:?}",
     );
 
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=105 offset=107\n",
         "appended _greet_quintuple should make greet_double() \
@@ -416,12 +460,12 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use armv8_encode::rewrite::space::ReserveRequest;
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::space::ReserveRequest;
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -450,6 +494,7 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -463,12 +508,14 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -494,10 +541,12 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(quintuple_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
 
+    let appended_segment = editor.binary.appended_section_names().macho_segment.clone();
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse rewritten libgreet.dylib");
 
@@ -512,12 +561,12 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
         .map(|s| s.name.as_str())
         .collect();
     assert!(
-        !segment_names.iter().any(|n| *n == "__APPENDED"),
+        !segment_names.iter().any(|n| *n == appended_segment),
         "reserved-region placement should stay intra-__TEXT; got {segment_names:?}",
     );
 
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=105 offset=107\n",
         "reserved _greet_quintuple should make greet_double() \
@@ -540,8 +589,8 @@ fn grow_text_is_behavior_preserving_under_dyld() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::space::{Exhaustion, ReserveRequest};
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::space::{Exhaustion, ReserveRequest};
+    use mcforge::rewrite::BinaryEditor;
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -566,7 +615,7 @@ fn grow_text_is_behavior_preserving_under_dyld() {
     );
 
     std::fs::write(&lib_path, &written).expect("write grown libgreet.dylib");
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=42 offset=107\n",
         "a behavior-preserving grow must leave host output unchanged \
@@ -601,8 +650,8 @@ fn et_dyn_appended_data_referenced_by_appended_function() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -632,6 +681,7 @@ fn et_dyn_appended_data_referenced_by_appended_function() {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -671,10 +721,12 @@ fn et_dyn_appended_data_referenced_by_appended_function() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(func_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
 
+    let appended_segment = editor.binary.appended_section_names().macho_segment.clone();
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse rewritten libgreet.dylib");
 
@@ -690,13 +742,13 @@ fn et_dyn_appended_data_referenced_by_appended_function() {
         .map(|s| s.name.as_str())
         .collect();
     assert!(
-        !segment_names.iter().any(|n| *n == "__APPENDED"),
+        !segment_names.iter().any(|n| *n == appended_segment),
         "intra-text placement should keep the rewritten dylib free of \
          `__APPENDED`; got segments {segment_names:?}",
     );
 
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=55 offset=107\n",
         "appended function should load the appended data \
@@ -722,11 +774,11 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -747,6 +799,7 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -760,12 +813,14 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -783,7 +838,7 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     // underscore (the underscore is a Mach-O ABI artifact;
     // dlsym strips it on input). So callers ask for
     // "_greet_quintuple" minus the leading underscore.
-    let stdout = run_in_lib_demo_with_args("host_dlopen", &["greet_quintuple", "7"]);
+    let stdout = run_in_lib_demo_with_args(&lib_path, "host_dlopen", &["greet_quintuple", "7"]);
     assert_eq!(
         stdout, "result=35\n",
         "dlsym(libgreet.dylib, \"greet_quintuple\")(7) should return 7*5=35; got {stdout:?}",
@@ -806,7 +861,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -834,7 +889,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
 
     // Regular host still works.
-    let stdout_default = run_in_lib_demo("host");
+    let stdout_default = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout_default,
         "double=42 offset=107\n",
@@ -842,7 +897,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     );
 
     // Acceptance: marker = 171 proves libdep was loaded.
-    let stdout_libdep = run_in_lib_demo_with_args("host", &["libdep"]);
+    let stdout_libdep = run_in_lib_demo_with_args(&lib_path, "host", &["libdep"]);
     assert_eq!(
         stdout_libdep,
         "libdep_marker=171\n",
@@ -868,7 +923,7 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let original_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
 
@@ -882,7 +937,7 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
         .expect("add_library_dependency");
     let with_dep = editor.commit_to_bytes().expect("commit add_library_dependency");
     std::fs::write(&lib_path, &with_dep).expect("install libgreet+libdep");
-    let baseline = run_in_lib_demo_with_args("host", &["libdep"]);
+    let baseline = run_in_lib_demo_with_args(&lib_path, "host", &["libdep"]);
     assert_eq!(
         baseline, "libdep_marker=171\n",
         "baseline sanity: libdep should be force-loaded after \
@@ -918,13 +973,13 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
     );
 
     std::fs::write(&lib_path, &without_dep).expect("install libgreet (dep removed)");
-    let stdout = run_in_lib_demo_with_args("host", &["libdep"]);
+    let stdout = run_in_lib_demo_with_args(&lib_path, "host", &["libdep"]);
     assert_eq!(
         stdout, "libdep_marker=0\n",
         "expected libdep_marker=0 after remove_library_dependency \
          (libdep should not be loaded); got {stdout:?}",
     );
-    let stdout_default = run_in_lib_demo("host");
+    let stdout_default = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout_default,
         "double=42 offset=107\n",
@@ -944,7 +999,7 @@ fn et_dyn_remove_library_dependency_missing_name_errors() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::{BinaryEditor, TextEditorError};
+    use mcforge::rewrite::{BinaryEditor, TextEditorError};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1035,8 +1090,8 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{self, DecodedOperand};
-    use armv8_encode::rewrite::{
+    use mcforge::isa::aarch64::{self, DecodedOperand};
+    use mcforge::rewrite::{
         BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
     };
 
@@ -1068,6 +1123,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -1090,6 +1146,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
         .add_initialiser("greet_appended_init", body, InitialiserPosition::Last)
         .expect("add_initialiser");
 
+    let appended_segment = editor.binary.appended_section_names().macho_segment.clone();
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse rewritten libgreet.dylib");
 
@@ -1109,7 +1166,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
         .map(|s| s.name.as_str())
         .collect();
     assert!(
-        !segment_names.iter().any(|n| *n == "__APPENDED"),
+        !segment_names.iter().any(|n| *n == appended_segment),
         "intra-text placement should keep the rewritten dylib free of \
          `__APPENDED`; got segments {segment_names:?}",
     );
@@ -1117,7 +1174,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
 
     // Default mode still works.
-    let stdout_default = run_in_lib_demo("host");
+    let stdout_default = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after add_initialiser",
@@ -1126,7 +1183,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
     // Acceptance: ctor_marker = 17 proves both the appended
     // initialiser and the chained-back _greet_ctor ran in
     // order.
-    let stdout_ctor = run_in_lib_demo_with_args("host", &["ctor"]);
+    let stdout_ctor = run_in_lib_demo_with_args(&lib_path, "host", &["ctor"]);
     assert_eq!(
         stdout_ctor, "ctor_marker=17\n",
         "expected ctor_marker=17 (= 0x10 from appended | 0x1 \
@@ -1146,10 +1203,10 @@ fn prohibit_new_segments_rejects_add_function_exported() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass,
     };
-    use armv8_encode::rewrite::{
+    use mcforge::rewrite::{
         BinaryEditor, RewriteInstruction, RewriteOperand, TextEditorError,
     };
 
@@ -1171,12 +1228,14 @@ fn prohibit_new_segments_rejects_add_function_exported() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
     let result = editor
@@ -1201,7 +1260,7 @@ fn prohibit_new_segments_rejects_add_library_dependency() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::{BinaryEditor, TextEditorError};
+    use mcforge::rewrite::{BinaryEditor, TextEditorError};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1236,8 +1295,8 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{self, DecodedOperand};
-    use armv8_encode::rewrite::{
+    use mcforge::isa::aarch64::{self, DecodedOperand};
+    use mcforge::rewrite::{
         BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
     };
 
@@ -1262,6 +1321,7 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -1284,6 +1344,7 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
         .add_initialiser("greet_strict_init", body, InitialiserPosition::Last)
         .expect("add_initialiser under prohibit_new_segments should succeed");
 
+    let appended_segment = editor.binary.appended_section_names().macho_segment.clone();
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse");
     let segment_names: Vec<&str> = rewritten
@@ -1296,13 +1357,13 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
         .map(|s| s.name.as_str())
         .collect();
     assert!(
-        !segment_names.iter().any(|n| *n == "__APPENDED"),
+        !segment_names.iter().any(|n| *n == appended_segment),
         "strict-mode add_initialiser should produce a dylib with no \
          `__APPENDED` segment; got {segment_names:?}",
     );
 
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.dylib");
-    let stdout_ctor = run_in_lib_demo_with_args("host", &["ctor"]);
+    let stdout_ctor = run_in_lib_demo_with_args(&lib_path, "host", &["ctor"]);
     assert_eq!(
         stdout_ctor, "ctor_marker=17\n",
         "strict-mode initialiser should still chain back to _greet_ctor; got {stdout_ctor:?}",
@@ -1351,7 +1412,7 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
 
     std::fs::write(&lib_path, &rewritten).expect("write rewritten libgreet.dylib");
 
-    let stdout = run_in_lib_demo("host");
+    let stdout = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
         stdout, "double=42 offset=107\n",
         "round-tripped libgreet.dylib should still print \
@@ -1359,6 +1420,6 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
     );
 
     // ctor still fires after round-trip.
-    let stdout = run_in_lib_demo_with_args("host", &["ctor"]);
+    let stdout = run_in_lib_demo_with_args(&lib_path, "host", &["ctor"]);
     assert_eq!(stdout, "ctor_marker=1\n");
 }

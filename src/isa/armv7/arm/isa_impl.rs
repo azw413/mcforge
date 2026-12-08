@@ -446,6 +446,7 @@ mod tests {
                 operands: &i.operands,
                 // A32 is fixed 4-byte width.
                 size: 4,
+                layout_size: 4,
             })
             .collect();
         let plan = RewritePlan::<ArmIsa>::lift_refs(&cfg, &refs);

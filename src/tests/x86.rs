@@ -523,3 +523,214 @@ fn maps_i386_elf_pc32_relocation_distinctly() {
         "expected X86Pc32, got {kinds:?}"
     );
 }
+
+// --- Source length vs layout size ------------------------------------------
+//
+// A direct x86 branch is re-emitted as rel32 wherever it lands, so layout
+// reserves 5 (`jmp`/`call`) or 6 (`jcc`) bytes for it even when the source
+// encoding is the 2-byte rel8 form. The plan keeps both: `source_size` is
+// the true decoded length (what to slice when copying source bytes) and
+// `layout_size` is the reserved footprint.
+
+/// A minimal x86-64 ELF container whose `.text` at `address` holds `bytes`,
+/// so the emitter's verbatim-copy path can read the source.
+fn x86_text_container(address: u64, bytes: &[u8]) -> crate::container::Container {
+    use crate::container::{
+        Architecture, BinaryFormat, Container, ContainerKind, Section, SectionId, SectionKind,
+    };
+    Container {
+        format: BinaryFormat::Elf,
+        architecture: Architecture::X86_64,
+        kind: ContainerKind::SharedObject,
+        sections: vec![Section {
+            id: SectionId(0),
+            name: ".text".to_string(),
+            address,
+            size: bytes.len() as u64,
+            bytes: bytes.to_vec(),
+            kind: SectionKind::Text,
+            align: 16,
+            flags: None,
+            raw_sh_type: None,
+        }],
+        symbols: Vec::new(),
+        relocations: Vec::new(),
+        file_flags: None,
+        elf_image: None,
+        macho_image: None,
+        pe_image: None,
+        dwarf: None,
+    }
+}
+
+fn lift_x86(
+    address: u64,
+    bytes: &[u8],
+) -> crate::rewrite::plan::RewritePlan<crate::isa::x86::X86Isa> {
+    use crate::isa::x86::{disassemble_bytes, Bitness};
+    let insns = disassemble_bytes(address, bytes, Bitness::Bits64).unwrap();
+    let cfg = crate::mc::build_cfg(&insns);
+    crate::rewrite::plan::RewritePlan::lift_from_decoded(&cfg, &insns)
+}
+
+#[test]
+fn lift_records_true_source_length_and_starts_layout_at_it() {
+    // je short +0 ; jmp short +0 ; call qword [r15+0x88] ; ret
+    let bytes = [0x74, 0x00, 0xeb, 0x00, 0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00, 0xc3];
+    let plan = lift_x86(0x1000, &bytes);
+    let ops: Vec<_> = plan.blocks.iter().flat_map(|b| &b.ops).collect();
+    let source: Vec<u64> = ops.iter().map(|op| op.source_byte_size()).collect();
+    let layout: Vec<u64> = ops.iter().map(|op| op.layout_byte_size()).collect();
+    assert_eq!(source, vec![2, 2, 7, 1], "true decoded lengths");
+    assert_eq!(layout, source, "short branches start short; layout relaxes them if needed");
+    // Source lengths tile the input exactly.
+    assert_eq!(source.iter().sum::<u64>(), bytes.len() as u64);
+}
+
+/// An unmodified short `je` is copied as exactly its own 2 bytes. (When
+/// layout used to reserve rel32 for every branch, the verbatim copy took 6
+/// bytes: the `je` plus 4 bytes of the next instruction, which then ran on
+/// fall-through.)
+#[test]
+fn unmodified_short_branch_is_copied_exactly() {
+    use crate::isa::x86::{disassemble_bytes, Bitness};
+    use crate::rewrite::{emit, lay_out};
+
+    // je $ (to itself) ; mov rax, rcx ; ret
+    let base = 0x1000;
+    let bytes = [0x74, 0xfe, 0x48, 0x89, 0xc8, 0xc3];
+    let container = x86_text_container(base, &bytes);
+    let plan = lift_x86(base, &bytes);
+    let layout = lay_out(&plan, base, Some(&container)).unwrap();
+    let out = emit(&plan, &layout, Some(&container)).unwrap();
+
+    assert_eq!(out.bytes.len() as u64, layout.total_size, "emitted bytes match layout");
+    let emitted = disassemble_bytes(base, &out.bytes, Bitness::Bits64).unwrap();
+    let mnemonics: Vec<_> = emitted.iter().map(|d| d.mnemonic()).collect();
+    assert_eq!(
+        mnemonics,
+        vec![iced_x86::Mnemonic::Je, iced_x86::Mnemonic::Mov, iced_x86::Mnemonic::Ret],
+        "exactly the original instructions, nothing duplicated",
+    );
+    assert_eq!(out.bytes, bytes, "copied exactly");
+    assert_eq!(emitted[0].instr.near_branch_target(), base, "still targets itself");
+}
+
+/// Moving code that addresses data RIP-relatively must keep it addressing
+/// the same data. The bytes can't be copied verbatim: the displacement is
+/// relative to the instruction's own address, so the copy has to be
+/// re-encoded for its new address.
+#[test]
+fn relocated_rip_relative_operand_still_targets_the_same_data() {
+    use crate::isa::x86::{disassemble_bytes, Bitness};
+    use crate::rewrite::{emit, lay_out};
+
+    // mov eax, dword [rip+0x100] ; lea rcx, [rip-0x20] ; ret
+    let base = 0x1000;
+    let bytes = [
+        0x8b, 0x05, 0x00, 0x01, 0x00, 0x00, // mov eax, [rip+0x100]   → 0x1106
+        0x48, 0x8d, 0x0d, 0xe0, 0xff, 0xff, 0xff, // lea rcx, [rip-0x20] → 0x0fed
+        0xc3,
+    ];
+    let original = disassemble_bytes(base, &bytes, Bitness::Bits64).unwrap();
+    let targets: Vec<u64> = original[..2].iter().map(|d| d.instr.ip_rel_memory_address()).collect();
+    assert_eq!(targets, vec![0x1106, 0x0fed]);
+
+    let container = x86_text_container(base, &bytes);
+    let plan = lift_x86(base, &bytes);
+    let moved_to = 0x9_0000;
+    let layout = lay_out(&plan, moved_to, Some(&container)).unwrap();
+    let out = emit(&plan, &layout, Some(&container)).unwrap();
+
+    assert_eq!(out.bytes.len(), bytes.len(), "same size: disp32 re-encoded in place");
+    let moved = disassemble_bytes(moved_to, &out.bytes, Bitness::Bits64).unwrap();
+    let moved_targets: Vec<u64> = moved[..2].iter().map(|d| d.instr.ip_rel_memory_address()).collect();
+    assert_eq!(moved_targets, targets, "still addresses the original data");
+}
+
+/// Every op must emit exactly the bytes layout reserved for it, or every
+/// later address is wrong while the output still disassembles cleanly. A
+/// synthesized x86 `call` with no sizes set reserves the ISA default (4
+/// bytes) but encodes as 5: emit must refuse rather than shift the rest.
+#[test]
+fn emit_refuses_an_op_that_overruns_its_layout_slot() {
+    use crate::isa::x86::X86Isa;
+    use crate::rewrite::ir::{RewriteInstruction, RewriteOperand, Target};
+    use crate::rewrite::plan::RewritePlan;
+    use crate::rewrite::{emit, lay_out, EmitError};
+
+    let call = RewriteInstruction::<X86Isa>::new(
+        iced_x86::Mnemonic::Call,
+        vec![RewriteOperand::Branch(Target::Absolute(0x2000))],
+        None,
+    );
+    let plan = RewritePlan::<X86Isa>::from_instructions(vec![call], None);
+    let layout = lay_out(&plan, 0x1000, None).unwrap();
+    assert_eq!(layout.total_size, 4, "ISA default size reserved");
+    match emit(&plan, &layout, None) {
+        Err(EmitError::SizeMismatch { address, reserved, emitted }) => {
+            assert_eq!((address, reserved, emitted), (0x1000, 4, 5));
+        }
+        other => panic!("expected SizeMismatch, got {other:?}"),
+    }
+}
+
+// --- Branch relaxation -------------------------------------------------------
+//
+// x86 branches lift at their source size; layout relaxes a branch to its rel32
+// form only when its displacement doesn't fit. A function moved as a whole
+// keeps its internal short branches (both ends move together), so its layout
+// stays identical — which unwind/exception data shared with the original
+// relies on.
+
+fn emit_at(base: u64, bytes: &[u8], moved_to: u64) -> (crate::rewrite::Layout, Vec<u8>) {
+    use crate::rewrite::{emit, lay_out};
+    let container = x86_text_container(base, bytes);
+    let plan = lift_x86(base, bytes);
+    let layout = lay_out(&plan, moved_to, Some(&container)).unwrap();
+    let out = emit(&plan, &layout, Some(&container)).unwrap();
+    (layout, out.bytes)
+}
+
+#[test]
+fn moved_function_keeps_internal_short_branches() {
+    // je +3 ; xor eax, eax ; ret ; mov eax, 1 ; ret
+    let bytes = [0x74, 0x03, 0x31, 0xc0, 0xc3, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3];
+    let (layout, out) = emit_at(0x1000, &bytes, 0x9_0000);
+    assert_eq!(layout.total_size, bytes.len() as u64, "layout unchanged");
+    assert_eq!(out, bytes, "byte-identical: the short je's displacement is unchanged");
+}
+
+#[test]
+fn short_branch_leaving_the_moved_code_is_relaxed_to_rel32() {
+    use crate::isa::x86::{disassemble_bytes, Bitness};
+    // jmp short to 0xf82 (outside the moved code) ; ret
+    let bytes = [0xeb, 0x80, 0xc3];
+    let (layout, out) = emit_at(0x1000, &bytes, 0x9_0000);
+    assert_eq!(layout.total_size, 6, "jmp grew from 2 to 5 bytes");
+    let moved = disassemble_bytes(0x9_0000, &out, Bitness::Bits64).unwrap();
+    assert_eq!(moved[0].size_bytes(), 5);
+    assert_eq!(moved[0].instr.near_branch_target(), 0xf82, "still reaches the external target");
+}
+
+#[test]
+fn relaxation_cascades_when_growth_pushes_a_short_branch_out_of_range() {
+    use crate::isa::x86::{disassemble_bytes, Bitness};
+    // 0x1000: je 0x107f        (rel8 = +0x7d, near the limit)
+    // 0x1002: jmp short 0xf84  (leaves the moved code: grows by 3)
+    // 0x1004..0x107f: nop
+    // 0x107f: ret              (je target)
+    let mut bytes = vec![0x74, 0x7d, 0xeb, 0x80];
+    bytes.resize(0x7f, 0x90);
+    bytes.push(0xc3);
+    let moved_to = 0x9_0000;
+    let (layout, out) = emit_at(0x1000, &bytes, moved_to);
+
+    // jmp +3, which pushes je's reach past 127, so je +4 too.
+    assert_eq!(layout.total_size, bytes.len() as u64 + 3 + 4);
+    let moved = disassemble_bytes(moved_to, &out, Bitness::Bits64).unwrap();
+    let ret = moved.last().unwrap().address;
+    assert_eq!(moved[0].size_bytes(), 6, "je relaxed to rel32");
+    assert_eq!(moved[0].instr.near_branch_target(), ret, "je still reaches the ret");
+    assert_eq!(moved[1].instr.near_branch_target(), 0xf84);
+}

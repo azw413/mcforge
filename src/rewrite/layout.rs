@@ -102,7 +102,7 @@ fn lay_out_inner<I: Isa>(
                 .iter()
                 .map(|op| InstructionLayout {
                     address: 0,
-                    size: op.source_byte_size(),
+                    size: op.layout_byte_size(),
                     strategy: EmitStrategy::Normal,
                 })
                 .collect()
@@ -154,7 +154,7 @@ pub fn lay_out_scattered<I: Isa>(
                 .iter()
                 .map(|op| InstructionLayout {
                     address: 0,
-                    size: op.source_byte_size(),
+                    size: op.layout_byte_size(),
                     strategy: EmitStrategy::Normal,
                 })
                 .collect()
@@ -230,9 +230,10 @@ fn widen_out_of_range<I: Isa>(
             };
             let here = instruction_layouts[block_index][instr_index].address;
             let strategy = instruction_layouts[block_index][instr_index].strategy;
+            let size = instruction_layouts[block_index][instr_index].size;
             let displacement = (target_address as i64).wrapping_sub(here as i64);
 
-            let range = effective_range::<I>(instr.mnemonic, strategy);
+            let range = effective_range::<I>(instr.mnemonic, strategy, size);
             let Some(range) = range else { continue };
 
             if displacement >= -range && displacement < range {
@@ -241,7 +242,14 @@ fn widen_out_of_range<I: Isa>(
 
             match strategy {
                 EmitStrategy::Normal => {
-                    if I::invert_conditional_branch(instr.mnemonic).is_some() {
+                    if let Some(long) = I::long_form_size(instr.mnemonic, size) {
+                        // Branch relaxation (x86 rel8 → rel32). Growing moves
+                        // everything after it, so the loop re-checks every
+                        // branch on the next iteration. Done in size probes
+                        // too: it only ever over-estimates.
+                        instruction_layouts[block_index][instr_index].size = long;
+                        grew = true;
+                    } else if I::invert_conditional_branch(instr.mnemonic).is_some() {
                         instruction_layouts[block_index][instr_index].strategy =
                             EmitStrategy::InvertedConditional;
                         instruction_layouts[block_index][instr_index].size =
@@ -287,9 +295,10 @@ fn widen_out_of_range<I: Isa>(
 pub(crate) fn effective_range<I: Isa>(
     mnemonic: I::Mnemonic,
     strategy: EmitStrategy,
+    size: u64,
 ) -> Option<i64> {
     match strategy {
-        EmitStrategy::Normal => I::pcrel_range_bytes(mnemonic),
+        EmitStrategy::Normal => I::pcrel_range_for_size(mnemonic, size),
         EmitStrategy::InvertedConditional => Some(I::widened_conditional_range()),
         EmitStrategy::WidenedPcRelData => Some(I::widened_pcrel_data_range()),
     }

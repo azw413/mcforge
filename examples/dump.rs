@@ -11,13 +11,13 @@
 //! are still inspectable for headers and symbols; the disassembly section
 //! is skipped with a notice.
 
-use armv8_encode::container::{
+use mcforge::container::{
     Architecture, Container, ContainerError, Function, FunctionProvenance, RelocationKind,
     SectionId, SectionKind, Symbol, SymbolKind,
 };
-use armv8_encode::isa::aarch64;
-use armv8_encode::isa::aarch64::DecodedInstruction;
-use armv8_encode::mc::{
+use mcforge::isa::aarch64;
+use mcforge::isa::aarch64::DecodedInstruction;
+use mcforge::mc::{
     build_cfg, BasicBlock, ControlFlow, ControlFlowGraph, EdgeKind, EdgeTarget,
 };
 use std::collections::HashMap;
@@ -455,7 +455,7 @@ fn print_disassembly(container: &Container) {
 /// decoded straight through and labelled with any symbol at each
 /// address.
 fn print_disassembly_x86(container: &Container) {
-    use armv8_encode::isa::x86;
+    use mcforge::isa::x86;
     use iced_x86::{Formatter, IntelFormatter};
 
     let bitness = match x86::bitness_for_architecture(container.architecture) {

@@ -4,11 +4,11 @@
 //! with `DisplacementTooLarge`. Exercises both the encoder
 //! roundtrip and the end-to-end rewrite pipeline.
 
-use armv8_encode::isa::aarch64::Aarch64Isa;
-use armv8_encode::isa::aarch64::DecodedOperand;
-use armv8_encode::isa::aarch64::{Register, RegisterClass};
-use armv8_encode::isa::aarch64::{Aarch64Mnemonic, decode_instruction, encode_instruction, InstructionTemplate};
-use armv8_encode::isa::Isa;
+use mcforge::isa::aarch64::Aarch64Isa;
+use mcforge::isa::aarch64::DecodedOperand;
+use mcforge::isa::aarch64::{Register, RegisterClass};
+use mcforge::isa::aarch64::{Aarch64Mnemonic, decode_instruction, encode_instruction, InstructionTemplate};
+use mcforge::isa::Isa;
 
 #[test]
 fn widened_adr_roundtrips_exact_target() {

@@ -12,8 +12,8 @@
 //! f1dfb2d with the PT_PHDR drop and the .dynamic relocation
 //! path); this example serves as a long-running canary so we'd
 //! catch a regression.
-use armv8_encode::container::Container;
-use armv8_encode::rewrite::BinaryEditor;
+use mcforge::container::Container;
+use mcforge::rewrite::BinaryEditor;
 
 fn main() {
     let path = "/tmp/cna_repro.so";
@@ -52,7 +52,7 @@ fn main() {
         .iter()
         .find(|p| p.p_type == object::elf::PT_DYNAMIC)
         .expect("PT_DYNAMIC");
-    use armv8_encode::container::dynsym_extension as dx;
+    use mcforge::container::dynsym_extension as dx;
     let dyn_off = pt_dynamic.p_offset as usize;
     let dyn_size = pt_dynamic.p_filesz as usize;
     let parsed = dx::parse_dynamic(&written[dyn_off..dyn_off + dyn_size], reparsed.is_64())

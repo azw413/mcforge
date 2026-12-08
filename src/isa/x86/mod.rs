@@ -25,10 +25,13 @@
 pub mod control_flow;
 pub mod encode;
 pub mod isa_impl;
+pub mod jump_table;
 pub mod sweep;
+pub mod synth;
 
 pub use encode::{assemble, encode_instruction, Assembled, EncodeError};
 pub use isa_impl::X86Isa;
+pub use synth::{call_through, jmp_through, lea_rip, synthesized, X86Frame};
 pub use sweep::{
     disassemble_bytes, flag_bits, project_operands, Bitness, DisassembleError,
     X86DecodedInstruction, X86Operand, X86RegUse, X86RrOp,

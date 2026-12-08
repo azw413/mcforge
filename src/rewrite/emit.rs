@@ -54,6 +54,10 @@ pub enum EmitError {
     /// Macro op malformed (wrong number of original
     /// instructions, etc.).
     MalformedMacro,
+    /// An op emitted a different number of bytes than layout reserved for
+    /// it. Every later address would be wrong (while the output still
+    /// disassembles cleanly), so emit refuses instead.
+    SizeMismatch { address: u64, reserved: u64, emitted: u64 },
 }
 
 impl<E: std::fmt::Debug> From<MacroEmitError<E>> for EmitError {
@@ -96,6 +100,7 @@ pub fn emit<I: Isa>(
     for (block_index, block) in plan.blocks.iter().enumerate() {
         for (op_index, op) in block.ops.iter().enumerate() {
             let instr_layout = layout.instruction_layouts[block_index][op_index];
+            let start = output.bytes.len();
             match op {
                 RewriteOp::Instruction(instruction) => {
                     emit_instruction::<I>(
@@ -120,6 +125,14 @@ pub fn emit<I: Isa>(
                 // Pre-encoded position-independent bytes: copied verbatim, no
                 // relocations (see `RewriteOp::Raw`).
                 RewriteOp::Raw(bytes) => output.bytes.extend_from_slice(bytes),
+            }
+            let emitted = (output.bytes.len() - start) as u64;
+            if emitted != instr_layout.size {
+                return Err(EmitError::SizeMismatch {
+                    address: instr_layout.address,
+                    reserved: instr_layout.size,
+                    emitted,
+                });
             }
         }
     }
@@ -149,9 +162,13 @@ fn emit_instruction<I: Isa>(
         matches!(c.kind, crate::container::ContainerKind::Relocatable)
     });
     if !(is_relocatable && reloc.is_some()) && instr_layout.strategy == EmitStrategy::Normal {
-        if let Some(raw) =
-            verbatim_bytes::<I>(instruction, instr_layout.address, block_addresses, container)
-        {
+        if let Some(raw) = verbatim_bytes::<I>(
+            instruction,
+            instr_layout.address,
+            instr_layout.size,
+            block_addresses,
+            container,
+        ) {
             output.bytes.extend_from_slice(&raw);
             return Ok(());
         }
@@ -164,8 +181,13 @@ fn emit_instruction<I: Isa>(
     match instr_layout.strategy {
         EmitStrategy::Normal => {
             let operands = lower_operands::<I>(instruction, block_addresses, container)?;
-            let out = I::encode(instruction.mnemonic, &operands, instr_layout.address)
-                .map_err(|e| EmitError::Encode(format!("{e:?}")))?;
+            let out = I::encode_sized(
+                instruction.mnemonic,
+                &operands,
+                instr_layout.address,
+                instr_layout.size,
+            )
+            .map_err(|e| EmitError::Encode(format!("{e:?}")))?;
             output.bytes.extend_from_slice(&out.bytes);
         }
         EmitStrategy::InvertedConditional => {
@@ -217,6 +239,7 @@ fn emit_instruction<I: Isa>(
 fn verbatim_bytes<I: Isa>(
     instruction: &RewriteInstruction<I>,
     emit_addr: u64,
+    reserved: u64,
     block_addresses: &[u64],
     container: Option<&Container>,
 ) -> Option<Vec<u8>> {
@@ -257,6 +280,11 @@ fn verbatim_bytes<I: Isa>(
     if decoded_ops.len() != instruction.operands.len() {
         return None;
     }
+    // A branch whose target moved by exactly as much as the branch itself
+    // (both inside code that moved as a whole) keeps its displacement, so
+    // its original encoding is still correct at the new address.
+    let delta = emit_addr.wrapping_sub(orig_addr);
+    let mut displacement_preserved = false;
     for (d, r) in decoded_ops.iter().zip(&instruction.operands) {
         let matches = match r {
             // A plain operand must be byte-for-byte the same as decoded.
@@ -265,8 +293,14 @@ fn verbatim_bytes<I: Isa>(
             // original instruction did — the lift symbolized it from this very
             // PC-relative target. (A pass that retargeted it, e.g. a trampoline
             // `b stub`, resolves elsewhere and falls through to re-encode.)
-            RewriteOperand::Branch(t) => matches!(I::pcrel_kind(d), Some((PcRelKind::Branch, abs))
-                if resolve_target(*t, block_addresses, Some(container)).ok() == Some(abs)),
+            RewriteOperand::Branch(t) => match (I::pcrel_kind(d), resolve_target(*t, block_addresses, Some(container))) {
+                (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs => true,
+                (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs.wrapping_add(delta) => {
+                    displacement_preserved = true;
+                    true
+                }
+                _ => false,
+            },
             RewriteOperand::Page(t) => matches!(I::pcrel_kind(d), Some((PcRelKind::Page, abs))
                 if resolve_target(*t, block_addresses, Some(container)).ok() == Some(abs)),
         };
@@ -275,14 +309,23 @@ fn verbatim_bytes<I: Isa>(
         }
     }
 
-    // Same address: the original encoding (PC-relative or not) is still valid.
-    // Relocated: only position-independent instructions are safe to copy as-is.
-    if orig_addr != emit_addr && decoded_ops.iter().any(|o| I::pcrel_kind(o).is_some()) {
+    // Copy exactly the source instruction. If layout reserved a different
+    // size for it (an x86 branch relaxed to rel32), the original bytes
+    // don't fill the slot: re-encode instead.
+    let size = I::decoded_size(&decoded);
+    if reserved != size {
         return None;
     }
+    let source = tail.get(..size as usize)?;
 
-    let size = I::decoded_size(&decoded) as usize;
-    tail.get(..size).map(<[u8]>::to_vec)
+    // Same address, or a branch whose displacement is unchanged: the
+    // original encoding is still valid. Otherwise the ISA decides
+    // (position-independent code copies as-is; x86 re-encodes RIP-relative
+    // memory operands for the new address).
+    if orig_addr == emit_addr || displacement_preserved {
+        return Some(source.to_vec());
+    }
+    I::relocate_unmodified(&decoded, source, emit_addr)
 }
 
 fn emit_macro<I: Isa>(

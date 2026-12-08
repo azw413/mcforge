@@ -55,6 +55,12 @@ pub enum ContainerWriteError {
     DanglingSymbol { symbol_index: usize },
     /// `object::write` rejected the input.
     ObjectWrite(String),
+    /// An appended segment/section name can't be written (e.g. a
+    /// Mach-O name longer than its 16-byte field).
+    InvalidAppendedName(String),
+    /// A PE image's layout can't take the requested change (headers
+    /// unparsable, no room to grow them, header padding in use, ...).
+    PeLayout(String),
     /// Caller asked for an ELF ET_DYN / ET_EXEC write but the
     /// container has no attached [`super::ElfImage`]. The reader
     /// populates it for non-relocatable ELF inputs; missing here
@@ -107,6 +113,10 @@ impl std::fmt::Display for ContainerWriteError {
                 "relocation references symbol id {symbol_index}, which is not in the symbol table"
             ),
             ContainerWriteError::ObjectWrite(detail) => write!(f, "object::write error: {detail}"),
+            ContainerWriteError::InvalidAppendedName(detail) => {
+                write!(f, "invalid appended name: {detail}")
+            }
+            ContainerWriteError::PeLayout(detail) => write!(f, "PE layout: {detail}"),
             ContainerWriteError::ElfImageMissing => write!(
                 f,
                 "container kind requires an ElfImage companion but none is attached",

@@ -36,9 +36,9 @@
 //! Build the lib_demo fixture first; then run with
 //! `cargo run --example call_printf_via_dlsym`.
 
-use armv8_encode::container::Container;
-use armv8_encode::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+use mcforge::container::Container;
+use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
             "error: {lib_path:?} missing — run\n  \
              docker run --rm --platform=linux/arm64 \\\n    \
                  -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\\n    \
-                 -w /work armv8-encode-runtime sh build.sh"
+                 -w /work mcforge-runtime sh build.sh"
         );
         return ExitCode::from(1);
     }
@@ -105,6 +105,7 @@ fn main() -> ExitCode {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -187,6 +188,7 @@ fn main() -> ExitCode {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(log_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
@@ -202,7 +204,7 @@ fn main() -> ExitCode {
     println!("    tests/elf_runtime/fixtures/lib_demo/libgreet.so");
     println!("  docker run --rm --platform=linux/arm64 \\");
     println!("    -v $PWD/tests/elf_runtime/fixtures/lib_demo:/work \\");
-    println!("    -w /work armv8-encode-runtime ./host");
+    println!("    -w /work mcforge-runtime ./host");
     println!("  # expected:");
     println!("  #   appended printf says n=21");
     println!("  #   double=42 offset=107");

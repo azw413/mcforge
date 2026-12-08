@@ -50,7 +50,8 @@ pub use data::{
     DataLift, DataLiftError, DataPayload, DataSection,
 };
 pub use editor::{
-    AppendedSectionNames, BinaryEditor, BinaryState, InitialiserPosition, LiftedTextSection, RegionId, Reservation,
+    AppendedSectionNames, BinaryEditor, BinaryState, InitialiserPosition, LiftedTextSection, RegionId,
+    RelocateOptions, Reservation,
     ScatterPlacement, TextEditorError,
 };
 #[allow(deprecated)]

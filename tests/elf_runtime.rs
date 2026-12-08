@@ -9,23 +9,23 @@
 //! All tests are `#[ignore]` and require Docker:
 //!
 //!   docker buildx build --platform linux/arm64 \
-//!       -t armv8-encode-runtime tests/elf_runtime
+//!       -t mcforge-runtime tests/elf_runtime
 //!   cargo test --test elf_runtime -- --ignored --nocapture
 //!
-//! Set `ARMV8_RUNTIME_IMAGE` to override the image tag if you've built
+//! Set `MCFORGE_RUNTIME_IMAGE` to override the image tag if you've built
 //! it under a different name.
 
-use armv8_encode::container::Container;
+use mcforge::container::Container;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-const DEFAULT_IMAGE: &str = "armv8-encode-runtime";
+const DEFAULT_IMAGE: &str = "mcforge-runtime";
 const EXPECTED_STDOUT: &str = "answer=42\n";
 
 /// Resolve the runtime image tag. CI may pass a different one to pin a
 /// digest.
 fn image_tag() -> String {
-    std::env::var("ARMV8_RUNTIME_IMAGE").unwrap_or_else(|_| DEFAULT_IMAGE.to_string())
+    std::env::var("MCFORGE_RUNTIME_IMAGE").unwrap_or_else(|_| DEFAULT_IMAGE.to_string())
 }
 
 /// Path to `tests/elf_runtime/` from the crate root. We stay relative to
@@ -195,7 +195,7 @@ fn run_in_lib_demo_with_args(binary_name: &str, args: &[&str]) -> String {
 
 #[test]
 #[ignore = "requires Docker with linux/arm64 (qemu-user) and the \
-            armv8-encode-runtime image; run with --ignored --nocapture"]
+            mcforge-runtime image; run with --ignored --nocapture"]
 fn baseline_fixture_runs_and_prints_expected_output() {
     require_docker();
     let _ = build_fixture_o();
@@ -251,9 +251,9 @@ fn rewritten_text_section_still_runs() {
     // which is the path stages 2–4 will lean on. A no-op rewrite must
     // produce a runnable program; if it doesn't, something in the
     // pipeline is mutating bytes it shouldn't.
-    use armv8_encode::isa::aarch64;
-    use armv8_encode::mc::build_cfg;
-    use armv8_encode::rewrite::{commit_to_container, emit, lay_out, RewritePlan};
+    use mcforge::isa::aarch64;
+    use mcforge::mc::build_cfg;
+    use mcforge::rewrite::{commit_to_container, emit, lay_out, RewritePlan};
 
     let bytes = std::fs::read(&object_path).expect("read hello.o");
     let container = Container::from_bytes(&bytes).expect("parse hello.o");
@@ -302,8 +302,8 @@ fn data_edit_redirects_function_pointer_in_funcs_array() {
     let object_path = build_fixture_o();
     let scratch = ensure_scratch_dir();
 
-    use armv8_encode::container::SymbolKind;
-    use armv8_encode::rewrite::{
+    use mcforge::container::SymbolKind;
+    use mcforge::rewrite::{
         commit_to_data_container, emit_data_section, DataSection, Target,
     };
 
@@ -388,7 +388,7 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
     assert_eq!(
         container.kind,
-        armv8_encode::container::ContainerKind::SharedObject,
+        mcforge::container::ContainerKind::SharedObject,
         "libgreet.so should classify as SharedObject",
     );
     assert!(
@@ -443,8 +443,8 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -491,6 +491,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         ],
         original_address: Some(lsl_address),
         source_size: None,
+        layout_size: None,
     };
     editor
         .text.as_mut().unwrap().aarch64_mut().unwrap().replace_instruction_at(lsl_address, new_instruction)
@@ -525,11 +526,11 @@ fn et_dyn_appended_function_changes_observable_output() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -549,6 +550,7 @@ fn et_dyn_appended_function_changes_observable_output() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -562,12 +564,14 @@ fn et_dyn_appended_function_changes_observable_output() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -588,6 +592,7 @@ fn et_dyn_appended_function_changes_observable_output() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(quintuple_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
@@ -639,8 +644,8 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -679,6 +684,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     // Helper: build an `adrp Rd, <symbol>` by template + symbolic
@@ -743,6 +749,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(log_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
@@ -778,11 +785,11 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{
+    use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -802,6 +809,7 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Add,
@@ -815,12 +823,14 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
             ],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Ret,
             operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(x30))],
             original_address: None,
             source_size: None,
+            layout_size: None,
         },
     ];
 
@@ -862,8 +872,8 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use armv8_encode::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -914,6 +924,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -968,6 +979,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
                 operands: vec![RewriteOperand::Branch(Target::Symbol(log_id))],
                 original_address: Some(greet_double_addr),
                 source_size: None,
+                layout_size: None,
             },
         )
         .expect("replace_instruction_at");
@@ -988,10 +1000,10 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
 /// Shared body used by both add_initialiser tests (Last and
 /// First). Writes `0x10` to greet_ctor_marker as a leaf.
 fn build_marker_init_body(
-    marker_id: armv8_encode::rewrite::SymbolId,
-) -> Vec<armv8_encode::rewrite::RewriteInstruction> {
-    use armv8_encode::isa::aarch64::{self, DecodedOperand};
-    use armv8_encode::rewrite::{RewriteInstruction, RewriteOperand, Target};
+    marker_id: mcforge::rewrite::SymbolId,
+) -> Vec<mcforge::rewrite::RewriteInstruction> {
+    use mcforge::isa::aarch64::{self, DecodedOperand};
+    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
     let template = |word: u32| {
         let decoded = aarch64::decode_instruction(0, word).expect("decode template");
         RewriteInstruction {
@@ -1003,6 +1015,7 @@ fn build_marker_init_body(
                 .collect(),
             original_address: None,
             source_size: None,
+            layout_size: None,
         }
     };
     let symbolic_adrp = |word: u32, target: Target| {
@@ -1029,9 +1042,9 @@ fn build_marker_init_body(
 /// against it.
 fn rewrite_libgreet_with_initialiser(
     lib_path: &std::path::Path,
-    position: armv8_encode::rewrite::InitialiserPosition,
+    position: mcforge::rewrite::InitialiserPosition,
 ) {
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
     let lib_bytes = std::fs::read(lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
@@ -1065,7 +1078,7 @@ fn et_dyn_add_initialiser_last_runs_before_existing_ctor_and_chains_back() {
 
     rewrite_libgreet_with_initialiser(
         &lib_path,
-        armv8_encode::rewrite::InitialiserPosition::Last,
+        mcforge::rewrite::InitialiserPosition::Last,
     );
 
     // Sanity: regular host call still works.
@@ -1115,7 +1128,7 @@ fn et_dyn_add_initialiser_first_runs_before_every_existing_ctor() {
 
     rewrite_libgreet_with_initialiser(
         &lib_path,
-        armv8_encode::rewrite::InitialiserPosition::First,
+        mcforge::rewrite::InitialiserPosition::First,
     );
 
     let stdout_default = run_in_lib_demo("host");
@@ -1160,7 +1173,7 @@ fn et_dyn_add_initialiser_append_adds_brand_new_slot_without_hijack() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::{BinaryEditor, InitialiserPosition};
+    use mcforge::rewrite::{BinaryEditor, InitialiserPosition};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -1221,7 +1234,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -1247,7 +1260,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
         .position(|s| s.name == ".dynamic")
         .expect(".dynamic section");
     let dynamic_bytes = &rewritten.sections[dynamic_index].bytes;
-    use armv8_encode::container::dynsym_extension as dx;
+    use mcforge::container::dynsym_extension as dx;
     let new_dynamic = dx::parse_dynamic(dynamic_bytes, true).expect("parse .dynamic");
     let dt_needed_count = new_dynamic
         .iter()
@@ -1304,7 +1317,7 @@ fn et_dyn_remove_library_dependency_drops_dt_needed() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     // Use the variant that build-time-links libdep.
     let with_dep_path = lib_path.with_file_name("libgreet_with_libdep.so");
@@ -1339,7 +1352,7 @@ fn et_dyn_remove_library_dependency_drops_dt_needed() {
     let rewritten = Container::from_bytes(&without_dep).expect("re-parse without dep");
     let image = rewritten.elf_image.as_ref().expect("elf_image");
     let dynstr = image.dynstr.as_ref().expect("dynstr").bytes.clone();
-    use armv8_encode::container::dynsym_extension as dx;
+    use mcforge::container::dynsym_extension as dx;
     let needed_names: Vec<String> = image
         .dynamic
         .iter()
@@ -1387,7 +1400,7 @@ fn et_dyn_remove_library_dependency_missing_name_errors() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::{BinaryEditor, TextEditorError};
+    use mcforge::rewrite::{BinaryEditor, TextEditorError};
 
     let bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&bytes).expect("parse libgreet.so");
@@ -1428,7 +1441,7 @@ fn inject_synthetic_pt_phdr(container: &mut Container) {
     let phdr_size = 0x38u64; // sizeof(Elf64_Phdr)
     image.program_headers.insert(
         0,
-        armv8_encode::container::ProgramHeader {
+        mcforge::container::ProgramHeader {
             p_type: object::elf::PT_PHDR,
             p_flags: object::elf::PF_R,
             p_offset: 0x40,
@@ -1456,7 +1469,7 @@ fn build_one_null_dynamic_container() -> Container {
     let bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let mut container = Container::from_bytes(&bytes).expect("parse libgreet.so");
 
-    use armv8_encode::container::dynsym_extension as dx;
+    use mcforge::container::dynsym_extension as dx;
 
     let dynamic_idx = container
         .sections
@@ -1466,12 +1479,12 @@ fn build_one_null_dynamic_container() -> Container {
     let parsed = dx::parse_dynamic(&container.sections[dynamic_idx].bytes, true)
         .expect("parse .dynamic");
     // Strip trailing DT_NULLs and add exactly one.
-    let mut compact: Vec<armv8_encode::container::DynamicEntry> = parsed
+    let mut compact: Vec<mcforge::container::DynamicEntry> = parsed
         .iter()
         .take_while(|e| e.tag != object::elf::DT_NULL as u64)
         .copied()
         .collect();
-    compact.push(armv8_encode::container::DynamicEntry {
+    compact.push(mcforge::container::DynamicEntry {
         tag: object::elf::DT_NULL as u64,
         value: 0,
     });
@@ -1499,7 +1512,7 @@ fn et_dyn_add_library_dependency_grows_dynamic_when_no_null_room() {
     require_docker();
     let container = build_one_null_dynamic_container();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     // Sanity: exactly one DT_NULL in the parsed image, so we
     // know we're exercising the relocation path.
@@ -1578,7 +1591,7 @@ fn et_dyn_add_library_dependency_handles_many_deps_via_relocation() {
     require_docker();
     let container = build_one_null_dynamic_container();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let mut editor = BinaryEditor::new(&container).expect("BinaryEditor::new");
     for i in 0..8 {
@@ -1590,7 +1603,7 @@ fn et_dyn_add_library_dependency_handles_many_deps_via_relocation() {
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let rewritten = Container::from_bytes(&written).expect("re-parse");
 
-    use armv8_encode::container::dynsym_extension as dx;
+    use mcforge::container::dynsym_extension as dx;
     let dynamic_idx = rewritten
         .sections
         .iter()
@@ -1653,7 +1666,7 @@ fn et_dyn_add_library_dependency_drops_pt_phdr_on_input_with_one() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let mut container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -1743,7 +1756,7 @@ fn et_dyn_writer_handles_out_of_order_sh_offsets() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use armv8_encode::rewrite::BinaryEditor;
+    use mcforge::rewrite::BinaryEditor;
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let mut container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -1764,12 +1777,12 @@ fn et_dyn_writer_handles_out_of_order_sh_offsets() {
         let s2_kind = container.sections[i + 1].kind;
         let s1_ok = !matches!(
             s1_kind,
-            armv8_encode::container::SectionKind::Bss,
+            mcforge::container::SectionKind::Bss,
         ) && l1.sh_size > 0
             && l1.sh_offset > 0;
         let s2_ok = !matches!(
             s2_kind,
-            armv8_encode::container::SectionKind::Bss,
+            mcforge::container::SectionKind::Bss,
         ) && l2.sh_size > 0
             && l2.sh_offset > 0;
         if s1_ok && s2_ok && l1.sh_offset < l2.sh_offset {
@@ -1783,9 +1796,9 @@ fn et_dyn_writer_handles_out_of_order_sh_offsets() {
             // SectionId.0 is canonically the section's index;
             // the swap makes the IDs disagree with positions.
             // Restore by reassigning IDs.
-            container.sections[i].id = armv8_encode::container::SectionId(i);
+            container.sections[i].id = mcforge::container::SectionId(i);
             container.sections[i + 1].id =
-                armv8_encode::container::SectionId(i + 1);
+                mcforge::container::SectionId(i + 1);
             swapped = true;
             break;
         }

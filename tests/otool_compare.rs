@@ -1,4 +1,4 @@
-use armv8_encode::isa::aarch64;
+use mcforge::isa::aarch64;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,9 +26,9 @@ fn report_otool_comparison_for_current_test_binary() {
 }
 
 #[test]
-#[ignore = "requires macOS otool and compares a host Mach-O binary; set ARMV8_COMPARE_BINARY or defaults to /bin/ls"]
+#[ignore = "requires macOS otool and compares a host Mach-O binary; set MCFORGE_COMPARE_BINARY or defaults to /bin/ls"]
 fn report_otool_comparison_for_system_binary() {
-    let binary = std::env::var_os("ARMV8_COMPARE_BINARY")
+    let binary = std::env::var_os("MCFORGE_COMPARE_BINARY")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/bin/ls"));
     report_binary_comparison(&binary, 512);
@@ -65,7 +65,7 @@ fn report_binary_comparison(binary: &Path, limit: usize) {
         );
     }
 
-    if std::env::var_os("ARMV8_COMPARE_STRICT").is_some() {
+    if std::env::var_os("MCFORGE_COMPARE_STRICT").is_some() {
         assert_eq!(
             mismatches,
             Vec::<&Comparison>::new(),

@@ -68,11 +68,20 @@ pub struct AppendedSegment {
     /// writer places these at a page-aligned file offset past
     /// the input's existing content.
     pub bytes: Vec<u8>,
+    /// `segname` for the new `LC_SEGMENT_64` (at most 16 bytes).
+    pub segment_name: String,
+    /// `sectname` for its `section_64`, when one is emitted (at most
+    /// 16 bytes).
+    pub section_name: String,
 }
 
 impl AppendedSegment {
+    /// A segment with random names (see
+    /// [`AppendedSectionNames::random`](crate::container::AppendedSectionNames::random)),
+    /// so no fixed name marks the output; set the name fields to override.
     pub fn new(vaddr: u64, bytes: Vec<u8>) -> Self {
-        Self { vaddr, bytes }
+        let names = crate::container::AppendedSectionNames::random();
+        Self { vaddr, bytes, segment_name: names.macho_segment, section_name: names.macho_section }
     }
 }
 
@@ -240,7 +249,7 @@ fn sign_ad_hoc(bytes: &mut Vec<u8>) -> Result<(), ContainerWriteError> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    path.push(format!("armv8-encode-macho-{pid}-{nanos}.dylib"));
+    path.push(format!("mcforge-macho-{pid}-{nanos}.dylib"));
 
     {
         let mut f = std::fs::File::create(&path).map_err(|err| {
@@ -2493,8 +2502,15 @@ fn build_segment_command_64(
     let with_section = cmdsize != SEGMENT_LC_SIZE_NO_SECTION;
     use object::macho;
 
-    let segname = "__APPENDED";
-    let sectname = "__appended";
+    let segname = appended.segment_name.as_str();
+    let sectname = appended.section_name.as_str();
+    for name in [segname, sectname] {
+        if name.len() > crate::container::appended_names::MACHO_NAME_MAX {
+            return Err(ContainerWriteError::InvalidAppendedName(format!(
+                "Mach-O segment/section name {name:?} exceeds 16 bytes"
+            )));
+        }
+    }
     let bytes_len = appended.bytes.len() as u64;
     // The App Store rejects any segment whose vm/file size is not a multiple of
     // the target page size ("Invalid Segment Alignment"). The writer already

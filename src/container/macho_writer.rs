@@ -1289,8 +1289,8 @@ pub fn write_with_text_growth_opts(
     // OFFSET by `delta` but NOT the addresses inside it — so a symbol above
     // `growth_point` moved up by `delta` while its `n_value` stayed stale. dlsym
     // uses the export trie (patched above) and is fine, but anything that reads
-    // the SYMBOL TABLE to bake a callee address — notably a downstream tool's
-    // packer resolving a supervisor entry like `_example_entry` — then
+    // the SYMBOL TABLE to bake a callee address — e.g. a downstream tool
+    // resolving a function's entry point from `nlist` — then
     // gets the pre-grow address, and the reconstruction later branches into the
     // grown gap → wild-pointer crash. Patch each defined section symbol in place
     // (the table's fixed 16-byte entries keep the same length, so no relocation).

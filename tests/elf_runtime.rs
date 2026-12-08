@@ -1456,8 +1456,7 @@ fn inject_synthetic_pt_phdr(container: &mut Container) {
 
 /// Construct an in-memory `Container` that simulates a
 /// one-DT_NULL `.dynamic` (matching real-world Android NDK
-/// output and the proposal at
-/// ~/downstream/docs/proposals/armv8_encode_grow_dynamic.md).
+/// output).
 /// Reads libgreet.so, then shrinks both `sections[dynamic_idx]
 /// .bytes` and `elf_image.dynamic` to "real entries + 1
 /// DT_NULL". The writer's section-size logic still pads the
@@ -1503,9 +1502,7 @@ fn build_one_null_dynamic_container() -> Container {
 fn et_dyn_add_library_dependency_grows_dynamic_when_no_null_room() {
     // Acceptance for the .dynamic-relocation path: build a
     // libgreet variant whose `.dynamic` has exactly one
-    // trailing DT_NULL (matching real-world Android NDK output
-    // and the proposal at
-    // ~/downstream/docs/proposals/armv8_encode_grow_dynamic.md),
+    // trailing DT_NULL (matching real-world Android NDK output),
     // then call `add_library_dependency` and verify the loader
     // honours the new dep — proving PT_DYNAMIC was rewritten
     // correctly to point at the relocated copy.

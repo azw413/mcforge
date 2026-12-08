@@ -69,11 +69,17 @@ pub use crate::isa::aarch64::AarchMacroKind as MacroKind;
 // rewriting; for other ISAs, use the `Generic` variants
 // directly with the appropriate `Isa` parameter.
 use crate::isa::aarch64::Aarch64Isa;
+/// [`plan::RewritePlan`] for AArch64.
 pub type RewritePlanAArch64 = plan::RewritePlan<Aarch64Isa>;
+/// [`ir::RewriteInstruction`] for AArch64.
 pub type RewriteInstructionAArch64 = ir::RewriteInstruction<Aarch64Isa>;
+/// [`ir::RewriteOperand`] for AArch64.
 pub type RewriteOperandAArch64 = ir::RewriteOperand<Aarch64Isa>;
+/// [`ir::RewriteOp`] for AArch64.
 pub type RewriteOpAArch64 = ir::RewriteOp<Aarch64Isa>;
+/// [`ir::RewriteBlock`] for AArch64.
 pub type RewriteBlockAArch64 = ir::RewriteBlock<Aarch64Isa>;
+/// [`ir::MacroOp`] for AArch64.
 pub type MacroOpAArch64 = ir::MacroOp<Aarch64Isa>;
 // Default exports for back-compat — these were aarch64-specific
 // before the refactor.

@@ -47,7 +47,7 @@ use crate::container::{SectionId, SymbolId};
 use std::collections::HashMap;
 
 /// Companion data captured for ET_DYN / ET_EXEC inputs. Populated
-/// by [`crate::container::reader::parse`]; consumed by the ELF
+/// by the container reader; consumed by the ELF
 /// writer.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ElfImage {
@@ -163,13 +163,21 @@ pub struct ElfImage {
 /// reserve/write API takes named arguments anyway.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct ProgramHeader {
+    /// `p_type` (`PT_LOAD`, `PT_DYNAMIC`, ...).
     pub p_type: u32,
+    /// `p_flags` (`PF_R` / `PF_W` / `PF_X`).
     pub p_flags: u32,
+    /// `p_offset`: file offset of the segment.
     pub p_offset: u64,
+    /// `p_vaddr`: virtual address.
     pub p_vaddr: u64,
+    /// `p_paddr`: physical address (usually equal to `p_vaddr`).
     pub p_paddr: u64,
+    /// `p_filesz`: bytes in the file.
     pub p_filesz: u64,
+    /// `p_memsz`: bytes in memory (at least `p_filesz`).
     pub p_memsz: u64,
+    /// `p_align`.
     pub p_align: u64,
 }
 
@@ -193,15 +201,20 @@ pub struct DynamicEntry {
 /// came from so the writer can place them back in the right slot.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RawSectionBytes {
+    /// The section.
     pub section: SectionId,
+    /// Its bytes.
     pub bytes: Vec<u8>,
 }
 
 /// One unrecognised `.note.*` section the reader passes through.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RawNoteSection {
+    /// The section.
     pub section: SectionId,
+    /// Its name.
     pub name: String,
+    /// Its bytes.
     pub bytes: Vec<u8>,
 }
 

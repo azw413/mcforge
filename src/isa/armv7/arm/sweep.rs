@@ -18,15 +18,22 @@ use crate::isa::armv7::operand::DecodedOperand;
 /// and `neon_row` is populated.
 #[derive(Debug, Clone)]
 pub struct ArmDecodedInstruction {
+    /// Address of the instruction.
     pub address: u64,
+    /// The raw instruction word.
     pub word: u32,
+    /// The mnemonic (from the primary table).
     pub mnemonic: ArmMnemonicGenerated,
+    /// Operands in assembly order.
     pub operands: Vec<DecodedOperand>,
+    /// The matched primary-table row (`None` when the NEON table matched).
     pub row: Option<&'static ArmOpcodeGenerated>,
+    /// The matched NEON-table row, if the primary table didn't match.
     pub neon_row: Option<&'static NeonOpcodeGenerated>,
 }
 
 impl ArmDecodedInstruction {
+    /// Encoded size in bytes (always 4).
     pub fn size_bytes(&self) -> u64 {
         4
     }
@@ -42,10 +49,21 @@ impl ArmDecodedInstruction {
     }
 }
 
+/// Why an ARM-mode sweep failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ArmDisassembleError {
-    UnalignedLength { length: usize },
-    NoMatch { address: u64, word: u32 },
+    /// The input isn't a whole number of 4-byte words.
+    UnalignedLength {
+        /// The length in bytes.
+        length: usize,
+    },
+    /// No table row matched a word.
+    NoMatch {
+        /// Address of the word.
+        address: u64,
+        /// The word.
+        word: u32,
+    },
 }
 
 impl std::fmt::Display for ArmDisassembleError {

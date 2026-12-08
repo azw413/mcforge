@@ -1,22 +1,23 @@
-//! Binary-container parsing — Mach-O and ELF object files.
+//! Binary containers: ELF, Mach-O and PE/COFF, read and written.
 //!
-//! This is the bottom of the user-facing stack: it turns on-disk bytes into
-//! the neutral `Section` / `Symbol` / `Relocation` model that the analysis
-//! and rewrite layers consume. No format-specific types leak out.
+//! This is the bottom of the stack. [`Container::from_bytes`] turns a file
+//! into a format-neutral model — [`Section`]s, [`Symbol`]s,
+//! [`Relocation`]s, and [`Function`]s derived from symbols or DWARF — that
+//! the analysis and rewrite layers consume. [`Container::to_bytes`] writes
+//! it back: relocatable objects through the `object` crate's builder,
+//! linked images (shared objects and executables) through
+//! layout-preserving format writers.
 //!
-//! ## Status
-//!
-//! - Read-only support for Mach-O and ELF AArch64 object files.
-//! - Sections, symbols, relocations, and `Function` views derived from
-//!   function-kind symbols.
-//! - DWARF: not yet wired up (PR 2). Functions only appear here when
-//!   symbols are present; stripped binaries will look empty.
-//! - Write side: not implemented (PR 4). Use the rewriter on raw bytes for
-//!   now.
+//! Linked images also carry a format "image" ([`ElfImage`], [`MachOImage`],
+//! [`PeImage`]) with the structures the neutral model leaves out: program
+//! headers and `.dynamic`, load commands and chained fixups, PE headers,
+//! imports, base relocations and the exception table. The public
+//! submodules expose parsers and builders for several of them, plus
+//! read-only Objective-C and Swift metadata readers for Mach-O.
 //!
 //! ## Example
 //!
-//! ```ignore
+//! ```no_run
 //! use mcforge::container::Container;
 //! use mcforge::isa::aarch64;
 //!
@@ -25,9 +26,12 @@
 //!
 //! for section in container.text_sections() {
 //!     let (base, code) = section.for_disassembly().unwrap();
-//!     let instructions = aarch64::disassemble_bytes(base, code)?;
-//!     // ... feed into mc::build_cfg, rewrite, …
+//!     let instructions = aarch64::disassemble_bytes(base, code)
+//!         .map_err(|e| format!("{e:?}"))?;
+//!     let cfg = mcforge::mc::build_cfg(&instructions);
+//!     println!("{}: {} blocks", section.name, cfg.blocks.len());
 //! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 pub mod appended_names;

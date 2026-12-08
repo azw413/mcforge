@@ -29,7 +29,9 @@ const POINTER_SIZE: u64 = 8;
 /// `__PAGEZERO` included) and byte offset within that segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RebaseLocation {
+    /// Segment index, in load-command order.
     pub segment: usize,
+    /// Byte offset within the segment.
     pub offset: u64,
 }
 
@@ -38,7 +40,9 @@ pub struct RebaseLocation {
 pub struct DyldInfo {
     /// File offset of the load command itself.
     pub command_offset: usize,
+    /// Rebase opcodes: (file offset, size).
     pub rebase: (u64, u64),
+    /// Export trie: (file offset, size).
     pub export: (u64, u64),
 }
 

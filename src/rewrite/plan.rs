@@ -10,7 +10,7 @@
 //!    whose branch targets are symbolic. The ISA's
 //!    [`Isa::fuse_macros`] hook recognises common
 //!    multi-instruction idioms and represents them as
-//!    [`MacroOp`] entries.
+//!    [`MacroOp`](crate::rewrite::ir::MacroOp) entries.
 //! 2. Edit operations (`redirect_branch`, `redirect_macro_target`,
 //!    `replace_terminator`, `insert_*`) mutate the plan in place.
 //! 3. The layout pass decides where each block lands.
@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 /// An editable, symbolic representation of a code region.
 pub struct RewritePlan<I: Isa> {
+    /// The function's blocks, in layout order.
     pub blocks: Vec<RewriteBlock<I>>,
 }
 
@@ -56,11 +57,17 @@ impl<I: Isa> std::fmt::Debug for RewritePlan<I> {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Why an edit to a [`RewritePlan`] failed.
 pub enum EditError {
+    /// No op was lifted from this source address.
     AddressNotFound(u64),
+    /// The op at this address has no branch operand to redirect.
     NoBranchOperand(u64),
+    /// The op at this address isn't a fused macro.
     NotAMacro(u64),
+    /// The op at this address isn't a single instruction.
     NotAnInstruction(u64),
+    /// No block has this id.
     UnknownBlock(BasicBlockId),
 }
 
@@ -68,8 +75,11 @@ pub enum EditError {
 /// is generic over how decoded instructions are represented;
 /// callers feed in `(address, mnemonic, operands)` triples.
 pub struct DecodedRef<'a, I: Isa> {
+    /// Address of the instruction.
     pub address: u64,
+    /// Its mnemonic.
     pub mnemonic: I::Mnemonic,
+    /// Its decoded operands.
     pub operands: &'a [I::Operand],
     /// Encoded byte length of the source instruction. Threaded into
     /// the lifted [`RewriteInstruction::source_size`].
@@ -148,6 +158,7 @@ impl RewritePlan<crate::isa::aarch64::Aarch64Isa> {
 }
 
 impl<I: Isa> RewritePlan<I> {
+    /// An empty plan.
     pub fn new() -> Self {
         Self::default()
     }
@@ -247,10 +258,12 @@ impl<I: Isa> RewritePlan<I> {
         None
     }
 
+    /// The op lifted from source `address`.
     pub fn op_at(&self, address: u64) -> Option<&RewriteOp<I>> {
         self.locate(address).map(|(b, i)| &self.blocks[b].ops[i])
     }
 
+    /// The op lifted from source `address`, mutably.
     pub fn op_at_mut(&mut self, address: u64) -> Option<&mut RewriteOp<I>> {
         let (b, i) = self.locate(address)?;
         Some(&mut self.blocks[b].ops[i])
@@ -288,6 +301,7 @@ impl<I: Isa> RewritePlan<I> {
         self.blocks[b].ops.splice(i..=i, replacement);
     }
 
+    /// The single instruction lifted from source `address` (not a macro).
     pub fn instruction_at(&self, address: u64) -> Option<&RewriteInstruction<I>> {
         match self.op_at(address)? {
             RewriteOp::Instruction(insn) => Some(insn),
@@ -295,6 +309,7 @@ impl<I: Isa> RewritePlan<I> {
         }
     }
 
+    /// The single instruction lifted from source `address`, mutably.
     pub fn instruction_at_mut(&mut self, address: u64) -> Option<&mut RewriteInstruction<I>> {
         match self.op_at_mut(address)? {
             RewriteOp::Instruction(insn) => Some(insn),
@@ -302,6 +317,7 @@ impl<I: Isa> RewritePlan<I> {
         }
     }
 
+    /// Point the branch at source `address` at `new_target`.
     pub fn redirect_branch(&mut self, address: u64, new_target: Target) -> Result<(), EditError> {
         let op = self
             .op_at_mut(address)
@@ -324,6 +340,7 @@ impl<I: Isa> RewritePlan<I> {
         Err(EditError::NoBranchOperand(address))
     }
 
+    /// Point the macro at source `address` at `new_target`.
     pub fn redirect_macro_target(
         &mut self,
         address: u64,
@@ -341,6 +358,8 @@ impl<I: Isa> RewritePlan<I> {
         }
     }
 
+    /// Replace the op at source `address` with `new` (typically a block's
+    /// terminating branch).
     pub fn replace_terminator(
         &mut self,
         block: BasicBlockId,
@@ -360,6 +379,7 @@ impl<I: Isa> RewritePlan<I> {
         Ok(())
     }
 
+    /// Insert instructions after the op at source `address`, in order.
     pub fn insert_after_address(
         &mut self,
         address: u64,
@@ -378,6 +398,7 @@ impl<I: Isa> RewritePlan<I> {
         Ok(())
     }
 
+    /// Remove the op at source `address`, returning it.
     pub fn remove_at_address(&mut self, address: u64) -> Result<RewriteOp<I>, EditError> {
         let (block_index, op_index) = self
             .locate(address)

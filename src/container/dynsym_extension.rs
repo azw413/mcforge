@@ -34,7 +34,7 @@
 //!
 //! ## Layout invariant: nbuckets = 1
 //!
-//! [`crate::container::gnu_hash::build_gnu_hash`] requires the
+//! `gnu_hash::build_gnu_hash` requires the
 //! hashable region of `.dynsym` to be sorted such that all entries
 //! sharing a hash bucket are contiguous. With `nbuckets = 1` this
 //! is trivially satisfied — every entry shares the one bucket. We
@@ -105,11 +105,19 @@ impl DynsymEntry {
 pub enum DynParseError {
     /// `.dynsym` byte length is not a whole number of 24-byte
     /// `Elf64_Sym` entries.
-    MisalignedDynsym { len: usize },
+    MisalignedDynsym {
+        /// The section length.
+        len: usize,
+    },
     /// `.dynamic` byte length is not a whole number of entries.
     /// `entry_size` is 16 for ELF64 (`Elf64_Dyn`), 8 for ELF32
     /// (`Elf32_Dyn`).
-    MisalignedDynamic { len: usize, entry_size: usize },
+    MisalignedDynamic {
+        /// The section length.
+        len: usize,
+        /// The entry size it should be a multiple of.
+        entry_size: usize,
+    },
 }
 
 impl std::fmt::Display for DynParseError {

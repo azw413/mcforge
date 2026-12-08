@@ -38,8 +38,11 @@ use std::ops::Range;
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct BasicBlockId(pub usize);
 
+/// A basic block: a run of instructions entered only at the top and left
+/// only at the bottom.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BasicBlock {
+    /// This block's index in [`ControlFlowGraph::blocks`].
     pub id: BasicBlockId,
     /// Address of the first instruction (inclusive).
     pub start: u64,
@@ -56,12 +59,16 @@ pub struct BasicBlock {
     pub successors: Vec<Edge>,
 }
 
+/// An outgoing edge of a [`BasicBlock`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub struct Edge {
+    /// How control gets there.
     pub kind: EdgeKind,
+    /// Where it goes.
     pub target: EdgeTarget,
 }
 
+/// How control flows along an [`Edge`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum EdgeKind {
     /// Linear continuation past a non-jumping terminator (conditional
@@ -76,6 +83,7 @@ pub enum EdgeKind {
     Call,
 }
 
+/// Where an [`Edge`] leads.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum EdgeTarget {
     /// Address resolves to a block in this CFG.
@@ -88,16 +96,21 @@ pub enum EdgeTarget {
     Indirect,
 }
 
+/// A control-flow graph over a decoded instruction slice, built by
+/// [`build_cfg`](super::build_cfg).
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct ControlFlowGraph {
+    /// Blocks in address order, indexed by [`BasicBlockId`].
     pub blocks: Vec<BasicBlock>,
 }
 
 impl ControlFlowGraph {
+    /// An empty graph.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The block with this id.
     pub fn block(&self, id: BasicBlockId) -> &BasicBlock {
         &self.blocks[id.0]
     }

@@ -39,7 +39,10 @@ pub enum SpaceSource {
     /// The segment was extended at its tail by `pages` pages, shifting
     /// everything after it. Never produced by [`plan_reservation`]; the
     /// writer records it when it fulfils an [`Exhaustion::Grow`] request.
-    GrewText { pages: u64 },
+    GrewText {
+        /// Pages added.
+        pages: u64,
+    },
 }
 
 impl SpaceSource {
@@ -64,9 +67,13 @@ impl SpaceSource {
 /// lives at `file_offset + k`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FreeExtent {
+    /// Address of the first free byte.
     pub address: u64,
+    /// File offset of the first free byte.
     pub file_offset: u64,
+    /// Length in bytes.
     pub len: u64,
+    /// What kind of free space this is.
     pub source: SpaceSource,
 }
 
@@ -127,10 +134,15 @@ pub enum Exhaustion {
 /// `source`. Turn it into a live bump allocator with [`Region::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlannedReservation {
+    /// Address of the span.
     pub base_address: u64,
+    /// File offset of the span.
     pub base_file_offset: u64,
+    /// Size of the span in bytes.
     pub capacity: u64,
+    /// Alignment the span's base satisfies.
     pub align: u64,
+    /// Where the space comes from.
     pub source: SpaceSource,
 }
 
@@ -154,11 +166,19 @@ pub enum ReserveError {
     /// No single free extent could hold `needed` bytes after alignment,
     /// and the policy was [`Exhaustion::Fail`]. `largest_available` is
     /// the biggest aligned run found (0 if there was no free space).
-    InsufficientFreeSpace { needed: u64, largest_available: u64 },
+    InsufficientFreeSpace {
+        /// Bytes requested.
+        needed: u64,
+        /// The largest aligned run available.
+        largest_available: u64,
+    },
     /// Free space is insufficient and the policy is [`Exhaustion::Grow`]:
     /// the caller (writer) must extend the segment by at least `deficit`
     /// bytes. Not an error per se — a request for the grow path.
-    GrowthRequired { deficit: u64 },
+    GrowthRequired {
+        /// Bytes the segment must grow by, at least.
+        deficit: u64,
+    },
 }
 
 /// Plan a contiguous reservation from `free_extents`.
@@ -291,7 +311,12 @@ pub enum CarveError {
     ZeroAlign,
     /// The region doesn't have `requested` bytes left after aligning the
     /// cursor. `available` is what remained before this carve.
-    RegionFull { requested: u64, available: u64 },
+    RegionFull {
+        /// Bytes requested.
+        requested: u64,
+        /// Bytes that were left.
+        available: u64,
+    },
     /// Address arithmetic overflowed `u64` (pathological inputs).
     Overflow,
 }
@@ -308,22 +333,27 @@ impl Region {
         }
     }
 
+    /// Address of the region's first byte.
     pub fn base_address(&self) -> u64 {
         self.base_address
     }
 
+    /// Size of the region in bytes.
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
 
+    /// Bytes carved so far (including alignment padding).
     pub fn used(&self) -> u64 {
         self.cursor
     }
 
+    /// Bytes still available.
     pub fn remaining(&self) -> u64 {
         self.capacity - self.cursor
     }
 
+    /// Where the region's space comes from.
     pub fn source(&self) -> SpaceSource {
         self.source
     }

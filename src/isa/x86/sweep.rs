@@ -49,7 +49,9 @@ pub fn project_operands(instr: &Instruction) -> Vec<X86Operand> {
 /// Decode width. x86-64 decodes in 64-bit mode; i386 in 32-bit mode.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Bitness {
+    /// 32-bit mode (i386).
     Bits32,
+    /// 64-bit mode (x86-64).
     Bits64,
 }
 
@@ -2465,7 +2467,8 @@ impl X86DecodedInstruction {
 
 /// A register-to-register binary operation recognized by
 /// [`X86DecodedInstruction::binary_rr`]. `Mov` writes `rd = rs`; the rest are
-/// read-modify-write `rd = rd op rs`.
+/// read-modify-write `rd = rd op rs`. Variants are the mnemonics.
+#[allow(missing_docs)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum X86RrOp {
     Mov,
@@ -2496,11 +2499,17 @@ pub struct X86RegUse {
 /// Bit positions of the six tracked arithmetic flags, shared with consumers so
 /// they decode [`X86DecodedInstruction::flag_effects`] consistently.
 pub mod flag_bits {
+    /// Carry flag.
     pub const CF: u8 = 1 << 0;
+    /// Parity flag.
     pub const PF: u8 = 1 << 1;
+    /// Auxiliary-carry flag.
     pub const AF: u8 = 1 << 2;
+    /// Zero flag.
     pub const ZF: u8 = 1 << 3;
+    /// Sign flag.
     pub const SF: u8 = 1 << 4;
+    /// Overflow flag.
     pub const OF: u8 = 1 << 5;
     /// All six tracked flags.
     pub const ALL: u8 = CF | PF | AF | ZF | SF | OF;
@@ -2639,12 +2648,18 @@ fn gpr64_index(reg: Register) -> Option<u8> {
     })
 }
 
+/// Why an x86 sweep ([`disassemble_bytes`]) failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DisassembleError {
     /// A byte sequence at `address` did not decode to a valid
     /// instruction. `bytes` carries the (up to 15) raw bytes iced
     /// consumed so the caller can point at the offending input.
-    DecodeFailed { address: u64, bytes: Vec<u8> },
+    DecodeFailed {
+        /// Where decoding failed.
+        address: u64,
+        /// The bytes that didn't decode.
+        bytes: Vec<u8>,
+    },
 }
 
 impl std::fmt::Display for DisassembleError {

@@ -33,6 +33,7 @@ use std::hash::Hash;
 /// Bytes produced by [`Isa::encode`].
 #[derive(Debug, Clone)]
 pub struct IsaEncodeOutput {
+    /// The encoded instruction(s).
     pub bytes: Vec<u8>,
 }
 
@@ -53,7 +54,9 @@ pub enum PcRelKind {
 /// [`Isa::fuse_macros`].
 #[derive(Debug, Clone)]
 pub struct FusionRelocationInfo {
+    /// The relocation's kind.
     pub kind: RelocationKind,
+    /// The symbol it refers to, if any.
     pub symbol: Option<crate::container::SymbolId>,
 }
 
@@ -188,7 +191,7 @@ pub trait Isa: 'static + Sized + Debug {
 
     /// Construct a fresh PC-relative operand of the given
     /// kind pointing at `address`. Used by the emit pass to
-    /// rebuild operands from a symbolic [`super::Target`]
+    /// rebuild operands from a symbolic [`Target`](crate::rewrite::ir::Target)
     /// when no template-operand is available in the
     /// instruction's operand list.
     fn make_pcrel_operand(kind: PcRelKind, address: u64) -> Self::Operand;
@@ -409,15 +412,20 @@ fn return_first_decoded_or_clone<I: Isa>(
 /// Relocation a macro wants the emit pass to record.
 #[derive(Debug, Clone)]
 pub struct MacroEmittedRelocation {
+    /// Byte offset within the macro's emitted bytes.
     pub offset: u64,
+    /// The fix-up to apply.
     pub kind: RelocationKind,
+    /// The symbol it refers to.
     pub symbol: crate::container::SymbolId,
+    /// Constant added to the symbol's address.
     pub addend: i64,
 }
 
 /// Error from [`Isa::emit_macro`].
 #[derive(Debug)]
 pub enum MacroEmitError<E> {
+    /// An instruction of the expansion couldn't be encoded.
     Encode(E),
     /// Macro is malformed (wrong number of original
     /// instructions, etc.).

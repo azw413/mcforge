@@ -2,13 +2,29 @@
 name = "mcforge"
 version = "0.3.0"
 edition = "2021"
+description = "Binary rewriter for ELF, Mach-O and PE: decode, relocate, patch and add code for AArch64, ARMv7 and x86/x64"
+license = "GPL-3.0-only"
+repository = "https://github.com/azw413/mcforge"
+readme = "README.md"
+keywords = ["binary-rewriting", "disassembler", "elf", "mach-o", "pe"]
+categories = ["development-tools", "encoding", "parser-implementations"]
+# Keep the published crate to the library itself: the runtime test rigs,
+# their binary fixtures, generator scripts and design notes stay in the repo.
+exclude = [
+    "tests/",
+    "tools/",
+    "PeAppendedSection.md",
+    "SwiftMetadataReader.md",
+    "examples/cna_repro.rs",
+    "examples/relocs_probe.rs",
+]
 
 [dependencies]
 # Binary container parsing for the `container` layer. Defaults pull in
-# Wasm/PE/COFF support we don't need yet — keep the surface narrow and the
-# build fast. `write_std` is included so tests can synthesize tiny in-memory
-# Mach-O / ELF fixtures without committing binaries; production write
-# support arrives with PR 4.
+# formats we don't need (Wasm, XCOFF, archives) — keep the surface narrow
+# and the build fast. `write_std` lets tests synthesize tiny in-memory
+# Mach-O / ELF fixtures without committing binaries; the crate's own
+# writers handle production output.
 object = { version = "0.36", default-features = false, features = [
     "read_core",
     "write_std",

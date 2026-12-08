@@ -14,9 +14,13 @@ use crate::rewrite::plan::RewritePlan;
 /// A fix-up the rewriter wants the linker to apply.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct EmittedRelocation {
+    /// Byte offset in the emitted bytes.
     pub offset: u64,
+    /// The fix-up to apply.
     pub kind: RelocationKind,
+    /// The symbol it refers to.
     pub symbol: SymbolId,
+    /// Constant added to the symbol's address.
     pub addend: i64,
 }
 
@@ -35,13 +39,19 @@ impl From<MacroEmittedRelocation> for EmittedRelocation {
 /// linker needs.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct EmitOutput {
+    /// The emitted machine code.
     pub bytes: Vec<u8>,
+    /// Fix-ups the emitted code still needs (references to undefined symbols
+    /// in relocatable output).
     pub relocations: Vec<EmittedRelocation>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Why [`emit`] failed.
 pub enum EmitError {
+    /// An instruction couldn't be encoded.
     Encode(String),
+    /// A target couldn't be resolved.
     Layout(LayoutError),
     /// Widening was requested for a mnemonic that has no
     /// inversion — should not happen for well-formed plans.
@@ -57,7 +67,14 @@ pub enum EmitError {
     /// An op emitted a different number of bytes than layout reserved for
     /// it. Every later address would be wrong (while the output still
     /// disassembles cleanly), so emit refuses instead.
-    SizeMismatch { address: u64, reserved: u64, emitted: u64 },
+    SizeMismatch {
+        /// Address of the op.
+        address: u64,
+        /// Bytes layout reserved.
+        reserved: u64,
+        /// Bytes it emitted.
+        emitted: u64,
+    },
 }
 
 impl<E: std::fmt::Debug> From<MacroEmitError<E>> for EmitError {

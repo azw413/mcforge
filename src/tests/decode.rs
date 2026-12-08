@@ -269,7 +269,7 @@ fn decoded_formatting_cases_match_otool() {
 /// `csinv Xd, Xn, Xm, cond` with `Xm != Xn` must NOT be decoded as the two-source
 /// `cinv Xd, Xn, cond` alias — that alias is only legal when `Xm == Xn`. Mis-
 /// applying it silently drops the `Xm` operand, so any consumer doing register
-/// dataflow (e.g. liveness) never sees `Xm` read. Regression for the downstream
+/// dataflow (e.g. liveness) never sees `Xm` read. Regression for a downstream
 /// `pack_instruction` miscompile: `csinv x12, x12, x13, hs` (bytes `8c218dda`)
 /// had `x13` dropped, so a mutation pass clobbered it as "dead". Same class of
 /// bug for `csneg`'s `cneg` alias.

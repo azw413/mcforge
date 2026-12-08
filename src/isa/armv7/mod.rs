@@ -1,12 +1,12 @@
-//! ARMv7 Thumb ISA support.
+//! ARMv7 support: Thumb (T32) at this level, ARM mode (A32) in
+//! [`arm`], and Advanced SIMD / VFP shared between them.
 //!
-//! Bootstrap iteration: enough scaffolding to start populating the
-//! opcode table and to anchor decode/encode tests as the table
-//! grows. Mirrors the layering of [`crate::isa::aarch64`] —
-//! `table` owns the raw encoding patterns, `operand` owns the
-//! typed operand model. Higher layers (sweep, recursive,
-//! control_flow) come later as the table covers enough of the
-//! ISA to reason about real binaries.
+//! Decoding is driven by opcode tables imported from GNU binutils
+//! ([`table_generated`], [`arm::table_generated`],
+//! [`neon_table_generated`]), with linear-sweep and recursive-descent
+//! disassembly, control-flow classification, encoding, and [`Isa`](crate::isa::Isa)
+//! implementations for the rewrite layer. [`dispatch`] picks the mode per
+//! entry point.
 //!
 //! ## Encoding overview
 //!
@@ -40,11 +40,13 @@ pub mod format_bit_ranges;
 pub mod format_decode;
 pub mod isa_impl;
 pub mod macro_emit;
+/// The Advanced SIMD (NEON) / VFP opcode table, generated from GNU binutils.
 pub mod neon_table_generated;
 pub mod operand;
 pub mod recursive;
 pub mod sweep;
 pub mod table;
+/// The Thumb opcode table, generated from GNU binutils.
 pub mod table_generated;
 
 pub use dispatch::{disassemble_function_at, disassemble_functions, FunctionDisassembly, Mode};

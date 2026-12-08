@@ -24,14 +24,20 @@ use crate::container::ContainerWriteError;
 /// Decoded `nlist_64` entry.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Nlist64 {
+    /// Offset of the name in the string table.
     pub n_strx: u32,
+    /// Type bits (`N_EXT`, `N_SECT`, `N_UNDF`, ...).
     pub n_type: u8,
+    /// Section number (1-based), or `NO_SECT`.
     pub n_sect: u8,
+    /// Description bits (weak, library ordinal for imports, ...).
     pub n_desc: u16,
+    /// Value: the address, for defined symbols.
     pub n_value: u64,
 }
 
 impl Nlist64 {
+    /// The 16-byte on-disk encoding.
     pub fn to_le_bytes(&self) -> [u8; 16] {
         let mut out = [0u8; 16];
         out[0..4].copy_from_slice(&self.n_strx.to_le_bytes());
@@ -42,6 +48,7 @@ impl Nlist64 {
         out
     }
 
+    /// Decode the 16-byte on-disk encoding.
     pub fn from_le_bytes(bytes: &[u8; 16]) -> Self {
         Self {
             n_strx: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),

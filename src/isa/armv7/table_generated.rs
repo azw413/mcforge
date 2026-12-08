@@ -499,6 +499,7 @@ pub enum ThumbMnemonicGenerated {
 }
 
 impl ThumbMnemonicGenerated {
+    /// The assembler spelling, e.g. `"add"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Adc => "adc",
@@ -1100,10 +1101,16 @@ pub static THUMB_OPCODE_TABLE_GENERATED: &[ThumbOpcodeGenerated] = &[
 /// shapes against it without re-parsing.
 #[derive(Debug, Copy, Clone)]
 pub struct ThumbOpcodeGenerated {
+    /// The mnemonic.
     pub mnemonic: ThumbMnemonicGenerated,
+    /// The fixed bits (first halfword in bits 31..16 for 32-bit
+    /// encodings); a word matches when `word & mask == opcode`.
     pub opcode: u32,
+    /// Which bits are fixed.
     pub mask: u32,
+    /// 16- or 32-bit encoding.
     pub width: ThumbWidth,
+    /// The binutils operand format string.
     pub format: &'static str,
 }
 

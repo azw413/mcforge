@@ -20,15 +20,28 @@ pub enum ControlFlow {
     Fall,
 
     /// PC unconditionally moves to a known absolute target.
-    Jump { target: u64 },
+    Jump {
+        /// Destination address.
+        target: u64,
+    },
 
     /// PC moves to `target` or to `fallthrough`, depending on a runtime
     /// condition (flag test, register compare, bit test).
-    ConditionalJump { target: u64, fallthrough: u64 },
+    ConditionalJump {
+        /// Destination when taken.
+        target: u64,
+        /// Next instruction, when not taken.
+        fallthrough: u64,
+    },
 
     /// Direct call to a known target. After the callee returns, execution
     /// resumes at `fallthrough`.
-    Call { target: u64, fallthrough: u64 },
+    Call {
+        /// The callee.
+        target: u64,
+        /// Return address.
+        fallthrough: u64,
+    },
 
     /// Function return. The destination is derived at runtime (link register
     /// or stack), so it is not statically known.
@@ -40,7 +53,10 @@ pub enum ControlFlow {
 
     /// Call through a register. The destination is not statically known, but
     /// the return address is `fallthrough`.
-    IndirectCall { fallthrough: u64 },
+    IndirectCall {
+        /// Return address.
+        fallthrough: u64,
+    },
 
     /// Software interrupt or exception generator (`svc`, `brk`, `hlt`, …).
     /// Whether and where execution resumes is up to the handler — for

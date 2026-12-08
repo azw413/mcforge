@@ -29,8 +29,8 @@
 //!   discrimination are NOT modelled. The serialiser emits
 //!   non-auth chain entries. Callers wishing to preserve auth
 //!   diversifier / key / addr bits will need to extend
-//!   [`FixupTarget`] later; today downstream only cares about
-//!   the rebase/bind shape.
+//!   [`FixupTarget`] later; today only the rebase/bind shape is
+//!   preserved.
 
 use std::collections::HashMap;
 
@@ -192,8 +192,11 @@ pub struct ChainedImport {
     ///   * `-2` → `BIND_SPECIAL_DYLIB_FLAT_LOOKUP`
     ///   * `-3` → `BIND_SPECIAL_DYLIB_WEAK_LOOKUP`
     pub lib_ordinal: i32,
+    /// The imported symbol's name.
     pub symbol: String,
+    /// Constant added to its address.
     pub addend: i64,
+    /// A weak import: a missing symbol resolves to 0 instead of failing.
     pub weak: bool,
 }
 
@@ -212,15 +215,18 @@ pub struct SegmentFixups {
     pub fixups: Vec<Fixup>,
 }
 
+/// One pointer slot dyld fixes up at load time.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Fixup {
     /// Absolute vmaddr of the fixup slot itself. Must be
     /// inside `MachOLayout.segments[segment_index]`'s vmaddr
     /// range and aligned to `pointer_format.stride()`.
     pub vaddr: u64,
+    /// What dyld writes there.
     pub target: FixupTarget,
 }
 
+/// What a [`Fixup`] resolves to.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum FixupTarget {
     /// Rebase: at load time dyld writes `target_vaddr +
@@ -236,9 +242,15 @@ pub enum FixupTarget {
     /// Bind: at load time dyld writes
     /// `addr_of(imports[import_index].symbol) + addend` to
     /// this slot.
-    Bind { import_index: usize, addend: i64 },
+    Bind {
+        /// Index into the imports table.
+        import_index: usize,
+        /// Constant added to the symbol's address.
+        addend: i64,
+    },
 }
 
+/// Why chained fixups couldn't be parsed or serialised.
 #[derive(Debug)]
 pub enum ChainedFixupsError {
     /// Image has no `LC_DYLD_CHAINED_FIXUPS`.
@@ -253,24 +265,40 @@ pub enum ChainedFixupsError {
     UnknownFormat(u16),
     /// On serialise: a fixup slot's vaddr isn't aligned to the
     /// pointer format's stride.
-    Misaligned { vaddr: u64, stride: u32 },
+    Misaligned {
+        /// The slot's address.
+        vaddr: u64,
+        /// The required alignment.
+        stride: u32,
+    },
     /// On serialise: two fixups in the same page are farther
     /// apart than the pointer format's `next` can encode.
     /// Caller must either split the chain across pages or add
     /// no-op intermediate rebases.
     NextOverflow {
+        /// The page.
         page_vaddr: u64,
+        /// The earlier slot.
         from_vaddr: u64,
+        /// The next slot.
         to_vaddr: u64,
+        /// The largest gap the format can encode.
         max_byte_delta: u32,
     },
     /// On serialise: a `Bind` references an `import_index`
     /// that doesn't exist in `imports`.
-    BadImportIndex { import_index: usize, len: usize },
+    BadImportIndex {
+        /// The index.
+        import_index: usize,
+        /// Number of imports.
+        len: usize,
+    },
     /// On serialise: a fixup's vaddr lies outside its declared
     /// segment.
     FixupOutsideSegment {
+        /// The slot's address.
         vaddr: u64,
+        /// The segment it claims to be in.
         segment_index: usize,
     },
     /// On serialise: an import string can't fit in the on-disk
@@ -279,14 +307,21 @@ pub enum ChainedFixupsError {
     /// offsets; the string pool may exceed 8 MiB if many long
     /// symbols are appended.)
     ImportNameOffsetOverflow {
+        /// The string's offset.
         offset: u64,
+        /// The largest encodable offset.
         max: u64,
     },
     /// On serialise: a `Bind` addend can't fit in the format's
     /// inline addend field, and the imports format isn't
     /// already `ADDEND64`. Promote to `IMPORT_ADDEND64`
     /// manually by calling [`ChainedFixups::ensure_addend64`].
-    AddendOverflow { import_index: usize, addend: i64 },
+    AddendOverflow {
+        /// The import.
+        import_index: usize,
+        /// The addend.
+        addend: i64,
+    },
 }
 
 impl std::fmt::Display for ChainedFixupsError {
@@ -562,10 +597,19 @@ impl ChainedFixups {
 /// `ChainedFixupTarget` exposed by the ObjC reader.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ResolvedTarget {
-    Rebase { target_vaddr: u64 },
+    /// An in-image pointer.
+    Rebase {
+        /// The pointer's target address.
+        target_vaddr: u64,
+    },
+    /// An imported symbol.
     Bind {
+        /// Which dependent library (1-based `LC_LOAD_DYLIB` order; special
+        /// values are negative).
         dylib_ordinal: i32,
+        /// The imported symbol.
         symbol_name: String,
+        /// Constant added to its address.
         addend: i64,
     },
 }

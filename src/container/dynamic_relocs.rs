@@ -59,7 +59,9 @@ pub struct RelocSpan {
 /// sections — they don't contain COPY relocs by construction).
 #[derive(Debug, Clone)]
 pub struct UnhandledReloc {
+    /// The relocation type (`R_*`).
     pub r_type: u32,
+    /// Address it applies at.
     pub r_offset: u64,
 }
 
@@ -68,7 +70,9 @@ pub struct UnhandledReloc {
 /// has reloc types we don't model the width of.
 #[derive(Debug, Clone, Default)]
 pub struct SkipReport {
+    /// Byte spans the loader patches, sorted and merged.
     pub spans: Vec<RelocSpan>,
+    /// Relocations whose patched width isn't modelled.
     pub unhandled: Vec<UnhandledReloc>,
 }
 
@@ -141,6 +145,7 @@ pub struct SkipMap<'a> {
 }
 
 impl<'a> SkipMap<'a> {
+    /// A lookup over `spans` (as produced by [`collect_skip_spans`]).
     pub fn new(spans: &'a [RelocSpan]) -> Self {
         Self { spans }
     }

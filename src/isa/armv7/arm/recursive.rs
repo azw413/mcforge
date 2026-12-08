@@ -22,26 +22,40 @@ use std::collections::BTreeMap;
 const INSTRUCTION_BYTES: usize = 4;
 
 #[derive(Debug, Clone, Default)]
+/// Result of [`disassemble_recursive`]: reached instructions and the
+/// bytes classified as data.
 pub struct ArmDisassembly {
+    /// Reached instructions, in address order.
     pub instructions: Vec<ArmDecodedInstruction>,
+    /// Bytes classified as data, in address order.
     pub data_ranges: Vec<DataRange>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A run of bytes recursive disassembly classified as data rather than
+/// code.
 pub struct DataRange {
+    /// Address of the first byte.
     pub address: u64,
+    /// The bytes.
     pub bytes: Vec<u8>,
+    /// Why they were classified as data.
     pub reason: DataReason,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// Why a [`DataRange`] isn't code.
 pub enum DataReason {
+    /// The word didn't decode.
     DecodeError,
+    /// No path from an entry point reached it.
     Unreachable,
+    /// Trailing bytes too short for an instruction.
     Padding,
 }
 
 impl ArmDisassembly {
+    /// Instructions and data ranges in one address-ordered sequence.
     pub fn timeline(&self) -> impl Iterator<Item = TimelineEntry<'_>> {
         let mut entries: Vec<(u64, TimelineEntry<'_>)> =
             Vec::with_capacity(self.instructions.len() + self.data_ranges.len());
@@ -57,11 +71,17 @@ impl ArmDisassembly {
 }
 
 #[derive(Debug)]
+/// One item of a disassembly's address-ordered timeline.
 pub enum TimelineEntry<'a> {
+    /// A decoded instruction.
     Instruction(&'a ArmDecodedInstruction),
+    /// A range classified as data.
     Data(&'a DataRange),
 }
 
+/// Disassemble ARM-mode code in `bytes` (at `base_address`), following
+/// control flow from `entry_points`; anything not reached is classified as
+/// data.
 pub fn disassemble_recursive(
     base_address: u64,
     bytes: &[u8],

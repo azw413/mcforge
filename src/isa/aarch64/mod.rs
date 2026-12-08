@@ -39,35 +39,62 @@ pub use table::{
 pub type Word = u32;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Which opcode-table operand kinds the decoder/encoder implements and how
+/// well they are tested. Produced by [`operand_kind_coverage`]; a
+/// development aid for extending the table support.
 pub struct OperandKindCoverage {
+    /// Every operand kind the opcode table uses.
     pub table_operand_kinds: Vec<&'static str>,
+    /// Kinds the decoder/encoder implements.
     pub implemented: Vec<&'static str>,
+    /// Kinds the caller reports as directly unit-tested.
     pub direct_tested: Vec<&'static str>,
+    /// Kinds that occur in the given fixture instruction words.
     pub fixture_covered: Vec<&'static str>,
+    /// Table kinds with no implementation.
     pub unimplemented: Vec<&'static str>,
+    /// Implemented kinds without a direct test.
     pub implemented_but_not_direct_tested: Vec<&'static str>,
+    /// Implemented kinds neither directly tested nor in the fixtures.
     pub implemented_but_uncovered: Vec<&'static str>,
+    /// Kinds reported as tested that aren't implemented (a stale test list).
     pub direct_tested_but_unimplemented: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Rows of one binutils instruction class; see [`opcode_class_summary`].
 pub struct OpcodeClassSummary {
+    /// Number of opcode-table rows in the class.
     pub row_count: usize,
+    /// The distinct mnemonics among them.
     pub mnemonics: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A decoded A64 instruction: its address, raw word, mnemonic and typed
+/// operands. Format it with [`Self::format_mnemonic`] and
+/// [`Self::format_operands`].
 pub struct DecodedInstruction {
+    /// Address of the instruction.
     pub address: u64,
+    /// The raw instruction word.
     pub word: Word,
+    /// The mnemonic (aliases are preferred where binutils prefers them).
     pub mnemonic: Aarch64Mnemonic,
+    /// Operands in assembly order.
     pub operands: Vec<DecodedOperand>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// An instruction to encode with [`encode_instruction`]: mnemonic and
+/// operands, plus the address it will live at (PC-relative operands such as
+/// [`DecodedOperand::BranchTarget`] are absolute and resolved against it).
 pub struct InstructionTemplate {
+    /// Address the encoded word will be placed at.
     pub address: u64,
+    /// The mnemonic.
     pub mnemonic: Aarch64Mnemonic,
+    /// Operands in assembly order.
     pub operands: Vec<DecodedOperand>,
 }
 
@@ -76,6 +103,8 @@ pub fn decode_instruction(address: u64, word: Word) -> Result<DecodedInstruction
     decode_instruction_with_symbols(address, word, |_| None)
 }
 
+/// Like [`decode_instruction`], with a symbol lookup for addresses that
+/// branch and page operands refer to (used when formatting).
 pub fn decode_instruction_with_symbols<F>(
     address: u64,
     word: Word,
@@ -274,6 +303,9 @@ pub(crate) fn match_opcode(word: Word) -> Option<table::Aarch64Opcode> {
     table::match_opcode(word)
 }
 
+/// Report which operand kinds are implemented and tested, given fixture
+/// instruction words and the kinds the caller tests directly. A
+/// development aid; see [`OperandKindCoverage`].
 pub fn operand_kind_coverage(
     fixture_words: &[Word],
     direct_tested_kinds: &[&'static str],
@@ -326,6 +358,8 @@ pub fn operand_kind_coverage(
     }
 }
 
+/// Summarise the opcode-table rows of one binutils instruction class
+/// (e.g. `"addsub_imm"`).
 pub fn opcode_class_summary(class_name: &str) -> OpcodeClassSummary {
     OpcodeClassSummary {
         row_count: table::opcode_class_row_count(class_name),
@@ -333,6 +367,7 @@ pub fn opcode_class_summary(class_name: &str) -> OpcodeClassSummary {
     }
 }
 
+/// [`disassemble_at`] with a symbol lookup for branch and page targets.
 pub fn disassemble_at_with_symbols<F>(
     address: u64,
     word: Word,
@@ -344,11 +379,14 @@ where
     decode_instruction_with_symbols(address, word, symbol_for_address)
 }
 
+/// Decode one instruction word at `address`. Same as
+/// [`decode_instruction`].
 pub fn disassemble_at(address: u64, word: Word) -> Result<DecodedInstruction, DecodeError> {
     decode_instruction(address, word)
 }
 
 impl DecodedInstruction {
+    /// The mnemonic as assembler text, e.g. `"add"` or `"b.eq"`.
     pub fn format_mnemonic(&self) -> String {
         let raw = self.mnemonic.as_str();
         if let Some(alias) = self.mnemonic.display_alias() {
@@ -378,6 +416,8 @@ impl DecodedInstruction {
         raw.to_string()
     }
 
+    /// The operands as assembler text, naming branch and page targets with
+    /// `symbol_for_address` where it returns a name.
     pub fn format_operands_with_symbols<F>(&self, symbol_for_address: F) -> String
     where
         F: Fn(u64) -> Option<String>,
@@ -392,6 +432,7 @@ impl DecodedInstruction {
         format_operands(raw, &self.operands, symbol_for_address)
     }
 
+    /// The operands as assembler text, e.g. `"x0, x1, #4"`.
     pub fn format_operands(&self) -> String {
         self.format_operands_with_symbols(|_| None)
     }

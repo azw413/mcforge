@@ -28,6 +28,7 @@ pub mod isa_impl;
 pub mod macro_emit;
 pub mod recursive;
 pub mod sweep;
+/// The ARM-mode (A32) opcode table, generated from GNU binutils.
 pub mod table_generated;
 
 pub use isa_impl::{ArmIsa, ArmMacroKind};

@@ -35,7 +35,7 @@
 //! - `%<n>-<m>a`  — bitfield * 4 as PC-relative offset
 //! - `%S` (16-bit) — Rm in bits 3..5, optionally extended via bit 6
 //! - `%D` (16-bit) — Rd in bits 0..2, optionally extended via bit 7
-//! - `%I` (32-bit) — 12-bit immediate from hw1[10],hw2[14:12,7:0]
+//! - `%I` (32-bit) — 12-bit immediate from `hw1[10]`,`hw2[14:12,7:0]`
 //! - `%M` (32-bit) — modified 12-bit immediate
 //! - `%I` (16-bit) — IT instruction suffix (skipped — not an operand)
 //! - `%M` (16-bit) — register mask
@@ -44,9 +44,9 @@
 //! - `%B` — unconditional branch offset (32-bit BL/B.W form)
 //! - `%b` — short conditional branch offset (32-bit conditional B.W;
 //!   16-bit CZB form via no-bitfield branch target)
-//! - `%K` (32-bit) — 16-bit immediate hw2[3:0]:hw1[3:0]:hw2[11:4]
-//! - `%H` (32-bit) — 16-bit immediate hw2[3:0]:hw1[11:0]
-//! - `%V` (32-bit) — hvc 16-bit immediate hw1[3:0]:hw2[11:0]
+//! - `%K` (32-bit) — 16-bit immediate `hw2[3:0]:hw1[3:0]:hw2[11:4]`
+//! - `%H` (32-bit) — 16-bit immediate `hw2[3:0]:hw1[11:0]`
+//! - `%V` (32-bit) — hvc 16-bit immediate `hw1[3:0]:hw2[11:0]`
 //! - `%S` (32-bit) — shifted Rm register
 //! - `%s` (16-bit) — lsr/asr immediate (0 → 32)
 //! - `%s` (32-bit) — SSAT/USAT shift immediate
@@ -69,7 +69,7 @@
 //! Anything not yet supported emits no operand and is
 //! recorded internally as a "not handled" miss. Callers that
 //! need exhaustive coverage can introspect this via
-//! [`DecodeStats`] (returned alongside the operand list) to
+//! `DecodeStats` (returned alongside the operand list) to
 //! know which format codes their target binary needs.
 
 use super::operand::{DecodedOperand, Register, RegisterClass};

@@ -3,7 +3,7 @@
 //!
 //! Two paths, both starting from the captured [`PeImage::raw_bytes`]:
 //!
-//! - [`write`]: **in-place** edits. Each edited section's bytes are spliced
+//! - [`write()`]: **in-place** edits. Each edited section's bytes are spliced
 //!   in at its original file offset; nothing else moves. With no edits the
 //!   output is byte-identical to the input.
 //! - [`write_with_appended_section`]: in-place edits plus a **new section**
@@ -40,8 +40,9 @@ const DIR_SECURITY: usize = 4;
 const DIR_EXCEPTION: usize = 3;
 /// `IMAGE_DIRECTORY_ENTRY_BASERELOC`.
 const DIR_BASERELOC: usize = 5;
-/// `IMAGE_REL_BASED_HIGHLOW` (32-bit pointer) and `IMAGE_REL_BASED_DIR64`.
+/// `IMAGE_REL_BASED_HIGHLOW`: a 32-bit pointer base relocation.
 pub const IMAGE_REL_BASED_HIGHLOW: u16 = 3;
+/// `IMAGE_REL_BASED_DIR64`: a 64-bit pointer base relocation.
 pub const IMAGE_REL_BASED_DIR64: u16 = 10;
 /// `IMAGE_DIRECTORY_ENTRY_DEBUG`.
 const DIR_DEBUG: usize = 6;

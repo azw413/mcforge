@@ -1,5 +1,5 @@
 //! Smoke test for the bug report at /tmp/cna_repro.so.
-//! Confirms that the minimal repro from downstream
+//! Confirms that the minimal repro from a downstream bug report
 //!
 //!   BinaryEditor::new(&container)
 //!     + add_library_dependency

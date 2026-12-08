@@ -24,6 +24,13 @@ pub struct InstructionId(pub usize);
 /// A relocatable address expression.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Address {
+    /// A fixed address.
     Absolute(u64),
-    Symbol { name: String, addend: i64 },
+    /// A symbol's address plus an offset.
+    Symbol {
+        /// The symbol.
+        name: String,
+        /// Offset from it.
+        addend: i64,
+    },
 }

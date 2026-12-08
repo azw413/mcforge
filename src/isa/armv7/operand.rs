@@ -5,6 +5,7 @@
 //! more operand kinds. The shape mirrors the AArch64 operand
 //! module so future cross-referencing is easy.
 
+/// Register bank (and, for core registers, which encodings can name it).
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum RegisterClass {
     /// 32-bit general-purpose register r0..r15. r13 = sp,
@@ -21,8 +22,10 @@ pub enum RegisterClass {
     Q,
 }
 
+/// A register operand.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct Register {
+    /// Its bank.
     pub class: RegisterClass,
     /// Encoded register number. For `Low` the valid range is
     /// 0..=7; for `R` 0..=15; for `S` 0..=31; for `D` 0..=31;
@@ -76,23 +79,40 @@ pub enum DecodedOperand {
     /// orthogonal pieces (P/U/W bits, shift type+amount,
     /// scaled offset variants) that the rewriter doesn't
     /// need to introspect — only preserve.
-    OpaqueBits { bits: u32, mask: u32 },
+    OpaqueBits {
+        /// The operand's bits, in place in the instruction word.
+        bits: u32,
+        /// Which bits of the word belong to it.
+        mask: u32,
+    },
 }
 
+/// Why an ARMv7 instruction couldn't be decoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DecodeError {
     /// The input bytes ran out before a complete Thumb
     /// instruction could be read.
     TruncatedInput {
+        /// Offset of the read.
         offset: usize,
+        /// Bytes available.
         available: usize,
+        /// Bytes needed.
         wanted: usize,
     },
     /// No opcode in the table matched the input word.
-    NoMatchingOpcode { word: u32, width_bytes: usize },
+    NoMatchingOpcode {
+        /// The word.
+        word: u32,
+        /// Its width in bytes (2 or 4).
+        width_bytes: usize,
+    },
     /// An operand-specific decode failed (out-of-range
     /// immediate, unsupported encoding, etc.).
-    OperandDecode { reason: &'static str },
+    OperandDecode {
+        /// What went wrong.
+        reason: &'static str,
+    },
 }
 
 impl std::fmt::Display for DecodeError {
@@ -118,15 +138,21 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Why an ARMv7 instruction couldn't be encoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EncodeError {
     /// The supplied mnemonic doesn't appear in the table.
-    UnknownMnemonic { mnemonic: &'static str },
+    UnknownMnemonic {
+        /// The mnemonic.
+        mnemonic: &'static str,
+    },
     /// No row matches the given (mnemonic, operand-shape).
     /// `operand_count` is the number of operands the caller
     /// supplied; useful for diagnosing "wrong arity" errors.
     NoMatchingForm {
+        /// The mnemonic.
         mnemonic: &'static str,
+        /// Operands supplied.
         operand_count: usize,
     },
     /// The operand at `slot` doesn't fit the format-code's
@@ -134,39 +160,56 @@ pub enum EncodeError {
     /// expected a Register, or a register from the wrong
     /// class).
     OperandShapeMismatch {
+        /// Operand position.
         slot: usize,
+        /// The binutils format code the slot expects.
         format_code: &'static str,
+        /// What was supplied.
         got: &'static str,
     },
     /// Immediate value won't fit into the field's width.
     ImmediateOutOfRange {
+        /// Operand position.
         slot: usize,
+        /// The value.
         value: i64,
+        /// Width of the field in bits.
         bits: u8,
     },
     /// Register index outside the field's encoded range
     /// (e.g. r9 in a 3-bit low-register slot).
     RegisterOutOfRange {
+        /// Operand position.
         slot: usize,
+        /// The register number.
         index: u8,
+        /// Highest number the field can hold.
         max: u8,
     },
     /// Branch displacement exceeds the encoding's reach.
     /// `displacement` is in bytes from the source PC.
     BranchOutOfRange {
+        /// Operand position.
         slot: usize,
+        /// Distance to the target in bytes.
         displacement: i64,
+        /// Width of the field in bits.
         bits: u8,
     },
     /// Format code recognized at decode time but not yet
     /// invertible. Caller should use a different row or wait
     /// for encoder coverage to grow.
-    UnsupportedFormatCode { format_code: String },
+    UnsupportedFormatCode {
+        /// The format code.
+        format_code: String,
+    },
     /// Operand count doesn't match the format string's slot
     /// count. Distinct from NoMatchingForm: this is "right
     /// row, wrong number of args."
     ArityMismatch {
+        /// Operands the row's format takes.
         format_slots: usize,
+        /// Operands supplied.
         operands: usize,
     },
 }

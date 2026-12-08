@@ -471,7 +471,7 @@ fn build_section_header(section: &Section, plan: &PlannedSection) -> SectionHead
     // Emitted as a second SHT_STRTAB it makes the output unreadable
     // for `object::write::elf::Builder::read` — which accepts only
     // the single e_shstrndx-referenced table — so downstream tools
-    // (a downstream tool's output re-read by a downstream tool) fail
+    // that re-read a rewritten binary that way fail
     // with "Unsupported SHT_STRTAB section". As PROGBITS the bytes
     // are inert and the file round-trips.
     let sh_type = if section.name == ".shstrtab" {

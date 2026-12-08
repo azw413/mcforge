@@ -131,7 +131,7 @@ pub fn encode_with_format(
     operands: &[DecodedOperand],
     address: u64,
     width_bytes: usize,
-) -> Result<(u32), EncodeError> {
+) -> Result<u32, EncodeError> {
     let mut word = opcode_base;
     let bytes = format.as_bytes();
     let mut i = 0;

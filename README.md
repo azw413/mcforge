@@ -349,4 +349,11 @@ Environment variables:
 
 ## Licence
 
-Dual-licensed under [GPLv3](LICENSE) or a [commercial licence](LICENSE-commercial).
+mcforge is free software under the [GNU General Public License v3.0 only](LICENSE)
+(`GPL-3.0-only`, as declared on crates.io). Anything you distribute that links
+mcforge must therefore also be distributed under GPLv3.
+
+If that doesn't suit your use, a **commercial licence** is available that
+exempts the licensee from the GPLv3 obligations. Its terms are in
+[LICENSE-commercial](LICENSE-commercial); to obtain one, contact the repository
+owner through [GitHub](https://github.com/azw413).

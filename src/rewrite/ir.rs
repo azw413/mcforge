@@ -25,16 +25,26 @@ pub struct ConstantId(pub usize);
 /// Where an address-shaped operand points after lifting.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Target {
+    /// A basic block of the plan being rewritten; resolves to wherever layout
+    /// places it.
     Block(BasicBlockId),
+    /// A container symbol (a function, data, or an import reached through its
+    /// PLT entry or stub).
     Symbol(SymbolId),
+    /// A constant-pool entry. Not resolved by layout yet.
     Constant(ConstantId),
+    /// A fixed address.
     Absolute(u64),
 }
 
 /// An operand at the rewrite-IR level.
 pub enum RewriteOperand<I: Isa> {
+    /// An operand kept as decoded (registers, immediates, ...), re-encoded
+    /// as-is.
     Decoded(I::Operand),
+    /// A branch or call target, symbolic so layout can move either end.
     Branch(Target),
+    /// A page-relative address operand (AArch64 `adrp`).
     Page(Target),
 }
 
@@ -73,8 +83,13 @@ impl<I: Isa> Debug for RewriteOperand<I> {
 
 /// A single instruction at the rewrite-IR level.
 pub struct RewriteInstruction<I: Isa> {
+    /// The mnemonic.
     pub mnemonic: I::Mnemonic,
+    /// Operands, in assembly order.
     pub operands: Vec<RewriteOperand<I>>,
+    /// Where the instruction came from in the source, for lifted
+    /// instructions: unmodified ones are copied from there verbatim when that's
+    /// still correct. `None` for synthesized instructions.
     pub original_address: Option<u64>,
     /// Encoded byte length of the instruction as decoded from the
     /// source, when known: exactly the bytes it occupies in the input,
@@ -159,7 +174,9 @@ impl<I: Isa> Debug for RewriteInstruction<I> {
 
 /// A basic block at the rewrite-IR level.
 pub struct RewriteBlock<I: Isa> {
+    /// The CFG block this was lifted from.
     pub id: BasicBlockId,
+    /// The block's code, in order.
     pub ops: Vec<RewriteOp<I>>,
 }
 
@@ -188,7 +205,9 @@ impl<I: Isa> Debug for RewriteBlock<I> {
 
 /// One unit of code within a [`RewriteBlock`].
 pub enum RewriteOp<I: Isa> {
+    /// A single instruction.
     Instruction(RewriteInstruction<I>),
+    /// A fused multi-instruction idiom (e.g. `adrp` + `add`).
     Macro(MacroOp<I>),
     /// Pre-encoded, **position-independent** machine-code bytes inserted into the
     /// stream verbatim. The layout pass reserves exactly `bytes.len()` and the
@@ -196,8 +215,8 @@ pub enum RewriteOp<I: Isa> {
     /// relocations, and no PC-relative fields, so they must be self-contained
     /// (e.g. inserted junk / opaque-predicate scaffolding). This is the only way
     /// to inject a synthesized instruction for an ISA whose operand model can't
-    /// represent it (x86: [`Isa::Operand`](crate::isa::Isa::Operand) surfaces only
-    /// branch targets, and [`Isa::encode`](crate::isa::Isa::encode) only the
+    /// represent it (x86: [`Isa::Operand`] surfaces only
+    /// branch targets, and [`Isa::encode`] only the
     /// branch family) — everything else is verbatim-copied from the source, and
     /// `Raw` extends that to bytes with no source instruction.
     Raw(Vec<u8>),
@@ -238,10 +257,15 @@ impl<I: Isa> Debug for RewriteOp<I> {
 
 /// A multi-instruction idiom recognised at lift time.
 pub struct MacroOp<I: Isa> {
+    /// Which idiom.
     pub kind: I::MacroKind,
+    /// The register the idiom computes into.
     pub register: I::Register,
+    /// The address the idiom refers to.
     pub target: Target,
+    /// The instructions it was fused from, in order.
     pub original_instructions: Vec<RewriteInstruction<I>>,
+    /// Their source addresses.
     pub original_addresses: Vec<u64>,
 }
 
@@ -305,6 +329,7 @@ impl<I: Isa> RewriteOp<I> {
         }
     }
 
+    /// Source address of the op (the first instruction's, for a macro).
     pub fn first_original_address(&self) -> Option<u64> {
         match self {
             Self::Instruction(insn) => insn.original_address,
@@ -313,6 +338,8 @@ impl<I: Isa> RewriteOp<I> {
         }
     }
 
+    /// Whether the op was lifted from `address` (any of a macro's
+    /// instructions counts).
     pub fn matches_source_address(&self, address: u64) -> bool {
         match self {
             Self::Instruction(insn) => insn.original_address == Some(address),
@@ -323,12 +350,14 @@ impl<I: Isa> RewriteOp<I> {
 }
 
 impl<I: Isa> RewriteInstruction<I> {
+    /// Whether any operand is a symbolic branch or page target.
     pub fn has_pc_relative_operand(&self) -> bool {
         self.operands.iter().any(|operand| {
             matches!(operand, RewriteOperand::Branch(_) | RewriteOperand::Page(_))
         })
     }
 
+    /// The first symbolic branch or page target, if any.
     pub fn pc_relative_target(&self) -> Option<Target> {
         self.operands.iter().find_map(|operand| match operand {
             RewriteOperand::Branch(t) | RewriteOperand::Page(t) => Some(*t),

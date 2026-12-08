@@ -1,33 +1,53 @@
 use super::table::{Aarch64Opcode, Aarch64Opnd};
 use super::Word;
 
+/// A general-purpose or scalar FP/SIMD register: `class` gives its width
+/// and bank, `index` its number (`X(3)` is `x3`, `S(0)` is `s0`). Index 31
+/// is `xzr`/`wzr` or `sp`/`wsp` depending on the class.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Register {
+    /// Bank and width.
     pub class: RegisterClass,
+    /// Register number, 0–31.
     pub index: u8,
 }
 
+/// A whole SIMD vector register with an arrangement, e.g. `v1.4s`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VectorRegister {
+    /// Register number, 0–31.
     pub index: u8,
+    /// Lane layout (`4s` is four 32-bit lanes).
     pub arrangement: VectorArrangement,
 }
 
+/// One lane of a SIMD register, e.g. `v2.s[1]`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VectorElement {
+    /// Register number, 0–31.
     pub index: u8,
+    /// Lane number.
     pub element: u8,
+    /// Lane width.
     pub size: VectorElementSize,
 }
 
+/// A list of consecutive SIMD registers, e.g. `{v0.16b, v1.16b}`, as used
+/// by structure loads/stores and table lookups.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VectorList {
+    /// First register number.
     pub first: u8,
+    /// Number of registers (registers wrap from 31 to 0).
     pub count: u8,
+    /// Lane layout shared by every register in the list.
     pub arrangement: VectorArrangement,
+    /// Lane index, for single-lane forms like `ld1 {v0.s}[1]`.
     pub element: Option<u8>,
 }
 
+/// SIMD lane layout: lane count and width (`B8` is `8b`: eight bytes).
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum VectorArrangement {
     B8,
@@ -40,6 +60,8 @@ pub enum VectorArrangement {
     D2,
 }
 
+/// SIMD lane width: byte, halfword, single (32-bit) or double (64-bit).
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum VectorElementSize {
     B,
@@ -48,32 +70,53 @@ pub enum VectorElementSize {
     D,
 }
 
+/// Register bank and width.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum RegisterClass {
+    /// 8-bit FP/SIMD scalar (`b0`).
     B,
+    /// 16-bit FP/SIMD scalar (`h0`).
     H,
+    /// 32-bit FP/SIMD scalar (`s0`).
     S,
+    /// 64-bit FP/SIMD scalar (`d0`).
     D,
+    /// 128-bit FP/SIMD scalar (`q0`).
     Q,
+    /// 32-bit general-purpose register; index 31 is `wzr`.
     W,
+    /// 64-bit general-purpose register; index 31 is `xzr`.
     X,
+    /// 32-bit general-purpose register where index 31 is `wsp`.
     WOrSp,
+    /// 64-bit general-purpose register where index 31 is `sp`.
     XOrSp,
 }
 
+/// A register with a shift applied, e.g. `x1, lsl #3`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ShiftedRegister {
+    /// The register.
     pub register: Register,
+    /// The shift applied to it.
     pub shift: Shift,
 }
 
+/// A register zero- or sign-extended and optionally shifted, e.g.
+/// `w2, uxtw #2`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ExtendedRegister {
+    /// The register.
     pub register: Register,
+    /// How it is extended.
     pub extend: ExtendKind,
+    /// Left shift applied after extending.
     pub amount: u8,
 }
 
+/// Register extension: unsigned or signed, from byte / halfword / word /
+/// doubleword.
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ExtendKind {
     Uxtb,
@@ -86,12 +129,17 @@ pub enum ExtendKind {
     Sxtx,
 }
 
+/// A shift: kind and amount.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct Shift {
+    /// Logical left/right, arithmetic right, or rotate right.
     pub kind: ShiftKind,
+    /// Bits to shift by.
     pub amount: u8,
 }
 
+/// Shift kind: `lsl`, `lsr`, `asr` or `ror`.
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum ShiftKind {
     Lsl,
@@ -100,70 +148,136 @@ pub enum ShiftKind {
     Ror,
 }
 
+/// An immediate with a left shift, e.g. `#1, lsl #12`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ShiftedImmediate {
+    /// The immediate before shifting.
     pub value: i64,
+    /// Left shift applied to it.
     pub shift: u8,
 }
 
+/// A memory operand: base register, offset and addressing mode, e.g.
+/// `[x0, #16]!`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MemoryOperand {
+    /// Base register.
     pub base: Register,
+    /// Offset added to the base.
     pub offset: MemoryOffset,
+    /// Whether the base is updated before or after the access.
     pub mode: AddressingMode,
 }
 
+/// The offset part of a [`MemoryOperand`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum MemoryOffset {
+    /// No offset: `[x0]`.
     None,
+    /// An immediate byte offset: `[x0, #16]`.
     Immediate(i64),
+    /// A register offset, optionally shifted: `[x0, x1, lsl #3]`.
     Register {
+        /// The offset register.
         register: Register,
+        /// Shift applied to it.
         shift: Option<Shift>,
     },
 }
 
+/// When a memory access updates its base register.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AddressingMode {
+    /// Base unchanged: `[x0, #16]`.
     Offset,
+    /// Base updated before the access: `[x0, #16]!`.
     PreIndex,
+    /// Base updated after the access: `[x0], #16`.
     PostIndex,
 }
 
+/// A decoded operand, typed by what it represents. Produced by
+/// [`decode_instruction`](super::decode_instruction) and accepted by the
+/// encoder through
+/// [`InstructionTemplate`](super::InstructionTemplate).
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DecodedOperand {
+    /// A general-purpose or scalar FP/SIMD register.
     Register(Register),
+    /// A whole vector register with an arrangement.
     VectorRegister(VectorRegister),
+    /// One lane of a vector register.
     VectorElement(VectorElement),
+    /// A list of consecutive vector registers.
     VectorList(VectorList),
+    /// A shifted register.
     ShiftedRegister(ShiftedRegister),
+    /// An extended register.
     ExtendedRegister(ExtendedRegister),
+    /// A signed immediate.
     Immediate(i64),
+    /// An unsigned immediate (e.g. a logical-instruction bitmask).
     UnsignedImmediate(u64),
+    /// An immediate with a left shift.
     ShiftedImmediate(ShiftedImmediate),
+    /// A memory operand.
     Memory(MemoryOperand),
+    /// An absolute branch target address (already resolved from the
+    /// PC-relative field).
     BranchTarget(u64),
+    /// An absolute 4 KiB page address, as produced by `adrp`.
     PageTarget(u64),
+    /// A system register or operation name, e.g. `"nzcv"`.
     System(String),
+    /// A condition code, e.g. `"eq"`.
     Condition(&'static str),
+    /// A floating-point immediate, as its assembler text.
     FloatImmediate(String),
-    Unimplemented { kind: &'static str },
+    /// An operand kind the decoder doesn't model yet.
+    Unimplemented {
+        /// The table's operand-kind name.
+        kind: &'static str,
+    },
 }
 
+/// Why an instruction word couldn't be decoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DecodeError {
     /// No row in the opcode table matched the raw instruction word.
-    NoMatchingOpcode { word: Word },
+    NoMatchingOpcode {
+        /// The word.
+        word: Word,
+    },
     /// An operand decoder rejected the encoded operand bits.
-    InvalidOperand { kind: &'static str },
+    InvalidOperand {
+        /// The table's operand-kind name.
+        kind: &'static str,
+    },
 }
 
+/// Why an instruction couldn't be encoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EncodeError {
-    UnknownMnemonic { mnemonic: &'static str },
-    NoMatchingForm { mnemonic: &'static str },
-    InvalidOperand { kind: &'static str },
-    Unimplemented { kind: &'static str },
+    /// The mnemonic isn't in the opcode table.
+    UnknownMnemonic {
+        /// The mnemonic.
+        mnemonic: &'static str,
+    },
+    /// No form of the mnemonic accepts the given operands.
+    NoMatchingForm {
+        /// The mnemonic.
+        mnemonic: &'static str,
+    },
+    /// An operand's value doesn't fit its field.
+    InvalidOperand {
+        /// The table's operand-kind name.
+        kind: &'static str,
+    },
+    /// The operand kind has no encoder yet.
+    Unimplemented {
+        /// The table's operand-kind name.
+        kind: &'static str,
+    },
 }
 
 #[derive(Debug, Copy, Clone)]

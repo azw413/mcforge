@@ -50,10 +50,15 @@ use super::table_generated::{
 /// regardless of which table matched.
 #[derive(Debug, Clone)]
 pub struct ThumbDecodedInstruction {
+    /// Address of the instruction.
     pub address: u64,
+    /// The raw encoding (first halfword in bits 31..16 for 32-bit forms).
     pub word: u32,
+    /// 16- or 32-bit encoding.
     pub width: ThumbWidth,
+    /// The mnemonic (from the primary table).
     pub mnemonic: ThumbMnemonicGenerated,
+    /// Operands in assembly order.
     pub operands: Vec<DecodedOperand>,
     /// The matched primary-table row (None when matched
     /// against the NEON table instead).
@@ -83,15 +88,24 @@ impl ThumbDecodedInstruction {
     }
 }
 
+/// Why a Thumb sweep failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ThumbDisassembleError {
     /// A read at `offset` ran past the end of the input.
-    Truncated { offset: usize, available: usize },
+    Truncated {
+        /// Offset of the read.
+        offset: usize,
+        /// Bytes available.
+        available: usize,
+    },
     /// No row matched the word at `address`. The unmatched
     /// word and its width are included for diagnostics.
     NoMatch {
+        /// Address of the instruction.
         address: u64,
+        /// The encoding.
         word: u32,
+        /// Its width.
         width: ThumbWidth,
     },
 }

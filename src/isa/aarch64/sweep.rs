@@ -18,17 +18,24 @@ use crate::isa::aarch64::{
 const INSTRUCTION_BYTES: usize = 4;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Why a linear sweep ([`disassemble_bytes`]) failed.
 pub enum DisassembleError {
     /// `bytes.len()` was not a multiple of 4. AArch64 instructions are
     /// always exactly four bytes; an unaligned length is almost certainly
     /// a caller bug (wrong section, truncated read).
-    UnalignedLength { length: usize },
+    UnalignedLength {
+        /// The length in bytes.
+        length: usize,
+    },
 
     /// A specific instruction word failed to decode. Carries enough context
     /// for the caller to point at the bad word in its source.
     DecodeFailed {
+        /// Address of the word.
         address: u64,
+        /// The word.
         word: Word,
+        /// Why it didn't decode.
         source: DecodeError,
     },
 }

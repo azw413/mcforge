@@ -40,8 +40,8 @@
 //!   register form, register form only encodes Rm)
 //! - `%a` — load/store address (Rn + offset, basic form)
 //! - `%s` — halfword/signextend address
-//! - `%V` — MOVT/MOVW 16-bit immediate (split across [19:16]
-//!   and [11:0])
+//! - `%V` — MOVT/MOVW 16-bit immediate (split across `[19:16]`
+//!   and `[11:0]`)
 //! - `%E` — BFI/BFC lsb + width
 //! - `%e` — SMI immediate
 //! - `%U` — barrier type
@@ -714,7 +714,7 @@ fn operand_kind(o: &DecodedOperand) -> &'static str {
 }
 
 /// Inverse of ARM-mode `imm8` ROR `2*rot4` expansion. Returns
-/// the 12-bit raw encoding (rot4 in [11:8], imm8 in [7:0]),
+/// the 12-bit raw encoding (rot4 in `[11:8]`, imm8 in `[7:0]`),
 /// or `None` if `value` cannot be expressed as any rotation
 /// of an 8-bit value.
 fn arm_expand_imm_inverse(value: u32) -> Option<u32> {

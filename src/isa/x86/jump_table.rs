@@ -25,7 +25,10 @@ pub enum JumpTableKind {
     /// `target = table + (entry as i32)`.
     TableRelative,
     /// `target = image_base + entry`.
-    ImageRelative { image_base: u64 },
+    ImageRelative {
+        /// The image base the entries are relative to.
+        image_base: u64,
+    },
 }
 
 /// A recognised jump table.
@@ -35,6 +38,7 @@ pub struct JumpTable {
     pub jump: u64,
     /// Address of the table.
     pub table: u64,
+    /// How its entries encode their targets.
     pub kind: JumpTableKind,
     /// Each entry's target, in table order.
     pub targets: Vec<u64>,

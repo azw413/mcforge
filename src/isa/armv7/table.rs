@@ -39,6 +39,7 @@ pub enum ThumbWidth {
 /// variants to mirror the AArch64 convention (`Beq`, `Bne`,
 /// etc.); the unified `B` covers the unconditional 16-bit
 /// short branch.
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum ThumbMnemonic {
     // Data-processing
@@ -76,6 +77,7 @@ pub enum ThumbMnemonic {
 }
 
 impl ThumbMnemonic {
+    /// The assembler spelling, e.g. `"add"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Add => "add",
@@ -122,15 +124,15 @@ impl ThumbMnemonic {
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum OperandShape {
     /// `mnemonic Rd, Rn, Rm` — three low registers in
-    /// fields [2:0], [5:3], [8:6]. Used by Thumb-1
+    /// fields `[2:0]`, `[5:3]`, `[8:6]`. Used by Thumb-1
     /// add/sub-register.
     LowLowLow,
-    /// `mnemonic Rd, #imm8` — low register in [10:8],
-    /// 8-bit unsigned immediate in [7:0]. Used by mov-imm,
+    /// `mnemonic Rd, #imm8` — low register in `[10:8]`,
+    /// 8-bit unsigned immediate in `[7:0]`. Used by mov-imm,
     /// cmp-imm, add-imm-T2, sub-imm-T2.
     LowImm8,
     /// `mnemonic Rt, [Rn, #imm5*4]` — three fields:
-    /// Rt [2:0], Rn [5:3], imm5 [10:6] (scaled by 4 for
+    /// Rt `[2:0]`, Rn `[5:3]`, imm5 `[10:6]` (scaled by 4 for
     /// word-sized loads/stores).
     LowLowImm5W,
     /// `mnemonic <pcrel11>` — 11-bit signed PC-relative
@@ -140,10 +142,10 @@ pub enum OperandShape {
     /// branch (16-bit conditional `b<cond>`). The condition
     /// itself is encoded in the mnemonic, not extracted.
     Pcrel8,
-    /// `bx Rm` — single full-range register in [6:3].
+    /// `bx Rm` — single full-range register in `[6:3]`.
     BxReg,
     /// `push {register_list}` / `pop {register_list}`. The
-    /// 9-bit field [8:0] = high-bit-for-LR-or-PC : reglist[7:0].
+    /// 9-bit field `[8:0]` = high-bit-for-LR-or-PC : `reglist[7:0]`.
     PushPop,
     /// 32-bit `bl <pcrel24>` — sign-extended 24-bit
     /// PC-relative target encoded across two halfwords with
@@ -164,6 +166,7 @@ pub enum OperandShape {
     Unspecified,
 }
 
+/// A row of the hand-written Thumb opcode table.
 #[derive(Debug, Copy, Clone)]
 pub struct ThumbOpcode {
     /// Mnemonic for this row.
@@ -180,7 +183,9 @@ pub struct ThumbOpcode {
     /// `opcode`; 0 bits are operand fields that can be
     /// anything. Same width semantics as `opcode`.
     pub mask: u32,
+    /// 16- or 32-bit encoding.
     pub width: ThumbWidth,
+    /// How the operands are laid out.
     pub shape: OperandShape,
 }
 

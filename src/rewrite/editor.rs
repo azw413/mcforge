@@ -1,30 +1,33 @@
-//! High-level "edit a text section, then write" wrapper.
+//! The high-level editor: [`BinaryEditor`].
 //!
-//! The rewrite layer's primitives ([`RewritePlan`], [`lay_out`],
+//! The rewrite layer's primitives ([`RewritePlan`](crate::rewrite::plan::RewritePlan), [`lay_out`],
 //! [`emit`], [`commit_to_container`]) compose into a deterministic
 //! pipeline, but stitching them together by hand for routine edits
-//! is a lot of ceremony for callers. [`TextEditor`] collapses the
-//! six-step ceremony to three:
+//! is a lot of ceremony. [`BinaryEditor`] wraps it, and adds the
+//! whole-binary operations: appending functions and data, moving
+//! functions, exports, initialisers and library dependencies.
 //!
-//! ```ignore
+//! ```no_run
 //! use mcforge::container::Container;
-//! use mcforge::rewrite::{Target, TextEditor};
+//! use mcforge::rewrite::{BinaryEditor, Target};
 //!
 //! let bytes = std::fs::read("libgreet.so")?;
 //! let container = Container::from_bytes(&bytes)?;
 //!
-//! let mut editor = TextEditor::for_section(&container, ".text")?;
-//! let printf = editor.symbol_by_name("printf")?;
-//! editor.redirect_branch_at(0x1234, Target::Symbol(printf))?;
-//! let edited = editor.commit()?;
+//! let mut editor = BinaryEditor::for_section(&container, ".text")?;
+//! let printf = editor.binary.symbol_by_name("printf")?;
+//! let text = editor.text.as_mut().unwrap().aarch64_mut().unwrap();
+//! text.redirect_branch_at(0x1234, Target::Symbol(printf))?;
 //!
-//! std::fs::write("libgreet_rewritten.so", edited.to_bytes()?)?;
+//! std::fs::write("libgreet_rewritten.so", editor.commit_to_bytes()?)?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! Under the hood the editor lifts the named text section into a
-//! [`RewritePlan`], records edit operations as the caller invokes
-//! them, then on [`Self::commit`] runs `lay_out` → `emit` →
-//! `commit_to_container` and returns the resulting [`Container`].
+//! [`RewritePlan`](crate::rewrite::plan::RewritePlan), records edit operations as the caller invokes
+//! them, then on commit runs `lay_out` → `emit` → `commit_to_container`
+//! and the format's writer ([`BinaryEditor::commit`] returns the
+//! [`Container`]; [`BinaryEditor::commit_to_bytes`] the file).
 //!
 //! ## When to drop down to the lower-level API
 //!
@@ -32,10 +35,10 @@
 //! hide anything. Use the underlying primitives directly when:
 //!
 //! - You need to edit multiple sections in the same container in
-//!   one pass — `TextEditor` works on one section at a time.
-//! - You need to inspect or mutate the [`RewritePlan`] in ways
+//!   one pass — the editor lifts one text section at a time.
+//! - You need to inspect or mutate the [`RewritePlan`](crate::rewrite::plan::RewritePlan) in ways
 //!   the editor doesn't expose. Get the plan via
-//!   [`Self::plan_mut`] for direct access.
+//!   [`LiftedTextSection::plan_mut`] for direct access.
 //! - You need to commit *without* a full
 //!   `lay_out` + `emit` cycle (e.g., raw byte poking via
 //!   [`Container::with_section_bytes`]).
@@ -75,9 +78,12 @@ pub enum TextEditorError {
     SectionNotFound(String),
     /// The named section isn't a text-kind section (its bytes can't
     /// be disassembled).
-    SectionNotText { name: String },
+    SectionNotText {
+        /// The section.
+        name: String,
+    },
     /// No symbol with the given name. Returned by
-    /// [`TextEditor::symbol_by_name`].
+    /// [`BinaryState::symbol_by_name`].
     SymbolNotFound(String),
     /// Disassembling the section's bytes failed. The section may
     /// be malformed, or it may contain non-instruction data the
@@ -102,11 +108,11 @@ pub enum TextEditorError {
     /// Emit failed — see [`EmitError`] for cases.
     Emit(EmitError),
     /// An instruction encoder error surfaced at edit time (e.g.,
-    /// when [`Self::replace_instruction_at`] re-encodes a template
+    /// when [`LiftedTextSection::replace_instruction_at`] re-encodes a template
     /// before installing it).
     Encode(EncodeError),
     /// Final ELF/Mach-O serialization failed. Reported via
-    /// [`Self::commit_to_bytes`] only — [`Self::commit`] returns
+    /// [`BinaryEditor::commit_to_bytes`] only — [`BinaryEditor::commit`] returns
     /// before serialization.
     ContainerWrite(ContainerWriteError),
     /// `add_function` was called with an empty instruction list.
@@ -131,9 +137,17 @@ pub enum TextEditorError {
     /// (`.pdata`) entry: it wasn't copied from a function whose unwind
     /// information could be shared (e.g. it was built from scratch). If an
     /// exception unwound through it, the process would terminate.
-    PeAppendNeedsUnwindInfo { name: String },
+    PeAppendNeedsUnwindInfo {
+        /// The appended function.
+        name: String,
+    },
     /// A function can't be moved safely; `reason` says why.
-    CannotRelocateFunction { address: u64, reason: String },
+    CannotRelocateFunction {
+        /// The function's entry address.
+        address: u64,
+        /// Why it can't be moved.
+        reason: String,
+    },
     /// An appended function's body emitted one or more relocations
     /// that the appended-segment writer can't yet apply. Defined and
     /// PLT-stubbed references are *folded* to a resolved displacement at
@@ -144,7 +158,12 @@ pub enum TextEditorError {
     /// (new PLT/GOT/`.rela` entries in the appended segment) is future
     /// work; surfacing this beats silently dropping the relocation and
     /// shipping a binary that jumps to the wrong address.
-    AppendNeedsUnsupportedRelocation { name: String, count: usize },
+    AppendNeedsUnsupportedRelocation {
+        /// The appended function.
+        name: String,
+        /// How many references it couldn't place.
+        count: usize,
+    },
     /// `add_initialiser` was called against a library that has
     /// no `.init_array` section, or whose `.init_array` is
     /// empty. Stage-A `add_initialiser` only supports the
@@ -157,13 +176,19 @@ pub enum TextEditorError {
     /// a malformed input (the slot lacks a relocation, so
     /// `load_bias` wouldn't be applied) or an unusual relocation
     /// scheme this implementation doesn't yet handle.
-    NoMatchingRelaDynEntry { init_array_vaddr: u64 },
+    NoMatchingRelaDynEntry {
+        /// Address of the `.init_array` slot.
+        init_array_vaddr: u64,
+    },
     /// `add_initialiser(Append)` needs to insert new
     /// `.dynamic` tags (DT_INIT_ARRAY / DT_INIT_ARRAYSZ etc.)
     /// but the input's `.dynamic` doesn't have enough trailing
     /// DT_NULL slots to absorb them in place. Growing
     /// `.dynamic` itself is future work.
-    DynamicTooFull { needed: usize },
+    DynamicTooFull {
+        /// Unused `DT_NULL` slots needed.
+        needed: usize,
+    },
     /// `add_initialiser(Append)` requires the input to have a
     /// `.rela.dyn` section to extend with the new relative
     /// reloc. Synthesising `.rela.dyn` from scratch is future
@@ -177,7 +202,10 @@ pub enum TextEditorError {
     /// field names the specific call that triggered the
     /// rejection so callers can identify which add_*
     /// invocation crossed the line.
-    WouldCreateNewSegment { reason: String },
+    WouldCreateNewSegment {
+        /// Which operation needed it.
+        reason: String,
+    },
     /// `commit_chained_fixups` was called against an input
     /// that doesn't have an `LC_DYLD_CHAINED_FIXUPS` load
     /// command, so there's nowhere to land the blob.
@@ -187,7 +215,12 @@ pub enum TextEditorError {
     /// data range. Growing the range requires moving every
     /// later `__LINKEDIT` chunk plus a resign; deferred to a
     /// future grow path.
-    ChainedFixupsBlobTooLarge { new_size: u64, capacity: u64 },
+    ChainedFixupsBlobTooLarge {
+        /// Size of the new blob.
+        new_size: u64,
+        /// Room available at the existing load command's data range.
+        capacity: u64,
+    },
     /// `remove_library_dependency` was called with a name that
     /// isn't present in the input's dependency list (no
     /// `DT_NEEDED` tag on ELF / no `LC_LOAD_DYLIB` on Mach-O
@@ -210,18 +243,31 @@ pub enum TextEditorError {
     /// A `RegionId` was passed that doesn't match the active
     /// reservation (stale handle, or none reserved).
     NoSuchRegion,
-    /// The free-space policy ([`Exhaustion::Fail`]) couldn't satisfy
+    /// The free-space policy ([`Exhaustion::Fail`](crate::rewrite::space::Exhaustion::Fail)) couldn't satisfy
     /// the reservation: `needed` bytes requested, `available` was the
     /// largest contiguous free run found.
-    InsufficientTextSpace { needed: u64, available: u64 },
+    InsufficientTextSpace {
+        /// Bytes requested.
+        needed: u64,
+        /// Largest free run available.
+        available: u64,
+    },
     /// The reservation needs more room than free space offers and the
-    /// policy is [`Exhaustion::Grow`] — extending `__TEXT` by `deficit`
+    /// policy is [`Exhaustion::Grow`](crate::rewrite::space::Exhaustion::Grow) — extending `__TEXT` by `deficit`
     /// bytes (shifting `__DATA*`/`__LINKEDIT`) is required. The growth
     /// path is not implemented in this increment.
-    WouldRequireTextGrowth { deficit: u64 },
+    WouldRequireTextGrowth {
+        /// Bytes `__TEXT` would have to grow by.
+        deficit: u64,
+    },
     /// A placement/carve exceeded its region's capacity: `requested`
     /// bytes, `available` remained.
-    RegionFull { requested: u64, available: u64 },
+    RegionFull {
+        /// Bytes requested.
+        requested: u64,
+        /// Bytes left in the region.
+        available: u64,
+    },
     /// `reserve_text_region` requires load-command / front edits
     /// (`add_library_dependency`, exported-symbol appends) to be
     /// resolved first, because they can move `__text` and invalidate a
@@ -810,7 +856,7 @@ fn commit_lifted_x86(
 /// `Isa`-generic rewrite plan (its branch layout is handled by
 /// `BlockEncoder` at emit time, not the fixed-width widening pass), so
 /// it keeps a plain editable list of `iced_x86::Instruction`s. Edit
-/// primitives mutate that list; [`commit_lifted_x86`] re-assembles it.
+/// primitives mutate that list; commit re-assembles it.
 #[derive(Debug, Clone)]
 pub struct X86LiftedTextSection {
     section_id: SectionId,
@@ -866,12 +912,6 @@ impl X86LiftedTextSection {
         &self.instructions
     }
 
-    /// Record a `jmp rel32` trampoline at `entry` targeting absolute `target`
-    /// (e.g. a relocated copy in the appended segment). At commit, the 5-byte
-    /// `E9 rel32` overwrites the original bytes at `entry`; the rest of `.text`
-    /// is written verbatim. `rel32` reaches ±2 GiB, so the appended segment is
-    /// always in range. Use with [`BinaryEditor::prepare_text_patch`] (patch
-    /// mode); the function's now-dead body past the 5 bytes is never executed.
     /// Record raw `bytes` to overwrite at `address` at commit (patch mode),
     /// e.g. `int3` fill over a moved function's dead body. Refuses overlap
     /// with an existing patch.
@@ -892,6 +932,12 @@ impl X86LiftedTextSection {
         Ok(())
     }
 
+    /// Record a `jmp rel32` trampoline at `entry` targeting absolute `target`
+    /// (e.g. a relocated copy in the appended segment). At commit, the 5-byte
+    /// `E9 rel32` overwrites the original bytes at `entry`; the rest of `.text`
+    /// is written verbatim. `rel32` reaches ±2 GiB, so the appended segment is
+    /// always in range. Use with [`BinaryEditor::prepare_text_patch`] (patch
+    /// mode); the function's now-dead body past the 5 bytes is never executed.
     pub fn add_trampoline(&mut self, entry: u64, target: u64) -> Result<(), TextEditorError> {
         let instr = iced_x86::Instruction::with_branch(iced_x86::Code::Jmp_rel32_64, target)
             .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
@@ -928,16 +974,28 @@ pub struct RelocateOptions {
 /// The two scopes live in separate fields so callers can hold
 /// `&mut` references to both simultaneously via destructuring:
 ///
-/// ```ignore
+/// ```no_run
+/// # use mcforge::container::Container;
+/// use mcforge::isa::aarch64::Aarch64Mnemonic;
+/// use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+/// # let container = Container::from_bytes(&std::fs::read("libgreet.so")?)?;
+/// # let body: Vec<RewriteInstruction> = Vec::new();
 /// let mut editor = BinaryEditor::new(&container)?;
 /// editor.lift_text_section(".text")?;
 ///
 /// let BinaryEditor { binary, text, .. } = &mut editor;
-/// let text = text.as_mut().unwrap();
+/// let text = text.as_mut().unwrap().aarch64_mut().unwrap();
 ///
 /// let new_fn = binary.add_function("foo", body)?;
-/// let addr = text.function_address("greet_double").unwrap();
-/// text.replace_instruction_at(addr, /* b new_fn */)?;
+/// let addr = binary.function_address("greet_double").unwrap();
+/// text.replace_instruction_at(addr, RewriteInstruction {
+///     mnemonic: Aarch64Mnemonic::B,
+///     operands: vec![RewriteOperand::Branch(Target::Symbol(new_fn))],
+///     original_address: Some(addr),
+///     source_size: None,
+///     layout_size: None,
+/// })?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
 /// `commit_to_bytes` consumes both scopes and runs the writer
@@ -1129,9 +1187,13 @@ pub struct LiftedTextSection<I: Isa> {
 /// AArch64 path regardless).
 #[derive(Debug, Clone)]
 pub enum LiftedTextSectionAny {
+    /// An AArch64 section.
     Aarch64(LiftedTextSection<Aarch64Isa>),
+    /// A Thumb (T32) section.
     Thumb(LiftedTextSection<ThumbIsa>),
+    /// An ARM-mode (A32) section.
     Arm(LiftedTextSection<ArmIsa>),
+    /// An x86 / x86-64 section.
     X86(X86LiftedTextSection),
 }
 
@@ -1145,6 +1207,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// AArch64-typed view, mutably. `None` for a different ISA.
     pub fn aarch64_mut(&mut self) -> Option<&mut LiftedTextSection<Aarch64Isa>> {
         match self {
             Self::Aarch64(s) => Some(s),
@@ -1152,6 +1215,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// Thumb-typed view. `None` for a different ISA.
     pub fn thumb(&self) -> Option<&LiftedTextSection<ThumbIsa>> {
         match self {
             Self::Thumb(s) => Some(s),
@@ -1159,6 +1223,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// Thumb-typed view, mutably. `None` for a different ISA.
     pub fn thumb_mut(&mut self) -> Option<&mut LiftedTextSection<ThumbIsa>> {
         match self {
             Self::Thumb(s) => Some(s),
@@ -1166,6 +1231,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// ARM-mode-typed view. `None` for a different ISA.
     pub fn arm(&self) -> Option<&LiftedTextSection<ArmIsa>> {
         match self {
             Self::Arm(s) => Some(s),
@@ -1173,6 +1239,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// ARM-mode-typed view, mutably. `None` for a different ISA.
     pub fn arm_mut(&mut self) -> Option<&mut LiftedTextSection<ArmIsa>> {
         match self {
             Self::Arm(s) => Some(s),
@@ -1189,6 +1256,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// x86-typed view, mutably. `None` for a different ISA.
     pub fn x86_mut(&mut self) -> Option<&mut X86LiftedTextSection> {
         match self {
             Self::X86(s) => Some(s),
@@ -1209,6 +1277,7 @@ impl LiftedTextSectionAny {
         }
     }
 
+    /// Address of the lifted section's first byte.
     pub fn base_address(&self) -> u64 {
         match self {
             Self::Aarch64(s) => s.base_address,
@@ -1620,8 +1689,11 @@ fn release_hole(holes: &mut Vec<(u64, u64)>, r: HoleReservation) {
 /// then the address is `block_vas[b] + (o - block_offsets[b])`.
 #[derive(Debug, Clone)]
 pub struct ScatterPlacement {
+    /// The placed function's symbol (at its first block).
     pub symbol: SymbolId,
+    /// Address of each block.
     pub block_vas: Vec<u64>,
+    /// Each block's offset in the contiguous layout.
     pub block_offsets: Vec<u64>,
 }
 
@@ -2379,14 +2451,14 @@ impl BinaryState {
 }
 
 impl<I: Isa> LiftedTextSection<I> {
-    /// Direct access to the underlying [`RewritePlan`]. Use this
+    /// Direct access to the underlying [`RewritePlan`](RewritePlanGeneric). Use this
     /// when you need to inspect or mutate the plan beyond what
     /// the editor's proxy methods expose.
     pub fn plan_mut(&mut self) -> &mut RewritePlanGeneric<I> {
         &mut self.plan
     }
 
-    /// Read-only view of the [`RewritePlan`].
+    /// Read-only view of the [`RewritePlan`](RewritePlanGeneric).
     pub fn plan(&self) -> &RewritePlanGeneric<I> {
         &self.plan
     }
@@ -2422,13 +2494,13 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// The section id this view edits. Lets callers correlate
-    /// with [`BinaryState::container`] for cross-cutting work.
+    /// with the binary's container for cross-cutting work.
     pub fn section_id(&self) -> SectionId {
         self.section_id
     }
 
     /// Redirect the branch instruction at `address` to a new
-    /// target. Convenience proxy for [`RewritePlan::redirect_branch`].
+    /// target. Convenience proxy for [`RewritePlan::redirect_branch`](RewritePlanGeneric::redirect_branch).
     ///
     /// `address` is the absolute virtual address of the branch (as
     /// it appears in the disassembly); for ET_DYN that's the
@@ -2443,7 +2515,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Redirect the symbolic target of the macro op at `address`.
-    /// Convenience proxy for [`RewritePlan::redirect_macro_target`].
+    /// Convenience proxy for [`RewritePlan::redirect_macro_target`](RewritePlanGeneric::redirect_macro_target).
     pub fn redirect_macro_target_at(
         &mut self,
         address: u64,
@@ -2454,7 +2526,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Replace the instruction at `address` with a new one. The
-    /// new instruction is provided as a [`RewriteInstruction`] so
+    /// new instruction is provided as a [`RewriteInstruction`](RewriteInstructionGeneric) so
     /// callers can express symbolic operands directly.
     pub fn replace_instruction_at(
         &mut self,
@@ -2474,7 +2546,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Insert one or more instructions immediately after the op at
-    /// `address`. Proxy for [`RewritePlan::insert_after_address`].
+    /// `address`. Proxy for [`RewritePlan::insert_after_address`](RewritePlanGeneric::insert_after_address).
     pub fn insert_after_address(
         &mut self,
         address: u64,
@@ -2485,7 +2557,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Remove the op at `address`. Proxy for
-    /// [`RewritePlan::remove_at_address`]. The removed op is
+    /// [`RewritePlan::remove_at_address`](RewritePlanGeneric::remove_at_address). The removed op is
     /// dropped; callers who need it should hold a clone first.
     pub fn remove_at_address(&mut self, address: u64) -> Result<(), TextEditorError> {
         self.plan.remove_at_address(address)?;
@@ -2858,44 +2930,6 @@ impl BinaryState {
         }
     }
 
-    /// Append a new function to the binary in a fresh executable
-    /// segment.
-    ///
-    /// The new function lives in a freshly-allocated PT_LOAD R-X
-    /// segment placed beyond the input's mapped range. It gets a
-    /// container [`Symbol`] with `kind = SymbolKind::Function`,
-    /// returned as a `SymbolId` so callers can immediately retarget
-    /// existing branches at it via
-    /// [`Self::redirect_branch_at`].
-    ///
-    /// Use this to add new functionality to a shared library
-    /// without having to grow the original `.text`. Typical
-    /// pattern: `add_function` to introduce a "decorator" body,
-    /// then `redirect_branch_at` to make existing call sites
-    /// invoke it instead of (or in addition to) the original
-    /// target.
-    ///
-    /// `instructions` are laid out and emitted at the new
-    /// function's assigned virtual address using the existing
-    /// rewriter pipeline, so PC-relative operands inside the new
-    /// function resolve correctly. Symbolic targets
-    /// ([`Target::Symbol`], [`Target::Block`]) referencing other
-    /// items in the container resolve at emit time the same way
-    /// as for an in-section edit.
-    ///
-    /// ## Limits (first iteration)
-    ///
-    /// - The new function can call existing intra-library
-    ///   functions (folded as PC-relative branches at emit) and
-    ///   reference defined symbols within ±128 MiB.
-    /// - The new function should not branch into the new segment
-    ///   to a target *before* its own start; targets later in the
-    ///   segment work as long as the layout has been computed
-    ///   (i.e. for inter-function calls, register the callee via
-    ///   `add_function` first, then build the caller).
-    /// - Calls to undefined externs (e.g. `printf` via the PLT)
-    ///   are not yet supported — emit can't yet produce the
-    ///   PLT-aware relocation an ET_DYN runtime linker expects.
     // ---- Reserve / carve text-space API -------------------------------
     //
     // A controlled front-end over the same intra-`__TEXT` placement the
@@ -2910,9 +2944,9 @@ impl BinaryState {
     /// Reserve a contiguous R-X region inside `__TEXT`'s free space.
     ///
     /// Harvests the segment's inter-section holes and tail pad, picks a
-    /// span via [`space::plan_reservation`], and returns a
+    /// span via [`space::plan_reservation`](crate::rewrite::space::plan_reservation), and returns a
     /// [`Reservation`] you can carve out of. Fails (rather than moving
-    /// anything) unless `req.on_exhaustion` is [`Exhaustion::Grow`], in
+    /// anything) unless `req.on_exhaustion` is [`Exhaustion::Grow`](crate::rewrite::space::Exhaustion::Grow), in
     /// which case it reports [`TextEditorError::WouldRequireTextGrowth`]
     /// (the grow path is a later increment).
     ///
@@ -2968,7 +3002,7 @@ impl BinaryState {
     /// Set up a **deferred** `__TEXT` grow: fix the grow geometry (insert point
     /// and gap base) now, but leave the growth size to be computed at commit from
     /// the actual appended payload. Unlike [`Self::reserve_text_region`] with
-    /// [`Exhaustion::Grow`](crate::rewrite::space::Exhaustion::Grow), there is no
+    /// [`Exhaustion::Grow`](crate::rewrite::space::Exhaustion::Grow)(crate::rewrite::space::Exhaustion::Grow), there is no
     /// fixed-capacity region to carve from — callers append with the ordinary
     /// `add_function` / `add_data` path (their content lands in the gap because
     /// `appended.segment_vaddr` is the gap base), and commit grows `__TEXT` by
@@ -3468,6 +3502,48 @@ impl BinaryState {
         .map_err(TextEditorError::ContainerWrite)
     }
 
+    /// Append a new AArch64 function to the binary's appended code.
+    ///
+    /// Where the code goes depends on the format: a new `PT_LOAD` R-X
+    /// segment past the input's mapped range (ELF), free space inside
+    /// `__TEXT` or a new segment (Mach-O), or a new section (PE). For other
+    /// ISAs use [`Self::add_function_generic`] or
+    /// [`Self::add_function_from_plan`]. The function gets a
+    /// container [`Symbol`] with `kind = SymbolKind::Function`,
+    /// returned as a `SymbolId` so callers can immediately retarget
+    /// existing branches at it via
+    /// [`LiftedTextSection::redirect_branch_at`].
+    ///
+    /// Use this to add new functionality to a shared library
+    /// without having to grow the original `.text`. Typical
+    /// pattern: `add_function` to introduce a "decorator" body,
+    /// then `redirect_branch_at` to make existing call sites
+    /// invoke it instead of (or in addition to) the original
+    /// target.
+    ///
+    /// `instructions` are laid out and emitted at the new
+    /// function's assigned virtual address using the existing
+    /// rewriter pipeline, so PC-relative operands inside the new
+    /// function resolve correctly. Symbolic targets
+    /// ([`Target::Symbol`], [`Target::Block`]) referencing other
+    /// items in the container resolve at emit time the same way
+    /// as for an in-section edit.
+    ///
+    /// ## Limits (first iteration)
+    ///
+    /// - The new function can call existing intra-library
+    ///   functions (folded as PC-relative branches at emit) and
+    ///   reference defined symbols within ±128 MiB.
+    /// - The new function should not branch into the new segment
+    ///   to a target *before* its own start; targets later in the
+    ///   segment work as long as the layout has been computed
+    ///   (i.e. for inter-function calls, register the callee via
+    ///   `add_function` first, then build the caller).
+    /// - Calls to imports work when the input already has a PLT
+    ///   entry (ELF) or stub (Mach-O) for them: emit folds the call
+    ///   to it. Imports without one are refused
+    ///   ([`TextEditorError::AppendNeedsUnsupportedRelocation`]); reach
+    ///   them at runtime through `dlsym` instead.
     pub fn add_function(
         &mut self,
         name: &str,
@@ -4082,6 +4158,20 @@ impl BinaryState {
         Ok(symbol_id)
     }
 
+    ///
+    /// Multiple `add_initialiser` calls compose: a later hijack of the same (or
+    /// another) `.init_array` slot reads the *effective* `.rela.dyn` (honouring
+    /// earlier staged overrides), so its wrapper chain-tails to the previously
+    /// installed wrapper instead of orphaning it.
+    fn effective_section_bytes(&self, idx: usize) -> &[u8] {
+        self.section_overrides
+            .iter()
+            .rev()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, b)| b.as_slice())
+            .unwrap_or(&self.container.sections[idx].bytes)
+    }
+
     /// Append a function that runs at library load time, before
     /// any other code in the library is reachable from the host.
     ///
@@ -4141,20 +4231,6 @@ impl BinaryState {
     /// The [`SymbolId`] of the user `body` function (not the
     /// wrapper). Callers can pass it to other editor methods if
     /// they want to call the same code from elsewhere.
-    ///
-    /// Multiple `add_initialiser` calls compose: a later hijack of the same (or
-    /// another) `.init_array` slot reads the *effective* `.rela.dyn` (honouring
-    /// earlier staged overrides), so its wrapper chain-tails to the previously
-    /// installed wrapper instead of orphaning it.
-    fn effective_section_bytes(&self, idx: usize) -> &[u8] {
-        self.section_overrides
-            .iter()
-            .rev()
-            .find(|(i, _)| *i == idx)
-            .map(|(_, b)| b.as_slice())
-            .unwrap_or(&self.container.sections[idx].bytes)
-    }
-
     pub fn add_initialiser(
         &mut self,
         name: &str,
@@ -4563,6 +4639,21 @@ impl BinaryState {
         Ok(user_body_id)
     }
 
+    /// The vaddr the next [`Self::add_data`] with this `align` will assign — without
+    /// appending anything. Lets a caller build position-dependent appended content
+    /// (e.g. a blob that must reference other sections by a fixed delta) before
+    /// committing it. Pure: mirrors `add_data`'s placement exactly.
+    pub fn pending_append_vaddr(&self, align: u64) -> Result<u64, TextEditorError> {
+        let segment_vaddr = match &self.appended {
+            Some(state) => state.segment_vaddr,
+            None => self.pick_append_vaddr()?,
+        };
+        let cumulative = self.appended.as_ref().map(|s| s.bytes.len() as u64).unwrap_or(0);
+        let aligned_cumulative =
+            if align <= 1 { cumulative } else { (cumulative + align - 1) & !(align - 1) };
+        Ok(segment_vaddr + aligned_cumulative)
+    }
+
     /// Append a read-only byte blob to the binary in the same
     /// segment that [`Self::add_function`] populates.
     ///
@@ -4581,21 +4672,6 @@ impl BinaryState {
     /// `align` is the byte alignment the blob requires (1 for
     /// strings, 4 for u32 tables, etc.). The cumulative segment
     /// is padded to satisfy it.
-    /// The vaddr the next [`Self::add_data`] with this `align` will assign — without
-    /// appending anything. Lets a caller build position-dependent appended content
-    /// (e.g. a blob that must reference other sections by a fixed delta) before
-    /// committing it. Pure: mirrors `add_data`'s placement exactly.
-    pub fn pending_append_vaddr(&self, align: u64) -> Result<u64, TextEditorError> {
-        let segment_vaddr = match &self.appended {
-            Some(state) => state.segment_vaddr,
-            None => self.pick_append_vaddr()?,
-        };
-        let cumulative = self.appended.as_ref().map(|s| s.bytes.len() as u64).unwrap_or(0);
-        let aligned_cumulative =
-            if align <= 1 { cumulative } else { (cumulative + align - 1) & !(align - 1) };
-        Ok(segment_vaddr + aligned_cumulative)
-    }
-
     pub fn add_data(
         &mut self,
         name: &str,

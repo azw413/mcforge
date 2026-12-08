@@ -4,18 +4,23 @@
 //! parser in [`super::reader`] lifts Mach-O / ELF specifics into them.
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+/// Index of a [`Section`] in [`Container::sections`].
 pub struct SectionId(pub usize);
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+/// Index of a [`Symbol`] in [`Container::symbols`].
 pub struct SymbolId(pub usize);
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+/// Index of a [`Relocation`] in [`Container::relocations`].
 pub struct RelocationId(pub usize);
 
 /// Container format detected at parse time.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum BinaryFormat {
+    /// Mach-O (Apple platforms).
     Macho,
+    /// ELF (Linux, Android, BSDs).
     Elf,
     /// Portable Executable / COFF (Windows `.obj`, `.exe`, `.dll`).
     Pe,
@@ -63,15 +68,22 @@ pub enum SectionKind {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A section: its name, load address, bytes and kind.
 pub struct Section {
+    /// This section's index in [`Container::sections`].
     pub id: SectionId,
+    /// Section name (e.g. `.text`; for Mach-O, the section name without its
+    /// segment, e.g. `__text`).
     pub name: String,
     /// Virtual address at which this section is intended to load. Often
     /// zero in unlinked object files.
     pub address: u64,
+    /// Size in memory, in bytes (can exceed `bytes.len()` for zero-filled
+    /// sections).
     pub size: u64,
     /// On-disk bytes. Empty for `Bss`.
     pub bytes: Vec<u8>,
+    /// What the section holds.
     pub kind: SectionKind,
     /// Required alignment in bytes. `0` or `1` mean "no specific alignment."
     /// For ELF this is `sh_addralign`; for Mach-O it's the section alignment
@@ -89,7 +101,11 @@ pub struct Section {
 /// Format-specific flag bits attached to a section. Currently only ELF.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum SectionFlags {
-    Elf { sh_flags: u64 },
+    /// ELF section flags.
+    Elf {
+        /// Raw `sh_flags`.
+        sh_flags: u64,
+    },
 }
 
 impl Section {
@@ -105,29 +121,47 @@ impl Section {
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// What a [`Symbol`] names.
 pub enum SymbolKind {
+    /// Code.
     Function,
+    /// Data.
     Object,
+    /// A section.
     Section,
+    /// A source file.
     File,
+    /// Anything else.
     Unknown,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// A [`Symbol`]'s linkage.
 pub enum SymbolBinding {
+    /// Visible only within this file.
     Local,
+    /// Visible to other files.
     Global,
+    /// Global, but may be overridden by a strong definition.
     Weak,
+    /// Anything else.
     Unknown,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A symbol: a name for an address (or an import).
 pub struct Symbol {
+    /// This symbol's index in [`Container::symbols`].
     pub id: SymbolId,
+    /// Symbol name, as stored (Mach-O names carry their leading `_`).
     pub name: String,
+    /// Address (virtual address in linked images). `0` for imports.
     pub address: u64,
+    /// Size in bytes, when the format records it (`0` otherwise).
     pub size: u64,
+    /// What the symbol names.
     pub kind: SymbolKind,
+    /// Its linkage.
     pub binding: SymbolBinding,
     /// Section the symbol is defined in. `None` for absolute, undefined,
     /// or section-less symbols.
@@ -147,7 +181,13 @@ pub struct Symbol {
 /// (STT_GNU_IFUNC, STT_TLS) round-trip.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum SymbolExtraFlags {
-    Elf { st_info: u8, st_other: u8 },
+    /// ELF symbol flags.
+    Elf {
+        /// Raw `st_info` (binding and type).
+        st_info: u8,
+        /// Raw `st_other` (visibility).
+        st_other: u8,
+    },
 }
 
 /// What kind of fix-up a relocation applies. Currently only the AArch64
@@ -180,7 +220,10 @@ pub enum RelocationKind {
     /// 12-bit page offset for an `ldr`/`str` companion to `adrp`. The
     /// access width is tracked because the linker right-shifts the
     /// patched value by log2(width_bytes) before placing it.
-    LoadStorePageOffset12 { access_width_bytes: u8 },
+    LoadStorePageOffset12 {
+        /// Width of the load/store in bytes (1, 2, 4, 8 or 16).
+        access_width_bytes: u8,
+    },
     /// Absolute pointer (data references, GOT entries).
     Absolute,
 
@@ -207,7 +250,7 @@ pub enum RelocationKind {
     ThumbCall,
     /// `R_ARM_THM_JUMP24` — Thumb-2 32-bit branch.
     ThumbJump24,
-    /// `R_ARM_THM_JUMP19` — Thumb-2 conditional branch (B<cond>.W).
+    /// `R_ARM_THM_JUMP19` — Thumb-2 conditional branch (`B<cond>.W`).
     ThumbJump19,
     /// `R_ARM_THM_MOVW_ABS_NC` — Thumb-2 movw of absolute low-16.
     ThumbMovwAbsNc,
@@ -241,14 +284,19 @@ pub enum RelocationKind {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A relocation: a fix-up the linker applies at `offset` in `section`.
 pub struct Relocation {
+    /// This relocation's index in [`Container::relocations`].
     pub id: RelocationId,
+    /// Section the fix-up is applied in.
     pub section: SectionId,
     /// Byte offset within `section.bytes` where the fix-up applies.
     pub offset: u64,
+    /// The kind of fix-up.
     pub kind: RelocationKind,
     /// Width of the encoded fix-up in bits, as reported by the format.
     pub size: u8,
+    /// Constant added to the target's address.
     pub addend: i64,
     /// Target symbol, or `None` if the relocation is section-relative.
     pub symbol: Option<SymbolId>,
@@ -259,14 +307,20 @@ pub struct Relocation {
 /// records which.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Function {
+    /// Function name.
     pub name: String,
+    /// Entry address.
     pub address: u64,
+    /// Size in bytes (`0` if unknown).
     pub size: u64,
+    /// Section containing it.
     pub section: SectionId,
+    /// Where this entry came from.
     pub provenance: FunctionProvenance,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// Where a [`Function`] entry came from.
 pub enum FunctionProvenance {
     /// Came from a function-kind symbol in the symbol table.
     Symbol,
@@ -278,6 +332,7 @@ pub enum FunctionProvenance {
 /// DWARF-derived debug info attached to the container.
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct DwarfInfo {
+    /// One entry per `DW_TAG_subprogram` with an address.
     pub functions: Vec<DwarfFunction>,
 }
 
@@ -288,19 +343,23 @@ pub struct DwarfInfo {
 /// present and the line program resolves cleanly; otherwise they're `None`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DwarfFunction {
+    /// Function name.
     pub name: String,
+    /// Entry address (`DW_AT_low_pc`).
     pub address: u64,
+    /// Size in bytes.
     pub size: u64,
+    /// Declaring source file (`DW_AT_decl_file`), when it resolves.
     pub source_file: Option<String>,
+    /// Declaring line (`DW_AT_decl_line`).
     pub source_line: Option<u32>,
 }
 
 /// What kind of binary this container holds.
 ///
-/// The writer's behaviour depends on this. Today it only knows how to
-/// emit `Relocatable` (ET_REL `.o` files); shared libraries and
-/// executables are read-only until Stage 5 lands the
-/// `object::write::elf::Writer` path.
+/// The writer's behaviour depends on this: relocatable objects are
+/// regenerated through the `object` crate's builder; linked images (shared
+/// objects and executables) go through layout-preserving format writers.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum ContainerKind {
     /// Relocatable object (ELF ET_REL, Mach-O MH_OBJECT). The writer
@@ -308,11 +367,10 @@ pub enum ContainerKind {
     /// relocations from the neutral model and feeds them through
     /// `object::write::Object`.
     Relocatable,
-    /// Shared library or other ET_DYN-shaped output (Mach-O dylib /
-    /// MH_DYLIB). Round-trip read works; write does not yet.
+    /// Shared library: ELF `ET_DYN` (including PIE executables), Mach-O
+    /// `MH_DYLIB`, or a PE `.dll`.
     SharedObject,
-    /// Executable file (ELF ET_EXEC, Mach-O MH_EXECUTE). Round-trip
-    /// read works; write does not yet.
+    /// Executable: ELF `ET_EXEC`, Mach-O `MH_EXECUTE`, or a PE `.exe`.
     Executable,
     /// Core dump or anything else we recognise structurally but don't
     /// classify further.
@@ -322,14 +380,20 @@ pub enum ContainerKind {
 /// Parsed binary container.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Container {
+    /// File format.
     pub format: BinaryFormat,
+    /// Target architecture.
     pub architecture: Architecture,
     /// Whether this is a relocatable object, a shared library, an
-    /// executable, or something else. The writer refuses anything
-    /// other than [`ContainerKind::Relocatable`] until Stage 5.
+    /// executable, or something else; decides which writer
+    /// [`Container::to_bytes`] uses.
     pub kind: ContainerKind,
+    /// Sections, indexed by [`SectionId`].
     pub sections: Vec<Section>,
+    /// Symbols (including imports), indexed by [`SymbolId`].
     pub symbols: Vec<Symbol>,
+    /// Relocations (relocatable objects; empty for most linked images),
+    /// indexed by [`RelocationId`].
     pub relocations: Vec<Relocation>,
     /// File-level header flags. ELF: `os_abi`, `abi_version`, `e_flags`
     /// (carries AArch64 BTI/PAC/variant-PCS feature flags). `None` for
@@ -368,9 +432,13 @@ pub struct Container {
 /// File-header flag bits. Currently only ELF.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum FileFlags {
+    /// ELF header flags.
     Elf {
+        /// `e_ident[EI_OSABI]`.
         os_abi: u8,
+        /// `e_ident[EI_ABIVERSION]`.
         abi_version: u8,
+        /// `e_flags` (carries AArch64 BTI/PAC and variant-PCS markers).
         e_flags: u32,
     },
 }
@@ -384,24 +452,29 @@ impl Container {
         matches!(self.architecture, Architecture::Aarch64)
     }
 
+    /// The section with this id.
     pub fn section(&self, id: SectionId) -> &Section {
         &self.sections[id.0]
     }
 
+    /// The symbol with this id.
     pub fn symbol(&self, id: SymbolId) -> &Symbol {
         &self.symbols[id.0]
     }
 
+    /// The relocation with this id.
     pub fn relocation(&self, id: RelocationId) -> &Relocation {
         &self.relocations[id.0]
     }
 
+    /// Sections that hold code ([`SectionKind::Text`]).
     pub fn text_sections(&self) -> impl Iterator<Item = &Section> {
         self.sections
             .iter()
             .filter(|section| matches!(section.kind, SectionKind::Text))
     }
 
+    /// Relocations applied within `section`.
     pub fn relocations_for(&self, section: SectionId) -> impl Iterator<Item = &Relocation> {
         self.relocations
             .iter()
@@ -531,6 +604,7 @@ impl Container {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Why [`Container::from_bytes`] failed.
 pub enum ContainerError {
     /// Format isn't Mach-O or ELF (or wasn't recognised at all).
     UnsupportedFormat,

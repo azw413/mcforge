@@ -36,8 +36,11 @@ use crate::container::ContainerWriteError;
 /// once via [`read_objc_metadata`] and then read freely.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct ObjCMetadata {
+    /// Classes from `__objc_classlist`.
     pub classes: Vec<ObjCClass>,
+    /// Categories from `__objc_catlist`.
     pub categories: Vec<ObjCCategory>,
+    /// Protocols from `__objc_protolist`.
     pub protocols: Vec<ObjCProtocol>,
     /// `__objc_imageinfo` flags + version. `None` if the
     /// section is absent.
@@ -49,11 +52,14 @@ pub struct ObjCMetadata {
 /// class properties," "optimized by dyld," etc.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct ObjCImageInfo {
+    /// `version`.
     pub version: u32,
+    /// `flags` (Swift ABI version, dyld-optimised, ...).
     pub flags: u32,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// An Objective-C class (`objc_class` + `class_ro_t`).
 pub struct ObjCClass {
     /// `class_ro_t.name`.
     pub name: String,
@@ -73,18 +79,28 @@ pub struct ObjCClass {
     pub superclass_name: Option<String>,
     /// `class_ro_t.flags` (RO_META, RO_ROOT, etc.).
     pub flags: u32,
+    /// `class_ro_t.instanceStart`: offset of the first ivar.
     pub instance_start: u32,
+    /// `class_ro_t.instanceSize`.
     pub instance_size: u32,
+    /// Instance methods.
     pub instance_methods: Vec<ObjCMethod>,
+    /// Class methods (from the metaclass).
     pub class_methods: Vec<ObjCMethod>,
+    /// Instance variables.
     pub ivars: Vec<ObjCIvar>,
+    /// Declared properties.
     pub properties: Vec<ObjCProperty>,
+    /// Addresses of the protocols it adopts.
     pub adopted_protocols: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// An Objective-C category (`category_t`).
 pub struct ObjCCategory {
+    /// Category name.
     pub name: String,
+    /// Address of the `category_t`.
     pub vaddr: u64,
     /// vmaddr of the class this category extends, when the
     /// class pointer resolves to an in-image class.
@@ -92,26 +108,41 @@ pub struct ObjCCategory {
     /// Name of the extended class when the class pointer was
     /// a bind to another image.
     pub class_name: Option<String>,
+    /// Instance methods it adds.
     pub instance_methods: Vec<ObjCMethod>,
+    /// Class methods it adds.
     pub class_methods: Vec<ObjCMethod>,
+    /// Addresses of the protocols it adds.
     pub protocols: Vec<u64>,
+    /// Instance properties it adds.
     pub instance_properties: Vec<ObjCProperty>,
+    /// Class properties it adds.
     pub class_properties: Vec<ObjCProperty>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// An Objective-C protocol (`protocol_t`).
 pub struct ObjCProtocol {
+    /// Protocol name.
     pub name: String,
+    /// Address of the `protocol_t`.
     pub vaddr: u64,
+    /// Required instance methods.
     pub instance_methods: Vec<ObjCMethod>,
+    /// Required class methods.
     pub class_methods: Vec<ObjCMethod>,
+    /// Optional instance methods.
     pub optional_instance_methods: Vec<ObjCMethod>,
+    /// Optional class methods.
     pub optional_class_methods: Vec<ObjCMethod>,
+    /// Declared properties.
     pub instance_properties: Vec<ObjCProperty>,
+    /// Addresses of the protocols it inherits.
     pub adopted_protocols: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A method: selector, type encoding and implementation.
 pub struct ObjCMethod {
     /// Selector, e.g. `"initWithFrame:"`.
     pub name: String,
@@ -123,24 +154,33 @@ pub struct ObjCMethod {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// An instance variable (`ivar_t`).
 pub struct ObjCIvar {
+    /// Name.
     pub name: String,
+    /// Type encoding, e.g. `"i"`.
     pub types: String,
     /// vmaddr of the `*offset` slot the runtime fixes up.
     pub offset_ptr_vaddr: u64,
     /// The offset value read from `*offset` at parse time.
     pub offset: u32,
+    /// Alignment as stored (log2 of the byte alignment).
     pub alignment: u32,
+    /// Size in bytes.
     pub size: u32,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A declared property (`property_t`).
 pub struct ObjCProperty {
+    /// Name.
     pub name: String,
+    /// Attribute string, e.g. `"T@\"NSString\",C,N,V_name"`.
     pub attributes: String,
 }
 
 #[derive(Debug)]
+/// Why [`read_objc_metadata`] failed.
 pub enum ObjCReadError {
     /// Input isn't a 64-bit Mach-O / has no Mach-O image
     /// attached. Caller should check `Container::macho_image`
@@ -158,7 +198,12 @@ pub enum ObjCReadError {
     /// any in-image section AND wasn't a bind. Usually a sign
     /// the fixup chain walker missed the entry — bug, not a
     /// real malformed-binary case.
-    UnresolvedPointer { at_file_offset: u64, raw: u64 },
+    UnresolvedPointer {
+        /// File offset of the pointer slot.
+        at_file_offset: u64,
+        /// Its raw on-disk value.
+        raw: u64,
+    },
 }
 
 impl std::fmt::Display for ObjCReadError {
@@ -196,12 +241,19 @@ pub enum ChainedFixupTarget {
     /// Rebase: the on-disk pointer slot should be read as
     /// `target_vaddr` (already relative to the preferred load
     /// address — same value the runtime sees post-rebase).
-    Rebase { target_vaddr: u64 },
+    Rebase {
+        /// The pointer's target address.
+        target_vaddr: u64,
+    },
     /// Bind: the pointer slot will be filled with the address
     /// of `symbol_name` from `dylib_ordinal` at load time.
     Bind {
+        /// Which dependent library (1-based `LC_LOAD_DYLIB` order; special
+        /// values are negative).
         dylib_ordinal: i32,
+        /// The imported symbol.
         symbol_name: String,
+        /// Constant added to its address.
         addend: i64,
     },
 }
@@ -215,12 +267,15 @@ pub struct ChainedFixupMap {
 }
 
 impl ChainedFixupMap {
+    /// The fixup at pointer-slot address `vaddr`.
     pub fn get(&self, vaddr: u64) -> Option<&ChainedFixupTarget> {
         self.entries.get(&vaddr)
     }
+    /// Number of fixups.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

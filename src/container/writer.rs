@@ -33,26 +33,31 @@ use object::{
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// Why [`Container::to_bytes`](super::Container::to_bytes) (or a format
+/// writer) couldn't produce a file.
 pub enum ContainerWriteError {
     /// `architecture` is not one we know how to emit.
     UnsupportedArchitecture,
-    /// `kind` is something the writer can't emit yet — today only
-    /// [`ContainerKind::Relocatable`] is supported. Shared libraries
-    /// and executables (ET_DYN / ET_EXEC, MH_DYLIB / MH_EXECUTE) need
-    /// the lower-level `object::write::elf::Writer` path that lands
-    /// in Stage 5.
+    /// The writer can't emit this kind of container for this format (for
+    /// example a core dump, or a linked image missing its format capture).
     UnsupportedKind {
+        /// The container's kind.
         kind: crate::container::ContainerKind,
     },
     /// A relocation kind has no representation in the target format.
     /// Mainly relevant for Mach-O, which lacks Branch19 / Branch14.
     UnsupportedRelocation {
+        /// The target format.
         format: BinaryFormat,
+        /// The relocation kind.
         kind: RelocationKind,
     },
     /// A relocation references a symbol that isn't in the container's
     /// symbol table. Indicates a malformed input.
-    DanglingSymbol { symbol_index: usize },
+    DanglingSymbol {
+        /// The missing symbol's index.
+        symbol_index: usize,
+    },
     /// `object::write` rejected the input.
     ObjectWrite(String),
     /// An appended segment/section name can't be written (e.g. a
@@ -77,8 +82,11 @@ pub enum ContainerWriteError {
     /// variant is preserved for the case where the
     /// grow-detection logic itself rejects an input.
     ElfTextGrewBeyondExtent {
+        /// The section.
         section_name: String,
+        /// Bytes it originally occupied.
         original_extent: u64,
+        /// Bytes after the edit.
         new_size: u64,
     },
     /// Historically raised when the append-PT_LOAD path was

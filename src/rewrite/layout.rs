@@ -32,31 +32,59 @@ pub enum EmitStrategy {
     WidenedPcRelData,
 }
 
+/// Where one op of a plan was placed.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct InstructionLayout {
+    /// Its address.
     pub address: u64,
+    /// Bytes reserved for it; [`emit`](crate::rewrite::emit()) must produce
+    /// exactly this many.
     pub size: u64,
+    /// How it is to be encoded (normally, or widened to reach its target).
     pub strategy: EmitStrategy,
 }
 
+/// The result of [`lay_out`]: an address and size for every op of a plan,
+/// with out-of-range branches relaxed or widened until everything reaches
+/// its target.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Layout {
+    /// Address of the first byte.
     pub base_address: u64,
+    /// Total size in bytes.
     pub total_size: u64,
+    /// Address of each block, indexed like the plan's blocks.
     pub block_addresses: Vec<u64>,
+    /// Placement of each op, indexed `[block][op]` like the plan.
     pub instruction_layouts: Vec<Vec<InstructionLayout>>,
 }
 
+/// Why [`lay_out`] failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum LayoutError {
+    /// A branch or address operand can't reach its target, even widened.
     DisplacementTooLarge {
+        /// Address of the instruction.
         instruction_address: u64,
+        /// Address it refers to.
         target_address: u64,
+        /// The distance between them.
         displacement: i64,
     },
-    UnresolvableTarget { kind: &'static str },
-    UndefinedSymbol { symbol_id: usize },
+    /// A target kind layout can't resolve to an address (e.g. a constant).
+    UnresolvableTarget {
+        /// Which kind.
+        kind: &'static str,
+    },
+    /// A symbol target has no address (an import with no PLT entry or
+    /// stub).
+    UndefinedSymbol {
+        /// Index of the symbol.
+        symbol_id: usize,
+    },
+    /// A symbol target was used without a container to resolve it in.
     SymbolWithoutContainer,
+    /// Branch relaxation/widening didn't settle within its iteration limit.
     DidNotConverge,
 }
 

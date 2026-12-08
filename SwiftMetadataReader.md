@@ -3,7 +3,7 @@
 Status: design proposal, not yet implemented. Companion piece to the
 existing read-only Objective-C metadata reader
 (`container::macho_objc::read_objc_metadata`, commit
-[`6311f3a`](https://github.com/azw413/armv8-encode/commit/6311f3a)).
+[`6311f3a`](https://github.com/azw413/mcforge/commit/6311f3a)).
 
 ## Why
 

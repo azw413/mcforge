@@ -769,6 +769,7 @@ pub enum NeonMnemonicGenerated {
 }
 
 impl NeonMnemonicGenerated {
+    /// The assembler spelling, e.g. `"vadd"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Abs => "abs",
@@ -1141,14 +1142,22 @@ impl NeonMnemonicGenerated {
 }
 
 #[derive(Debug, Copy, Clone)]
+/// A row of the Advanced SIMD (NEON) / VFP opcode table, shared by ARM
+/// and Thumb decoding.
 pub struct NeonOpcodeGenerated {
+    /// The mnemonic.
     pub mnemonic: NeonMnemonicGenerated,
+    /// The fixed bits; a word matches when `word & mask == opcode`.
     pub opcode: u32,
+    /// Which bits are fixed.
     pub mask: u32,
+    /// Whether the row applies to ARM, Thumb, or both.
     pub isa: IsaApplicability,
+    /// The binutils operand format string.
     pub format: &'static str,
 }
 
+/// The NEON / VFP opcode table.
 pub static NEON_OPCODE_TABLE_GENERATED: &[NeonOpcodeGenerated] = &[
     NeonOpcodeGenerated { mnemonic: NeonMnemonicGenerated::Vext, opcode: 0xf2b00840, mask: 0xffb00850, isa: IsaApplicability::Neon, format: "vext%c.8\t%12-15,22R, %16-19,7R, %0-3,5R, %{I:#%8-11d%}" },
     NeonOpcodeGenerated { mnemonic: NeonMnemonicGenerated::Vext, opcode: 0xf2b00000, mask: 0xffb00810, isa: IsaApplicability::Neon, format: "vext%c.8\t%12-15,22R, %16-19,7R, %0-3,5R, %{I:#%8-11d%}" },

@@ -32,22 +32,32 @@ use crate::container::macho_objc::{
 /// [`read_swift_metadata`] and then read freely.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct SwiftMetadata {
+    /// Nominal types from `__swift5_types`.
     pub types: Vec<SwiftType>,
+    /// Protocols from `__swift5_protos`.
     pub protocols: Vec<SwiftProtocol>,
+    /// Protocol conformances from `__swift5_proto`.
     pub conformances: Vec<SwiftConformance>,
 }
 
 /// A nominal Swift type — class, struct, or enum.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SwiftType {
+    /// The type's name as stored (mangled; demangle with a Swift
+    /// demangler).
     pub mangled_name: String,
+    /// Address of its context descriptor.
     pub descriptor_vaddr: u64,
+    /// Class, struct or enum.
     pub kind: SwiftTypeKind,
     /// Parent context descriptor vaddr (module or enclosing
     /// type). `None` when the parent reference was zero or
     /// unresolved.
     pub parent_vaddr: Option<u64>,
+    /// Stored properties (structs, classes) or cases (enums), from
+    /// `__swift5_fieldmd`.
     pub fields: Vec<SwiftField>,
+    /// Address of the metadata accessor function, if present.
     pub metadata_accessor_vaddr: Option<u64>,
     /// Class-only: virtual method slots, in declaration order.
     /// Empty for structs / enums and for classes with no
@@ -55,39 +65,60 @@ pub struct SwiftType {
     pub vtable: Vec<SwiftVTableEntry>,
 }
 
+/// Which kind of nominal type a [`SwiftType`] is.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum SwiftTypeKind {
+    /// A class.
     Class,
+    /// A struct.
     Struct,
+    /// An enum.
     Enum,
 }
 
+/// A stored property or enum case.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SwiftField {
+    /// Field or case name.
     pub name: String,
+    /// Its type, as a mangled type reference (empty for payload-less cases).
     pub mangled_type: String,
+    /// Field record flags (`var` vs `let`, indirect case, ...).
     pub flags: u32,
 }
 
+/// One slot of a Swift class's vtable.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SwiftVTableEntry {
+    /// Address of the method's implementation.
     pub impl_vaddr: u64,
+    /// Method descriptor flags (kind, instance/static, dynamic, ...).
     pub flags: u32,
 }
 
+/// A Swift protocol.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SwiftProtocol {
+    /// The protocol's name as stored (mangled).
     pub mangled_name: String,
+    /// Address of its protocol descriptor.
     pub descriptor_vaddr: u64,
+    /// Number of requirements (methods, associated types, ...).
     pub num_requirements: u32,
+    /// Protocols it inherits from, by mangled name.
     pub inherited: Vec<String>,
 }
 
+/// A protocol conformance record: a type conforms to a protocol.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct SwiftConformance {
+    /// Address of the conformance descriptor.
     pub descriptor_vaddr: u64,
+    /// The protocol.
     pub protocol_ref: SwiftRef,
+    /// The conforming type.
     pub type_ref: SwiftRef,
+    /// Address of the witness table pattern, if present.
     pub witness_table_vaddr: Option<u64>,
 }
 
@@ -95,12 +126,22 @@ pub struct SwiftConformance {
 /// reader's class-name / class-vaddr split.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum SwiftRef {
-    InImage { vaddr: u64 },
-    Imported { symbol_name: String },
+    /// Defined in this image.
+    InImage {
+        /// Address of the descriptor.
+        vaddr: u64,
+    },
+    /// Imported from another image.
+    Imported {
+        /// The imported symbol.
+        symbol_name: String,
+    },
 }
 
+/// Why [`read_swift_metadata`] failed.
 #[derive(Debug)]
 pub enum SwiftReadError {
+    /// The input isn't a 64-bit Mach-O.
     NotMachO,
     /// No `LC_DYLD_CHAINED_FIXUPS` — Swift cross-image
     /// references rely on the modern fixup format.
@@ -110,6 +151,7 @@ pub enum SwiftReadError {
     /// (no types). Callers can treat this as "no Swift" and
     /// move on.
     NoSwiftMetadata,
+    /// A structure ran past the end of its section; the message says which.
     Truncated(String),
 }
 

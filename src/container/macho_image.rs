@@ -143,29 +143,36 @@ pub struct MachOBuildVersion {
     pub sdk: u32,
 }
 
-/// `LC_SYMTAB` parameters (offsets, counts) captured at
-/// parse time. Phase-5 needs all four values to extend the
-/// symbol table.
+/// `LC_SYMTAB` parameters, captured so the writer can extend the symbol
+/// and string tables.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct MachOSymtab {
+    /// File offset of the symbol table.
     pub symoff: u64,
+    /// Number of symbols.
     pub nsyms: u32,
+    /// File offset of the string table.
     pub stroff: u64,
+    /// String table size in bytes.
     pub strsize: u32,
 }
 
-/// `LC_DYSYMTAB` external-symbol range captured at parse
-/// time. Phase-5 uses iextdefsym + nextdefsym to know where
-/// in the symbol table the new export should land
-/// (immediately after existing externals, before
-/// undefineds).
+/// `LC_DYSYMTAB` symbol ranges. The symbol table is grouped into locals,
+/// defined externals and undefined (imported) symbols; a new export goes
+/// at the end of the defined externals.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct MachODysymtab {
+    /// Index of the first local symbol.
     pub ilocalsym: u32,
+    /// Number of local symbols.
     pub nlocalsym: u32,
+    /// Index of the first defined external symbol.
     pub iextdefsym: u32,
+    /// Number of defined external symbols.
     pub nextdefsym: u32,
+    /// Index of the first undefined symbol.
     pub iundefsym: u32,
+    /// Number of undefined symbols.
     pub nundefsym: u32,
     /// File offset of the indirect symbol table. Each entry is a
     /// `u32` index into `LC_SYMTAB`'s symbol table; sections with
@@ -364,13 +371,19 @@ pub struct MachOSegment {
     /// 16-byte fixed-length segment name (e.g. `__TEXT`,
     /// `__DATA`, `__LINKEDIT`). Trailing NULs stripped.
     pub name: String,
+    /// Virtual address.
     pub vmaddr: u64,
+    /// Size in memory.
     pub vmsize: u64,
+    /// File offset.
     pub fileoff: u64,
+    /// Size in the file.
     pub filesize: u64,
     /// `VM_PROT_*` bitmask: READ=1, WRITE=2, EXECUTE=4.
     pub maxprot: u32,
+    /// Initial protection (`VM_PROT_*`).
     pub initprot: u32,
+    /// Segment flags.
     pub flags: u32,
 }
 
@@ -379,14 +392,19 @@ pub struct MachOSegment {
 /// write the section's bytes.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MachOSection {
+    /// Section name, e.g. `__text`.
     pub sectname: String,
+    /// Segment name, e.g. `__TEXT`.
     pub segname: String,
+    /// Virtual address.
     pub vaddr: u64,
+    /// Size in bytes.
     pub size: u64,
     /// File offset of the section's bytes. `0` for zerofill
     /// sections (e.g. `__bss`, `__common`) which have no
     /// on-disk content.
     pub file_offset: u64,
+    /// `section_64.flags` (type and attributes).
     pub flags: u32,
     /// `section_64.reserved1`. Type-dependent:
     ///   - `S_SYMBOL_STUBS` / `S_LAZY_SYMBOL_POINTERS` /
@@ -422,7 +440,9 @@ pub const INDIRECT_SYMBOL_ABS: u32 = 0x4000_0000;
 /// inside `__LINKEDIT`.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct MachOLinkeditData {
+    /// File offset of the data.
     pub dataoff: u64,
+    /// Its size in bytes.
     pub datasize: u64,
 }
 
@@ -804,7 +824,7 @@ impl MachOLayout {
 
     /// Enumerate every `__stubs`-style trampoline in the image, one
     /// entry per stub slot. Walks each section whose type is
-    /// [`S_SYMBOL_STUBS`] in `reserved2`-byte strides; the entry's
+    /// `S_SYMBOL_STUBS` in `reserved2`-byte strides; the entry's
     /// indirect-table slot (`reserved1 + i`) yields the symbol-table
     /// index of the import the stub binds to.
     ///
@@ -893,7 +913,9 @@ impl MachOLayout {
 /// `object::SymbolIndex` mapping used everywhere else.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct MachOStubEntry {
+    /// Address of the stub or pointer.
     pub address: u64,
+    /// The symbol's index in `LC_SYMTAB`.
     pub symtab_index: u32,
 }
 

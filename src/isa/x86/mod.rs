@@ -16,7 +16,7 @@
 //!
 //! Both 64-bit (x86-64) and 32-bit (i386) code are supported; the decode
 //! width is selected by [`Bitness`], derived from the container's
-//! [`Architecture`](crate::container::Architecture) via
+//! [`Architecture`] via
 //! [`bitness_for_architecture`].
 //!
 //! The encode path and the [`Isa`](crate::isa::Isa) implementation that
@@ -43,14 +43,14 @@ use crate::container::Architecture;
 /// connector — e.g. to make a fall-through edge explicit before reordering basic
 /// blocks — pair this with a [`crate::rewrite::ir::RewriteOperand::Branch`] block
 /// target; the emit pass re-encodes it to `jmp rel32` (5 bytes) via
-/// [`X86Isa::encode`]. Lets a consumer build the op without naming `iced_x86`.
+/// [`Isa::encode`](crate::isa::Isa::encode). Lets a consumer build the op without naming `iced_x86`.
 pub fn jmp_mnemonic() -> iced_x86::Mnemonic {
     iced_x86::Mnemonic::Jmp
 }
 
 /// Mnemonic for `jne` (jump-if-not-equal / ZF=0). Paired with a
 /// [`crate::rewrite::ir::RewriteOperand::Branch`] block target, the emit pass
-/// re-encodes it to `jne rel32` (6 bytes) via [`X86Isa::encode`]. Used to build
+/// re-encodes it to `jne rel32` (6 bytes) via [`Isa::encode`](crate::isa::Isa::encode). Used to build
 /// an opaque-predicate branch (never taken after a `cmp r,r`, which forces ZF=1)
 /// without naming `iced_x86`.
 pub fn jne_mnemonic() -> iced_x86::Mnemonic {

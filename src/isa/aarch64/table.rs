@@ -6,9 +6,17 @@ use self::Operands::*;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// A raw 32-bit A64 instruction word, as used by the opcode table.
 pub type Aarch64Insn = u32;
+/// Opcode-table flag bits (alias, size and optional-operand markers),
+/// mirroring GNU binutils' `aarch64_opcode.flags`.
 pub type Aarch64Flags = u32;
 
+/// An A64 assembler mnemonic. Each variant is the mnemonic of the same name
+/// (`Add` is `add`, `Ldr` is `ldr`, ...); [`Self::as_str`] gives the
+/// spelling. Mnemonics the table has no variant for are carried as
+/// [`Self::Other`].
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub enum Aarch64Mnemonic {
     Adc,
@@ -75,10 +83,13 @@ pub enum Aarch64Mnemonic {
     Tbnz,
     Tbz,
     Ubfx,
+    /// A mnemonic with no dedicated variant, by its table spelling.
     Other(&'static str),
 }
 
 impl Aarch64Mnemonic {
+    /// The mnemonic for a table spelling such as `"add"`; unknown
+    /// spellings become [`Self::Other`].
     pub fn parse(mnemonic: &'static str) -> Self {
         match mnemonic {
             "adc" => Self::Adc,
@@ -149,6 +160,7 @@ impl Aarch64Mnemonic {
         }
     }
 
+    /// The assembler spelling, e.g. `"add"`.
     pub fn as_str(self) -> &'static str {
         self.table_name()
     }
@@ -264,6 +276,9 @@ enum Aarch64OperandClass {
     Aarch64OpndClassCond,
 }
 
+/// The operand list of an opcode-table row: up to five operand kinds, in
+/// assembly order (`Op2(Rd, Rn)` is two operands, and so on).
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone)]
 pub enum Operands {
     Op0,
@@ -311,108 +326,193 @@ const fn F_OD(X: Aarch64Flags) -> Aarch64Flags {
 }
 const F_LSE_SZ: Aarch64Flags = (1 << 27);
 
+/// An operand kind from the A64 opcode table (GNU binutils'
+/// `aarch64_opnd`): which field of the instruction word an operand comes
+/// from and how to interpret it. Most variants say what they encode;
+/// see [`operand_bit_ranges`] for where.
+#[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Aarch64Opnd {
-    Nil,     /* no operand---MUST BE FIRST!*/
-    Rd,      /* Integer register as destination.  */
-    Rn,      /* Integer register as source.  */
-    Rm,      /* Integer register as source.  */
-    RmLow,   /* Integer source register in bits[4:0] — the PAuth branch modifier
-                in braa/blraa Xn,Xm, where Rm is the low field not [20:16].  */
-    Rt,      /* Integer register used in ld/st instructions.  */
-    Rt2,     /* Integer register used in ld/st pair instructions.  */
-    Rs,      /* Integer register used in ld/st exclusive.  */
-    Ra,      /* Integer register used in ddp_3src instructions.  */
-    RtSys,   /* Integer register used in system instructions.  */
-    RdSp,    /* Integer Rd or SP.  */
-    RnSp,    /* Integer Rn or SP.  */
-    Pairreg, /* Paired register operand.  */
-    RmExt,   /* Integer Rm extended.  */
-    RmSft,   /* Integer Rm shifted.  */
-    Fd,      /* Floating-point Fd.  */
-    Fn,      /* Floating-point Fn.  */
-    Fm,      /* Floating-point Fm.  */
-    Fa,      /* Floating-point Fa.  */
-    Ft,      /* Floating-point Ft.  */
-    Ft2,     /* Floating-point Ft2.  */
-    Sd,      /* AdvSIMD Scalar Sd.  */
-    Sn,      /* AdvSIMD Scalar Sn.  */
-    Sm,      /* AdvSIMD Scalar Sm.  */
-    Vd,      /* AdvSIMD Vector Vd.  */
-    Vn,      /* AdvSIMD Vector Vn.  */
-    Vm,      /* AdvSIMD Vector Vm.  */
-    VdD1,    /* AdvSIMD <Vd>.D[1]; for FMOV only.  */
-    VnD1,    /* AdvSIMD <Vn>.D[1]; for FMOV only.  */
-    Ed,      /* AdvSIMD Vector Element Vd.  */
-    En,      /* AdvSIMD Vector Element Vn.  */
-    Em,      /* AdvSIMD Vector Element Vm.  */
-    Lvn,     /* AdvSIMD Vector register list used in e.g. TBL.  */
-    Lvt,     /* AdvSIMD Vector register list used in ld/st.  */
-    LvtAl,   /* AdvSIMD Vector register list for loading single
-             structure to all lanes.  */
-    Let,        /* AdvSIMD Vector Element list.  */
-    Cn,         /* Co-processor register in CRn field.  */
-    Cm,         /* Co-processor register in CRm field.  */
-    Idx,        /* AdvSIMD EXT index operand.  */
-    ImmVlsl,    /* Immediate for shifting vector registers left.  */
-    ImmVlsr,    /* Immediate for shifting vector registers right.  */
-    SimdImm,    /* AdvSIMD modified immediate without shift.  */
-    SimdImmSft, /* AdvSIMD modified immediate with shift.  */
-    SimdFpimm,  /* AdvSIMD 8-bit fp immediate.  */
-    ShllImm,    /* Immediate shift for AdvSIMD SHLL instruction
-                (no encoding).  */
-    Imm0,     /* Immediate for #0.  */
-    Fpimm0,   /* Immediate for #0.0.  */
-    Fpimm,    /* Floating-point Immediate.  */
-    Immr,     /* Immediate #<immr> in e.g. BFM.  */
-    Imms,     /* Immediate #<imms> in e.g. BFM.  */
-    Width,    /* Immediate #<width> in e.g. BFI.  */
-    Imm,      /* Immediate.  */
-    Uimm3Op1, /* Unsigned 3-bit immediate in the op1 field.  */
-    Uimm3Op2, /* Unsigned 3-bit immediate in the op2 field.  */
-    Uimm4,    /* Unsigned 4-bit immediate in the CRm field.  */
-    Uimm7,    /* Unsigned 7-bit immediate in the CRm:op2 fields.  */
-    BitNum,   /* Immediate.  */
-    Exc,      /* imm16 operand in exception instructions.  */
-    CcmpImm,  /* Immediate in conditional compare instructions.  */
-    Nzcv,     /* Flag bit specifier giving an alternative value for
-              each condition flag.  */
-    Limm,        /* Logical Immediate.  */
-    Aimm,        /* Arithmetic immediate.  */
-    Half,        /* #<imm16>{, LSL #<shift>} operand in move wide.  */
-    Fbits,       /* FP #<fbits> operand in e.g. SCVTF */
-    ImmMov,      /* Immediate operand for the MOV alias.  */
-    Cond,        /* Standard condition as the last operand.  */
-    Cond1,       /* Same as the above, but excluding AL and NV.  */
-    AddrAdrp,    /* Memory address for ADRP */
-    AddrPcrel14, /* 14-bit PC-relative address for e.g. TBZ.  */
-    AddrPcrel19, /* 19-bit PC-relative address for e.g. LDR.  */
-    AddrPcrel21, /* 21-bit PC-relative address for e.g. ADR.  */
-    AddrPcrel26, /* 26-bit PC-relative address for e.g. BL.  */
-    AddrSimple,  /* Address of ld/st exclusive.  */
-    AddrRegoff,  /* Address of register offset.  */
-    AddrSimm7,   /* Address of signed 7-bit immediate.  */
-    AddrSimm9,   /* Address of signed 9-bit immediate.  */
-    AddrSimm92,  /* Same as the above, but the immediate is
-                 negative or unaligned and there is
-                 no writeback allowed.  This operand code
-                 is only used to support the programmer-
-                 friendly feature of using LDR/STR as the
-                 the mnemonic name for LDUR/STUR instructions
-                 wherever there is no ambiguity.  */
-    AddrUimm12,     /* Address of unsigned 12-bit immediate.  */
-    SimdAddrSimple, /* Address of ld/st multiple structures.  */
-    SimdAddrPost,   /* Address of ld/st multiple post-indexed.  */
-    Sysreg,         /* System register operand.  */
-    Pstatefield,    /* PSTATE field name operand.  */
-    SysregAt,       /* System register <at_op> operand.  */
-    SysregDc,       /* System register <dc_op> operand.  */
-    SysregIc,       /* System register <ic_op> operand.  */
-    SysregTlbi,     /* System register <tlbi_op> operand.  */
-    Barrier,        /* Barrier operand.  */
-    BarrierIsb,     /* Barrier operand for ISB.  */
-    Prfop,          /* Prefetch operation.  */
-    BarrierPsb,     /* Barrier operand for PSB.  */
+    /// no operand---MUST BE FIRST!
+    Nil,
+    /// Integer register as destination.
+    Rd,
+    /// Integer register as source.
+    Rn,
+    /// Integer register as source.
+    Rm,
+    /// Integer source register in bits\[4:0\] — the PAuth branch modifier in braa/blraa Xn,Xm, where Rm is the low field not \[20:16\].
+    RmLow,
+    /// Integer register used in ld/st instructions.
+    Rt,
+    /// Integer register used in ld/st pair instructions.
+    Rt2,
+    /// Integer register used in ld/st exclusive.
+    Rs,
+    /// Integer register used in ddp_3src instructions.
+    Ra,
+    /// Integer register used in system instructions.
+    RtSys,
+    /// Integer Rd or SP.
+    RdSp,
+    /// Integer Rn or SP.
+    RnSp,
+    /// Paired register operand.
+    Pairreg,
+    /// Integer Rm extended.
+    RmExt,
+    /// Integer Rm shifted.
+    RmSft,
+    /// Floating-point Fd.
+    Fd,
+    /// Floating-point Fn.
+    Fn,
+    /// Floating-point Fm.
+    Fm,
+    /// Floating-point Fa.
+    Fa,
+    /// Floating-point Ft.
+    Ft,
+    /// Floating-point Ft2.
+    Ft2,
+    /// AdvSIMD Scalar Sd.
+    Sd,
+    /// AdvSIMD Scalar Sn.
+    Sn,
+    /// AdvSIMD Scalar Sm.
+    Sm,
+    /// AdvSIMD Vector Vd.
+    Vd,
+    /// AdvSIMD Vector Vn.
+    Vn,
+    /// AdvSIMD Vector Vm.
+    Vm,
+    /// AdvSIMD `<Vd>`.D\[1\]; for FMOV only.
+    VdD1,
+    /// AdvSIMD `<Vn>`.D\[1\]; for FMOV only.
+    VnD1,
+    /// AdvSIMD Vector Element Vd.
+    Ed,
+    /// AdvSIMD Vector Element Vn.
+    En,
+    /// AdvSIMD Vector Element Vm.
+    Em,
+    /// AdvSIMD Vector register list used in e.g. TBL.
+    Lvn,
+    /// AdvSIMD Vector register list used in ld/st.
+    Lvt,
+    /// AdvSIMD Vector register list for loading single structure to all lanes.
+    LvtAl,
+    /// AdvSIMD Vector Element list.
+    Let,
+    /// Co-processor register in CRn field.
+    Cn,
+    /// Co-processor register in CRm field.
+    Cm,
+    /// AdvSIMD EXT index operand.
+    Idx,
+    /// Immediate for shifting vector registers left.
+    ImmVlsl,
+    /// Immediate for shifting vector registers right.
+    ImmVlsr,
+    /// AdvSIMD modified immediate without shift.
+    SimdImm,
+    /// AdvSIMD modified immediate with shift.
+    SimdImmSft,
+    /// AdvSIMD 8-bit fp immediate.
+    SimdFpimm,
+    /// Immediate shift for AdvSIMD SHLL instruction (no encoding).
+    ShllImm,
+    /// Immediate for #0.
+    Imm0,
+    /// Immediate for #0.0.
+    Fpimm0,
+    /// Floating-point Immediate.
+    Fpimm,
+    /// Immediate #`<immr>` in e.g. BFM.
+    Immr,
+    /// Immediate #`<imms>` in e.g. BFM.
+    Imms,
+    /// Immediate #`<width>` in e.g. BFI.
+    Width,
+    /// Immediate.
+    Imm,
+    /// Unsigned 3-bit immediate in the op1 field.
+    Uimm3Op1,
+    /// Unsigned 3-bit immediate in the op2 field.
+    Uimm3Op2,
+    /// Unsigned 4-bit immediate in the CRm field.
+    Uimm4,
+    /// Unsigned 7-bit immediate in the CRm:op2 fields.
+    Uimm7,
+    /// Immediate.
+    BitNum,
+    /// imm16 operand in exception instructions.
+    Exc,
+    /// Immediate in conditional compare instructions.
+    CcmpImm,
+    /// Flag bit specifier giving an alternative value for each condition flag.
+    Nzcv,
+    /// Logical Immediate.
+    Limm,
+    /// Arithmetic immediate.
+    Aimm,
+    /// #`<imm16>`{, LSL #`<shift>`} operand in move wide.
+    Half,
+    /// FP #`<fbits>` operand in e.g. SCVTF
+    Fbits,
+    /// Immediate operand for the MOV alias.
+    ImmMov,
+    /// Standard condition as the last operand.
+    Cond,
+    /// Same as the above, but excluding AL and NV.
+    Cond1,
+    /// Memory address for ADRP
+    AddrAdrp,
+    /// 14-bit PC-relative address for e.g. TBZ.
+    AddrPcrel14,
+    /// 19-bit PC-relative address for e.g. LDR.
+    AddrPcrel19,
+    /// 21-bit PC-relative address for e.g. ADR.
+    AddrPcrel21,
+    /// 26-bit PC-relative address for e.g. BL.
+    AddrPcrel26,
+    /// Address of ld/st exclusive.
+    AddrSimple,
+    /// Address of register offset.
+    AddrRegoff,
+    /// Address of signed 7-bit immediate.
+    AddrSimm7,
+    /// Address of signed 9-bit immediate.
+    AddrSimm9,
+    /// Same as the above, but the immediate is negative or unaligned and there is no writeback allowed. This operand code is only used to support the programmer- friendly feature of using LDR/STR as the the mnemonic name for LDUR/STUR instructions wherever there is no ambiguity.
+    AddrSimm92,
+    /// Address of unsigned 12-bit immediate.
+    AddrUimm12,
+    /// Address of ld/st multiple structures.
+    SimdAddrSimple,
+    /// Address of ld/st multiple post-indexed.
+    SimdAddrPost,
+    /// System register operand.
+    Sysreg,
+    /// PSTATE field name operand.
+    Pstatefield,
+    /// System register `<at_op>` operand.
+    SysregAt,
+    /// System register `<dc_op>` operand.
+    SysregDc,
+    /// System register `<ic_op>` operand.
+    SysregIc,
+    /// System register `<tlbi_op>` operand.
+    SysregTlbi,
+    /// Barrier operand.
+    Barrier,
+    /// Barrier operand for ISB.
+    BarrierIsb,
+    /// Prefetch operation.
+    Prfop,
+    /// Barrier operand for PSB.
+    BarrierPsb,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -563,6 +663,9 @@ enum Aarch64Op {
     OpTotalNum, /* Pseudo.  */
 }
 
+/// One row of the A64 opcode table: a mnemonic, the fixed bits that
+/// identify it (`base_opcode` under `mask`), and its operand kinds.
+/// Iterate the whole table with [`iter_opcodes`].
 #[derive(Debug, Copy, Clone)]
 pub struct Aarch64Opcode {
     /* The name of the mnemonic.  */
@@ -600,18 +703,24 @@ pub struct Aarch64Opcode {
 }
 
 impl Aarch64Opcode {
+    /// The mnemonic's spelling, e.g. `"add"`.
     pub fn mnemonic(&self) -> &'static str {
         self.name
     }
 
+    /// The mnemonic as an [`Aarch64Mnemonic`].
     pub fn mnemonic_id(&self) -> Aarch64Mnemonic {
         Aarch64Mnemonic::parse(self.name)
     }
 
+    /// The instruction word with every operand field zero. A word `w`
+    /// matches this row when `w & self.mask() == self.base_opcode()`.
     pub fn base_opcode(&self) -> Aarch64Insn {
         self.opcode
     }
 
+    /// The bits that identify this row (ones) as opposed to operand
+    /// fields (zeros).
     pub fn mask(&self) -> Aarch64Insn {
         self.mask
     }
@@ -624,6 +733,7 @@ impl Aarch64Opcode {
         self.flags & F_CONV != 0
     }
 
+    /// The row's operand kinds, in assembly order.
     pub fn operands(&self) -> Vec<Aarch64Opnd> {
         match self.operands {
             Operands::Op0 => Vec::new(),
@@ -635,6 +745,8 @@ impl Aarch64Opcode {
         }
     }
 
+    /// The binutils instruction class (e.g. `"addsub_imm"`), useful for
+    /// grouping related encodings.
     pub fn class_name(&self) -> &'static str {
         self.iclass.name()
     }

@@ -33,11 +33,14 @@ pub enum Mode {
 /// caller's entry point was decoded in.
 #[derive(Debug, Clone)]
 pub enum FunctionDisassembly {
+    /// Decoded as ARM (A32).
     Arm(ArmDisassembly),
+    /// Decoded as Thumb (T32).
     Thumb(ThumbDisassembly),
 }
 
 impl FunctionDisassembly {
+    /// The mode it was decoded in.
     pub fn mode(&self) -> Mode {
         match self {
             Self::Arm(_) => Mode::Arm,

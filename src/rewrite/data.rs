@@ -20,7 +20,7 @@
 //!   e.g. `.rodata.str1.1`). The linker may dedup identical strings
 //!   across compilation units; rebuilding such a section opaquely
 //!   could break that. We treat any section we don't know how to
-//!   structure as a single [`DataItem::Bytes`] — round-trips correctly
+//!   structure as a single [`DataPayload::Bytes`] — round-trips correctly
 //!   so long as it has no internal relocations, which is the common
 //!   case for `.rodata.str*` (relocations point *at* it, not *into* it).
 //! - Alignment-derived padding inserted *between* items. Lift records
@@ -49,6 +49,7 @@ pub struct DataSection {
     /// relocations back into the right slot. `None` for plans built
     /// from scratch.
     pub source_section: Option<SectionId>,
+    /// The section's content, in order.
     pub items: Vec<DataItem>,
 }
 
@@ -66,6 +67,7 @@ pub struct DataItem {
     /// it by inserting padding bytes when the running offset isn't
     /// aligned.
     pub align: u64,
+    /// The content.
     pub payload: DataPayload,
 }
 
@@ -79,13 +81,17 @@ pub enum DataPayload {
     /// matching [`crate::rewrite::EmittedRelocation`]; the linker
     /// patches the actual address at link time.
     Pointer {
+        /// What the pointer points at.
         target: Target,
+        /// Constant added to the target's address.
         addend: i64,
+        /// Pointer width in bytes (4 or 8).
         width_bytes: u8,
     },
 }
 
 impl DataPayload {
+    /// Size in bytes.
     pub fn byte_size(&self) -> usize {
         match self {
             DataPayload::Bytes(bytes) => bytes.len(),
@@ -95,23 +101,35 @@ impl DataPayload {
 }
 
 impl DataItem {
+    /// Size of the payload in bytes (excluding alignment padding).
     pub fn byte_size(&self) -> usize {
         self.payload.byte_size()
     }
 }
 
+/// Why a data section couldn't be lifted.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DataLiftError {
     /// The given section id doesn't exist in the container.
     UnknownSection(SectionId),
     /// A relocation in this section pointed at an offset beyond the
     /// section's byte content. Indicates a malformed input.
-    RelocationOutOfBounds { offset: u64, section_size: u64 },
+    RelocationOutOfBounds {
+        /// The relocation's offset.
+        offset: u64,
+        /// The section's size.
+        section_size: u64,
+    },
     /// Two relocations claimed overlapping byte ranges in the same
     /// section. AArch64 data relocations don't overlap in well-formed
     /// input; if this fires the input is malformed or the rewriter is
     /// looking at a section it doesn't understand.
-    OverlappingRelocations { first_offset: u64, second_offset: u64 },
+    OverlappingRelocations {
+        /// Offset of the first relocation.
+        first_offset: u64,
+        /// Offset of the one overlapping it.
+        second_offset: u64,
+    },
 }
 
 impl std::fmt::Display for DataLiftError {
@@ -139,6 +157,7 @@ impl std::fmt::Display for DataLiftError {
 
 impl std::error::Error for DataLiftError {}
 
+/// Why an edit to a [`DataSection`] failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DataEditError {
     /// No item with the requested label.
@@ -163,6 +182,7 @@ impl std::fmt::Display for DataEditError {
 impl std::error::Error for DataEditError {}
 
 impl DataSection {
+    /// An empty data plan.
     pub fn new() -> Self {
         Self::default()
     }
@@ -283,14 +303,18 @@ impl DataSection {
 /// round-trip even when we can't model them symbolically.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DataLift {
+    /// The editable plan.
     pub plan: DataSection,
+    /// Relocations the lift couldn't model as pointers.
     pub unhandled_relocations: Vec<Relocation>,
 }
 
 /// Result of laying out and emitting a [`DataSection`].
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct DataEmitOutput {
+    /// The section's bytes (pointer slots zeroed).
     pub bytes: Vec<u8>,
+    /// One relocation per pointer slot.
     pub relocations: Vec<crate::rewrite::EmittedRelocation>,
 }
 

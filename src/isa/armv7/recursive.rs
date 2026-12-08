@@ -64,18 +64,26 @@ use std::collections::BTreeMap;
 /// Result of recursive-descent Thumb disassembly.
 #[derive(Debug, Clone, Default)]
 pub struct ThumbDisassembly {
+    /// Reached instructions, in address order.
     pub instructions: Vec<ThumbDecodedInstruction>,
+    /// Bytes classified as data, in address order.
     pub data_ranges: Vec<DataRange>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A run of bytes recursive disassembly classified as data rather than
+/// code.
 pub struct DataRange {
+    /// Address of the first byte.
     pub address: u64,
+    /// The bytes.
     pub bytes: Vec<u8>,
+    /// Why they were classified as data.
     pub reason: DataReason,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// Why a [`DataRange`] isn't code.
 pub enum DataReason {
     /// The bytes at this address didn't decode as a Thumb
     /// instruction.
@@ -88,6 +96,7 @@ pub enum DataReason {
 }
 
 impl ThumbDisassembly {
+    /// Instructions and data ranges in one address-ordered sequence.
     pub fn timeline(&self) -> impl Iterator<Item = TimelineEntry<'_>> {
         let mut entries: Vec<(u64, TimelineEntry<'_>)> =
             Vec::with_capacity(self.instructions.len() + self.data_ranges.len());
@@ -103,8 +112,11 @@ impl ThumbDisassembly {
 }
 
 #[derive(Debug)]
+/// One item of a disassembly's address-ordered timeline.
 pub enum TimelineEntry<'a> {
+    /// A decoded instruction.
     Instruction(&'a ThumbDecodedInstruction),
+    /// A range classified as data.
     Data(&'a DataRange),
 }
 

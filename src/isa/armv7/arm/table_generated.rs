@@ -435,6 +435,7 @@ pub enum ArmMnemonicGenerated {
 }
 
 impl ArmMnemonicGenerated {
+    /// The assembler spelling, e.g. `"add"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Unknown => "<unknown>",
@@ -1002,9 +1003,13 @@ pub static ARM_OPCODE_TABLE_GENERATED: &[ArmOpcodeGenerated] = &[
 /// callers can pattern-match operand shapes without re-parsing.
 #[derive(Debug, Copy, Clone)]
 pub struct ArmOpcodeGenerated {
+    /// The mnemonic.
     pub mnemonic: ArmMnemonicGenerated,
+    /// The fixed bits; a word matches when `word & mask == opcode`.
     pub opcode: u32,
+    /// Which bits are fixed.
     pub mask: u32,
+    /// The binutils operand format string.
     pub format: &'static str,
 }
 

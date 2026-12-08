@@ -54,14 +54,19 @@ pub struct Disassembly {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+/// A run of bytes [`disassemble_recursive`] classified as data rather than
+/// code.
 pub struct DataRange {
     /// First byte's address.
     pub address: u64,
+    /// The bytes.
     pub bytes: Vec<u8>,
+    /// Why they were classified as data.
     pub reason: DataReason,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+/// Why a [`DataRange`] isn't code.
 pub enum DataReason {
     /// The 4-byte word at this address didn't decode as an instruction.
     DecodeError,
@@ -90,8 +95,11 @@ impl Disassembly {
 }
 
 #[derive(Debug)]
+/// One item of [`Disassembly::timeline`]: an instruction or a data range.
 pub enum TimelineEntry<'a> {
+    /// A decoded instruction.
     Instruction(&'a DecodedInstruction),
+    /// A range classified as data.
     Data(&'a DataRange),
 }
 

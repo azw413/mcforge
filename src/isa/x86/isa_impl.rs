@@ -1,26 +1,19 @@
-//! [`Isa`] implementation for x86-64 — SKELETON.
+//! [`Isa`] implementation for x86-64.
 //!
-//! Enough to compile as `impl Isa for X86Isa` and pin the type choices + the
-//! cheap/real methods (decode, size, pcrel-branch, relocation mapping). The two
-//! design-heavy pieces are marked TODO:
-//!
-//!  1. **Operand projection.** `decoded_operands` currently returns `&[]` — the
-//!     decoded x86 operands live inside the iced `Instruction` and aren't yet
-//!     projected into [`X86Operand`]. Until that lands, the generic lift can't see
-//!     branch targets, so branch relocation isn't functional. The minimal need is
-//!     to surface each instruction's `near_branch_target()` as
-//!     `X86Operand::Branch` (and, later, RIP-relative memory as a relocatable
-//!     data operand — x86's `adrp+add` analogue).
-//!  2. **`encode` completeness.** Only the unconditional `jmp`/`call rel32` forms
-//!     are emitted (the trampoline/stub + unconditional retargets). The `jcc`
-//!     family and general re-encode are TODO; unmodified instructions are copied
-//!     verbatim via [`Isa::decode`], so `encode` is only needed for the
-//!     instructions downstream synthesizes.
-//!
-//! Design choice (see docs/x86-backend.md in downstream): always emit longest-form
-//! (`rel32`) branches so there is no relaxation — every instruction has a fixed
-//! size and the generic layout needs no x86 widening (`rel32` reaches ±2 GiB, so
-//! appended code is always in range). Hence the widening hooks are inert.
+//! - **Operands.** Decoding projects a direct near branch or call target as
+//!   [`X86Operand::Branch`]; everything else rides inside the iced
+//!   `Instruction` and is copied verbatim. RIP-relative memory operands
+//!   aren't in the operand model, so copying an unmodified instruction to a
+//!   new address re-encodes them (`relocate_unmodified`).
+//! - **Synthesized instructions.** [`X86Operand::Synthesized`] carries a
+//!   complete iced instruction, encoded as-is at its final address (see
+//!   [`super::synth`]).
+//! - **Branch relaxation.** Branches lift at their source size (`jmp short`
+//!   is 2 bytes); layout grows one to its rel32 form (5 bytes, or 6 for
+//!   `jcc`) only when its target is out of rel8 reach, so code moved as a
+//!   whole keeps its layout.
+//! - **Encoding** from operands covers near branches and calls (rel8 and
+//!   rel32) and synthesized instructions.
 
 use super::sweep::project_operands;
 use super::{encode_instruction, Bitness, EncodeError, X86DecodedInstruction, X86Operand};
@@ -348,7 +341,7 @@ impl Isa for X86Isa {
     }
 
     // fuse_macros / emit_macro / macro_source_size: defaults. instruction_source_size
-    // defaults to 4 — wrong for synthesized x86 ops; downstream must set RewriteInstruction
+    // defaults to 4 — wrong for synthesized x86 ops; callers must set RewriteInstruction
     // .source_size explicitly (or this is overridden) once the mutation layer lands.
 }
 

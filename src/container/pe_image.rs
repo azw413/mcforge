@@ -177,9 +177,13 @@ pub struct PeHeaders {
     pub optional_header_offset: u64,
     /// File offset of the section table.
     pub section_table_offset: u64,
+    /// `FileAlignment`: section data starts on multiples of this in the file.
     pub file_alignment: u32,
+    /// `SectionAlignment`: sections start on multiples of this in memory.
     pub section_alignment: u32,
+    /// `SizeOfHeaders`: bytes of headers before the first section's data.
     pub size_of_headers: u32,
+    /// `SizeOfImage`: size of the image in memory.
     pub size_of_image: u32,
     /// COFF `PointerToSymbolTable` (a file offset; `0` when absent). MinGW
     /// keeps a symbol table in linked images, after the last section.
@@ -197,10 +201,15 @@ pub struct PeHeaders {
 pub struct PeSectionHeader {
     /// The 8-byte name field, as stored (long names are `/<offset>`).
     pub raw_name: [u8; 8],
+    /// `VirtualSize`: size in memory.
     pub virtual_size: u32,
+    /// `VirtualAddress`: RVA of the first byte.
     pub virtual_address: u32,
+    /// `SizeOfRawData`: size of the data in the file.
     pub size_of_raw_data: u32,
+    /// `PointerToRawData`: file offset of the data.
     pub pointer_to_raw_data: u32,
+    /// `Characteristics`: `IMAGE_SCN_*` flags.
     pub characteristics: u32,
 }
 

@@ -134,6 +134,7 @@ impl BinaryState {
                 items: Vec::new(),
                 pe_base_relocs: Vec::new(),
                 pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -183,6 +184,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         // Retain the plan (ISA-erased) so the Mach-O commit fallback can
         // re-emit this function at a fresh base if the intra-`__TEXT` base
@@ -278,6 +280,7 @@ impl BinaryState {
                 items: Vec::new(),
                 pe_base_relocs: Vec::new(),
                 pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -331,6 +334,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         // Retain the plan (ISA-erased) so the Mach-O commit fallback can
         // re-emit this function at a fresh base if the intra-`__TEXT` base
@@ -487,6 +491,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         let cumulative = state.bytes.len() as u64;
         let aligned_cumulative = if align <= 1 {

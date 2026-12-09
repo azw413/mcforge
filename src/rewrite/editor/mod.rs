@@ -455,6 +455,11 @@ struct AppendedFunctionsState {
     /// PE x64 only: exception-table entries for appended code (moved
     /// functions sharing their original unwind information).
     pe_runtime_functions: Vec<crate::container::PeRuntimeFunction>,
+    /// PE x64 only: RVAs of TLS callbacks to register, in registration
+    /// order. Emptied into the writer at commit, which synthesizes the
+    /// TLS directory wiring. Populated by
+    /// [`BinaryState::add_tls_callback_x86`].
+    pe_tls_callbacks: Vec<u32>,
 }
 impl AppendedFunctionsState {
     /// Re-emit every appended function at `new_base` (the Mach-O fallback when

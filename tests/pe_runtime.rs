@@ -309,6 +309,7 @@ fn code_section(bytes: Vec<u8>) -> PeAppendedSection {
         characteristics: CODE_SECTION_CHARACTERISTICS,
         base_relocs: Vec::new(),
         runtime_functions: Vec::new(),
+        tls_callbacks: Vec::new(),
     }
 }
 
@@ -766,4 +767,89 @@ fn scrubbed_functions_still_run() {
 
     std::fs::write(&dll, &out).unwrap();
     assert_baseline(&dir);
+}
+
+/// A TLS callback registered with `add_tls_callback_x86` runs at DLL load,
+/// before `DllMain`: it ORs 0x2 into `greet_ctor_marker` (which DllMain
+/// ORs 0x1 into), so `ctor` mode printing 3 proves both ran. The rebase
+/// pass is the meaningful one: every VA in the synthesized TLS directory
+/// and callback array is absolute, so the wiring only survives a forced
+/// relocation if the emitted DIR64 base relocations are correct.
+#[test]
+#[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
+fn tls_callback_runs_at_dll_load() {
+    let (dir, dll) = build_fixture();
+    let bytes = std::fs::read(&dll).unwrap();
+    let container = Container::from_bytes(&bytes).unwrap();
+    let had_tls = container
+        .pe_image
+        .as_ref()
+        .and_then(|i| i.headers.as_ref())
+        .and_then(|h| h.data_directories.get(9))
+        .is_some_and(|&(rva, _)| rva != 0);
+    eprintln!("fixture {} a pre-existing TLS directory", if had_tls { "HAS" } else { "has NO" });
+
+    let marker = export_address(&container, "greet_ctor_marker");
+    let mut editor = BinaryEditor::new(&container).unwrap();
+    let body = vec![
+        op(lea_rip(Register::RAX, marker)),
+        iced(Instruction::with2(
+            Code::Or_rm32_imm8,
+            MemoryOperand::with_base(Register::RAX),
+            2i32,
+        )),
+    ];
+    editor
+        .binary
+        .add_tls_callback_x86("tls_mark", 0, body)
+        .expect("add tls callback");
+    std::fs::write(&dll, editor.commit_to_bytes().expect("commit")).unwrap();
+
+    for rebase in [false, true] {
+        assert_eq!(
+            run_host(&dir, rebase, "ctor").unwrap(),
+            "ctor_marker=3\n",
+            "rebase={rebase}"
+        );
+    }
+}
+
+/// Chained injection into an executable whose CRT already uses TLS:
+/// `host.exe` carries a TLS directory of its own (MinGW CRT static TLS),
+/// so the synthesized directory chains behind real callbacks that must
+/// still run for the process to initialize correctly. The injected body
+/// is empty (Wine doesn't invoke TLS callbacks for the main executable —
+/// a Wine gap, so execution can't be proven here; DLL callback execution
+/// is covered by `tls_callback_runs_at_dll_load`). Correct output in
+/// every mode, under rebase too, is what proves the wiring: the original
+/// callbacks survive the chain, the loader accepts the relocated
+/// directory and its DIR64 fix-ups, and the program is byte-for-byte as
+/// healthy as unmodified.
+#[test]
+#[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
+fn tls_callback_chained_into_exe_leaves_host_healthy() {
+    let (dir, _dll) = build_fixture();
+    let exe = dir.join("host.exe");
+    let bytes = std::fs::read(&exe).unwrap();
+    let container = Container::from_bytes(&bytes).unwrap();
+    let had_tls = container
+        .pe_image
+        .as_ref()
+        .and_then(|i| i.headers.as_ref())
+        .and_then(|h| h.data_directories.get(9))
+        .is_some_and(|&(rva, _)| rva != 0);
+    assert!(had_tls, "host.exe is expected to carry CRT static TLS");
+
+    let mut editor = BinaryEditor::new(&container).unwrap();
+    editor
+        .binary
+        .add_tls_callback_x86("tls_noop", 0, Vec::new())
+        .expect("add tls callback");
+    std::fs::write(&exe, editor.commit_to_bytes().expect("commit")).unwrap();
+
+    for rebase in [false, true] {
+        for (mode, expected) in BASELINE {
+            assert_eq!(run_host(&dir, rebase, mode).unwrap(), *expected, "rebase={rebase} mode={mode}");
+        }
+    }
 }

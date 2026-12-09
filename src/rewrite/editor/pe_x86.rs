@@ -120,6 +120,7 @@ pub(super) fn commit_pe_append(
         characteristics: pe_writer::CODE_SECTION_CHARACTERISTICS,
         base_relocs: appended.pe_base_relocs,
         runtime_functions: appended.pe_runtime_functions,
+        tls_callbacks: appended.pe_tls_callbacks,
     };
     let out = pe_writer::write_with_appended_section(&updated, &section)?;
     let image_base = updated.pe_image.as_ref().map_or(0, |i| i.image_base);
@@ -581,6 +582,57 @@ impl BinaryState {
                 .pe_runtime_functions
                 .push(entry);
         }
+        Ok(symbol)
+    }
+
+    /// Append a function that the Windows loader calls at image load,
+    /// before the entry point: a TLS callback.
+    ///
+    /// `body` is wrapped in the same frame/unwind machinery as
+    /// [`Self::add_x86_function`]; the callback runs with the standard
+    /// `NTSYSAPI void (PVOID dll, DWORD reason, PVOID reserved)` ABI, so
+    /// `rcx`/`edx`/`r8` carry the loader's arguments (the body may ignore
+    /// them). Registration order is preserved: callbacks run in the order
+    /// they were added, after any the input image already had (an existing
+    /// TLS directory is chained, not replaced — its fields and callbacks
+    /// are copied into the synthesized one).
+    ///
+    /// At commit the writer appends an `IMAGE_TLS_DIRECTORY64`, the
+    /// null-terminated callback array and — for images that had no TLS
+    /// directory of their own — a scratch index dword to the appended
+    /// section, points data directory entry 9 at it, and emits the `DIR64`
+    /// base relocations backing every absolute VA, so the wiring survives
+    /// ASLR. The scratch-index case marks the appended section writable
+    /// (the loader writes the module's TLS index through that pointer).
+    ///
+    /// PE32+ (x64) executables only; the callback code itself must be
+    /// position-independent, like any appended function.
+    pub fn add_tls_callback_x86(
+        &mut self,
+        name: &str,
+        locals: u32,
+        body: Vec<crate::rewrite::ir::RewriteOp<crate::isa::x86::X86Isa>>,
+    ) -> Result<SymbolId, EditError> {
+        if !matches!(self.container.format, crate::container::BinaryFormat::Pe) {
+            return Err(EditError::PeUnsupported(
+                "TLS callbacks are a PE mechanism".to_string(),
+            ));
+        }
+        let image_base = self
+            .container
+            .pe_image
+            .as_ref()
+            .map(|i| i.image_base)
+            .expect("format checked as PE above");
+        let symbol = self.add_x86_function(name, locals, body)?;
+        let va = self.symbol_address(symbol);
+        let rva = u32::try_from(va.wrapping_sub(image_base))
+            .map_err(|_| EditError::AddressOutsidePeImage(va))?;
+        self.appended
+            .as_mut()
+            .expect("function was just appended")
+            .pe_tls_callbacks
+            .push(rva);
         Ok(symbol)
     }
 

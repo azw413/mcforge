@@ -532,6 +532,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         let id = RegionId(0);
         self.reserved_text_region = Some((id, plan.region()));
@@ -599,6 +600,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         Ok(())
     }
@@ -656,6 +658,7 @@ impl BinaryState {
             items: Vec::new(),
             pe_base_relocs: Vec::new(),
             pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
         });
         let id = RegionId(0);
         self.reserved_text_region = Some((

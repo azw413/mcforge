@@ -44,6 +44,10 @@ const DIR_BASERELOC: usize = 5;
 pub const IMAGE_REL_BASED_HIGHLOW: u16 = 3;
 /// `IMAGE_REL_BASED_DIR64`: a 64-bit pointer base relocation.
 pub const IMAGE_REL_BASED_DIR64: u16 = 10;
+/// `IMAGE_DIRECTORY_ENTRY_TLS`.
+const DIR_TLS: usize = 9;
+/// `IMAGE_SCN_MEM_WRITE`.
+const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
 /// `IMAGE_DIRECTORY_ENTRY_DEBUG`.
 const DIR_DEBUG: usize = 6;
 /// `IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT`: lives in the header padding.
@@ -72,6 +76,11 @@ pub struct PeAppendedSection {
     /// the image's table (e.g. a moved function sharing its original
     /// `UNWIND_INFO`).
     pub runtime_functions: Vec<PeRuntimeFunction>,
+    /// x64 only: RVAs of TLS callbacks to register. Non-empty synthesizes
+    /// a TLS directory at the end of this section's bytes — chained after
+    /// any the input already has — and points data directory entry 9 at
+    /// it. See [`write_with_appended_section`] for the full semantics.
+    pub tls_callbacks: Vec<u32>,
 }
 
 /// What [`write_with_appended_section`] produced.
@@ -148,12 +157,26 @@ pub fn write_with_appended_section(
     // new section's bytes.
     let rva = headers.next_section_rva();
     let mut section_bytes = section.bytes.clone();
-    let image_end = image.image_base + rva as u64 + section.bytes.len() as u64;
+    let mut characteristics = section.characteristics;
+    let mut extra_relocs = section.base_relocs.clone();
+    if !section.tls_callbacks.is_empty() {
+        synthesize_tls(
+            &mut out,
+            headers,
+            image,
+            &mut section_bytes,
+            rva,
+            &section.tls_callbacks,
+            &mut extra_relocs,
+            &mut characteristics,
+        )?;
+    }
+    let image_end = image.image_base + rva as u64 + section_bytes.len() as u64;
     rebuild_base_relocs(
         &mut out,
         headers,
         image,
-        &section.base_relocs,
+        &extra_relocs,
         Some((&mut section_bytes, rva)),
         image_end,
     )?;
@@ -222,7 +245,7 @@ pub fn write_with_appended_section(
     layout.write_u32(&mut out, slot.start + 12, rva);
     layout.write_u32(&mut out, slot.start + 16, raw_size as u32);
     layout.write_u32(&mut out, slot.start + 20, file_offset as u32);
-    layout.write_u32(&mut out, slot.start + 36, section.characteristics);
+    layout.write_u32(&mut out, slot.start + 36, characteristics);
 
     let count = layout.read_u16(&out, layout.coff + 2) + 1;
     layout.write_u16(&mut out, layout.coff + 2, count);
@@ -315,6 +338,172 @@ fn rebuild_base_relocs(
             "the base-relocation table grew and there is no appended section to hold it",
         ));
     }
+    Ok(())
+}
+
+/// Synthesize a TLS directory registering `callbacks` (RVAs in the final
+/// image) and point data directory entry 9 at it.
+///
+/// Layout appended to the section's bytes, 8-aligned:
+///
+/// ```text
+/// [IMAGE_TLS_DIRECTORY64: 40 bytes][callback array: (n+1) qwords][index dword?]
+/// ```
+///
+/// An input that already has a TLS directory is *chained*, not replaced:
+/// the new directory copies every field of the original, the new callback
+/// array lists the original callbacks first (they still run, in order),
+/// and the original directory becomes dead bytes — nothing in the image
+/// references it once entry 9 is repointed. The copied `AddressOfIndex`
+/// keeps pointing at the original `_tls_index` variable, so compiled TLS
+/// access keeps working; the loader writes the module's index there as
+/// before.
+///
+/// When the input has no TLS directory, the raw-data bounds stay zero
+/// (an empty TLS template is legitimate) and the index field points at a
+/// fresh dword appended after the array — the loader writes the module's
+/// TLS index there unconditionally, so it must be writable memory, which
+/// is why the section gains `IMAGE_SCN_MEM_WRITE` in that case (and only
+/// then: chained images already have a writable index dword).
+///
+/// Every absolute VA written — the four directory fields and each live
+/// array entry — is laid out for the preferred image base and backed by a
+/// `DIR64` base relocation pushed onto `extra_relocs`, so the wiring
+/// survives ASLR. (A relocs-stripped image never gets rebased, so the
+/// preferred-base values are already correct there.)
+fn synthesize_tls(
+    out: &mut [u8],
+    headers: &PeHeaders,
+    image: &PeImage,
+    bytes: &mut Vec<u8>,
+    rva: u32,
+    callbacks: &[u32],
+    extra_relocs: &mut Vec<PeBaseReloc>,
+    characteristics: &mut u32,
+) -> Result<(), ContainerWriteError> {
+    if !headers.pe32_plus {
+        return Err(layout_error("TLS callback synthesis is only implemented for PE32+ (x64)"));
+    }
+    let image_base = image.image_base;
+    let section_va = image_base + rva as u64;
+
+    // Parse the input's TLS directory, if any.
+    let dir_entry = headers.data_directories.get(DIR_TLS).copied().unwrap_or((0, 0));
+    let mut raw_start = 0u64;
+    let mut raw_end = 0u64;
+    let mut index_va = 0u64;
+    let mut zero_fill = 0u32;
+    let mut tls_characteristics = 0u32;
+    let mut original_callbacks: Vec<u64> = Vec::new();
+    if dir_entry.0 != 0 {
+        let at = headers
+            .rva_to_offset(dir_entry.0)
+            .ok_or_else(|| layout_error("TLS directory RVA lies outside every section"))?
+            as usize;
+        let dir_bytes = out
+            .get(at..at + 40)
+            .ok_or_else(|| layout_error("TLS directory extends past the end of the file"))?;
+        let read_u64 = |off: usize| u64::from_le_bytes(dir_bytes[off..off + 8].try_into().unwrap());
+        let read_u32 = |off: usize| u32::from_le_bytes(dir_bytes[off..off + 4].try_into().unwrap());
+        raw_start = read_u64(0);
+        raw_end = read_u64(8);
+        index_va = read_u64(16);
+        let callbacks_va = read_u64(24);
+        zero_fill = read_u32(32);
+        tls_characteristics = read_u32(36);
+        if callbacks_va != 0 {
+            // Walk the null-terminated array of callback VAs.
+            let array_rva = u32::try_from(callbacks_va.wrapping_sub(image_base))
+                .map_err(|_| layout_error("TLS callback array VA is below the image base"))?;
+            let mut at = headers
+                .rva_to_offset(array_rva)
+                .ok_or_else(|| layout_error("TLS callback array lies outside every section"))?
+                as usize;
+            loop {
+                let Some(window) = out.get(at..at + 8) else {
+                    return Err(layout_error("TLS callback array is not null-terminated within the image"));
+                };
+                let value = u64::from_le_bytes(window.try_into().unwrap());
+                if value == 0 {
+                    break;
+                }
+                original_callbacks.push(value);
+                at += 8;
+                if original_callbacks.len() > 256 {
+                    return Err(layout_error("TLS callback array has no terminator within 256 entries"));
+                }
+            }
+        }
+    }
+
+    // Lay out the synthesized structures at the end of the section.
+    let pad = align_up(bytes.len() as u64, 8) - bytes.len() as u64;
+    bytes.resize(bytes.len() + pad as usize, 0);
+    let dir_off = bytes.len() as u64;
+    bytes.resize(bytes.len() + 40, 0);
+    let array_off = bytes.len() as u64;
+    let total_entries = original_callbacks.len() + callbacks.len() + 1;
+    bytes.resize(bytes.len() + total_entries * 8, 0);
+    let scratch_index = index_va == 0;
+    let index_off = if scratch_index {
+        let at = bytes.len() as u64;
+        bytes.resize(bytes.len() + 4, 0);
+        // The loader writes through this pointer, so the section must be
+        // writable. (Chained images reuse the input's own index dword.)
+        *characteristics |= IMAGE_SCN_MEM_WRITE;
+        Some(at)
+    } else {
+        None
+    };
+
+    // Fill the directory. Fields are VAs for the preferred base; every one
+    // is backed by a DIR64 reloc so the loader fixes them under ASLR.
+    let callbacks_va = section_va + array_off;
+    if let Some(off) = index_off {
+        index_va = section_va + off;
+    }
+    let mut write_dir = |off: u64, value: u64, reloc: bool| {
+        let at = (dir_off + off) as usize;
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        if reloc && value != 0 {
+            extra_relocs.push(PeBaseReloc {
+                address: section_va + dir_off + off,
+                typ: IMAGE_REL_BASED_DIR64,
+            });
+        }
+    };
+    write_dir(0, raw_start, true);
+    write_dir(8, raw_end, true);
+    write_dir(16, index_va, true);
+    write_dir(24, callbacks_va, true);
+    let zf = (dir_off + 32) as usize;
+    bytes[zf..zf + 4].copy_from_slice(&zero_fill.to_le_bytes());
+    let ch = (dir_off + 36) as usize;
+    bytes[ch..ch + 4].copy_from_slice(&tls_characteristics.to_le_bytes());
+
+    // Fill the callback array: originals first (they still run), then the
+    // new ones, then the null terminator.
+    let mut at = array_off as usize;
+    for value in original_callbacks.iter().copied().chain(
+        callbacks.iter().map(|cb| image_base + u64::from(*cb)),
+    ) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        extra_relocs.push(PeBaseReloc {
+            address: section_va + at as u64,
+            typ: IMAGE_REL_BASED_DIR64,
+        });
+        at += 8;
+    }
+    // terminator stays zero
+
+    // Point data directory entry 9 at the synthesized directory.
+    if headers.data_directories.len() <= DIR_TLS {
+        return Err(layout_error("the optional header has no TLS data directory slot"));
+    }
+    let layout = Layout::new(headers);
+    let dd = layout.data_directory_offset(DIR_TLS);
+    layout.write_u32(out, dd, rva + dir_off as u32);
+    layout.write_u32(out, dd + 4, 40);
     Ok(())
 }
 

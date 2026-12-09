@@ -391,6 +391,7 @@ impl BinaryEditor {
                 items: Vec::new(),
                 pe_base_relocs: Vec::new(),
                 pe_runtime_functions: Vec::new(),
+            pe_tls_callbacks: Vec::new(),
             });
         }
         // Take the lifted section and the binary state out so

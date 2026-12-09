@@ -60,7 +60,7 @@ impl BinaryEditor {
                 let instructions = aarch64::disassemble_bytes(base, code)?;
                 let cfg = build_cfg(&instructions);
                 let plan =
-                    RewritePlanGeneric::<Aarch64Isa>::lift_from_decoded_with_container(
+                    RewritePlan::<Aarch64Isa>::lift_from_decoded_with_container(
                         &cfg,
                         &instructions,
                         &self.binary.container,
@@ -83,7 +83,7 @@ impl BinaryEditor {
                     crate::isa::armv7::sweep::disassemble_bytes(base, code)
                         .map_err(thumb_disassemble_error_to_text_editor)?;
                 let cfg = build_cfg(&instructions);
-                let plan = RewritePlanGeneric::<ThumbIsa>::lift_from_decoded_with_container(
+                let plan = RewritePlan::<ThumbIsa>::lift_from_decoded_with_container(
                     &cfg,
                     &instructions,
                     &self.binary.container,
@@ -152,7 +152,7 @@ impl BinaryEditor {
 
         let (instructions, undecodable) = aarch64::disassemble_bytes_tolerant(base, code)?;
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlanGeneric::<Aarch64Isa>::lift_from_decoded_with_container(
+        let plan = RewritePlan::<Aarch64Isa>::lift_from_decoded_with_container(
             &cfg,
             &instructions,
             &self.binary.container,
@@ -196,7 +196,7 @@ impl BinaryEditor {
             crate::isa::armv7::arm::sweep::disassemble_bytes(base, code)
                 .map_err(arm_disassemble_error_to_text_editor)?;
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlanGeneric::<ArmIsa>::lift_from_decoded_with_container(
+        let plan = RewritePlan::<ArmIsa>::lift_from_decoded_with_container(
             &cfg,
             &instructions,
             &self.binary.container,
@@ -240,15 +240,15 @@ impl BinaryEditor {
 }
 
 impl<I: Isa> LiftedTextSection<I> {
-    /// Direct access to the underlying [`RewritePlan`](RewritePlanGeneric). Use this
+    /// Direct access to the underlying [`RewritePlan`]. Use this
     /// when you need to inspect or mutate the plan beyond what
     /// the editor's proxy methods expose.
-    pub fn plan_mut(&mut self) -> &mut RewritePlanGeneric<I> {
+    pub fn plan_mut(&mut self) -> &mut RewritePlan<I> {
         &mut self.plan
     }
 
-    /// Read-only view of the [`RewritePlan`](RewritePlanGeneric).
-    pub fn plan(&self) -> &RewritePlanGeneric<I> {
+    /// Read-only view of the [`RewritePlan`].
+    pub fn plan(&self) -> &RewritePlan<I> {
         &self.plan
     }
 
@@ -289,7 +289,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Redirect the branch instruction at `address` to a new
-    /// target. Convenience proxy for [`RewritePlan::redirect_branch`](RewritePlanGeneric::redirect_branch).
+    /// target. Convenience proxy for [`RewritePlan::redirect_branch`].
     ///
     /// `address` is the absolute virtual address of the branch (as
     /// it appears in the disassembly); for ET_DYN that's the
@@ -304,7 +304,7 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Redirect the symbolic target of the macro op at `address`.
-    /// Convenience proxy for [`RewritePlan::redirect_macro_target`](RewritePlanGeneric::redirect_macro_target).
+    /// Convenience proxy for [`RewritePlan::redirect_macro_target`].
     pub fn redirect_macro_target_at(
         &mut self,
         address: u64,
@@ -315,12 +315,12 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Replace the instruction at `address` with a new one. The
-    /// new instruction is provided as a [`RewriteInstruction`](RewriteInstructionGeneric) so
+    /// new instruction is provided as a [`RewriteInstruction`] so
     /// callers can express symbolic operands directly.
     pub fn replace_instruction_at(
         &mut self,
         address: u64,
-        new_instruction: RewriteInstructionGeneric<I>,
+        new_instruction: RewriteInstruction<I>,
     ) -> Result<(), TextEditorError> {
         // A function whose entry instruction fused into a macro (e.g. adrp+add)
         // would otherwise be un-editable at its entry: split it so the entry is a
@@ -335,18 +335,18 @@ impl<I: Isa> LiftedTextSection<I> {
     }
 
     /// Insert one or more instructions immediately after the op at
-    /// `address`. Proxy for [`RewritePlan::insert_after_address`](RewritePlanGeneric::insert_after_address).
+    /// `address`. Proxy for [`RewritePlan::insert_after_address`].
     pub fn insert_after_address(
         &mut self,
         address: u64,
-        new_instructions: Vec<RewriteInstructionGeneric<I>>,
+        new_instructions: Vec<RewriteInstruction<I>>,
     ) -> Result<(), TextEditorError> {
         self.plan.insert_after_address(address, new_instructions)?;
         Ok(())
     }
 
     /// Remove the op at `address`. Proxy for
-    /// [`RewritePlan::remove_at_address`](RewritePlanGeneric::remove_at_address). The removed op is
+    /// [`RewritePlan::remove_at_address`]. The removed op is
     /// dropped; callers who need it should hold a clone first.
     pub fn remove_at_address(&mut self, address: u64) -> Result<(), TextEditorError> {
         self.plan.remove_at_address(address)?;

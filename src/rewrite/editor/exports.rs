@@ -34,11 +34,12 @@ impl BinaryState {
     ///   sorting dynsym by hash bucket and remapping indices in
     ///   `.rela.plt` / `.rela.dyn` / `.gnu.version` — out of
     ///   scope today.
-    pub fn add_function_exported(
+    pub fn add_function_exported<I: Isa>(
         &mut self,
         name: &str,
-        instructions: Vec<RewriteInstruction>,
+        instructions: Vec<RewriteInstruction<I>>,
     ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<I>("add_function_exported")?;
         // Strict mode: `add_function_exported` always needs
         // the `__APPENDED`-segment writer (rebuild export
         // trie + symtab + shift __LINKEDIT). Reject up front

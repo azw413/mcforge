@@ -241,7 +241,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -339,7 +339,7 @@ fn et_dyn_appended_function_changes_observable_output() {
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -465,7 +465,7 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
         ShiftedRegister,
     };
     use mcforge::rewrite::space::ReserveRequest;
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -651,7 +651,7 @@ fn et_dyn_appended_data_referenced_by_appended_function() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -778,7 +778,7 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1091,9 +1091,7 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{
-        BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
-    };
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1206,9 +1204,7 @@ fn prohibit_new_segments_rejects_add_function_exported() {
     use mcforge::isa::aarch64::{
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass,
     };
-    use mcforge::rewrite::{
-        BinaryEditor, RewriteInstruction, RewriteOperand, TextEditorError,
-    };
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, TextEditorError};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1296,9 +1292,7 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{
-        BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
-    };
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");

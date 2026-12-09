@@ -81,6 +81,11 @@ pub trait Isa: 'static + Sized + Debug {
     /// without knowing the concrete shape.
     type DecodedInstruction: Clone + Debug + 'static;
 
+    /// Whether code in this instruction set runs on a binary of the given
+    /// architecture. The editor uses it to refuse, say, AArch64 instructions
+    /// appended to an x86-64 binary.
+    fn runs_on(architecture: crate::container::Architecture) -> bool;
+
     // --- DecodedInstruction accessors ----------------------
 
     /// Address of the decoded instruction.

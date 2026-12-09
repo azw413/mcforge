@@ -207,6 +207,15 @@ pub enum TextEditorError {
     ReserveNeedsFrontEditsFirst,
     /// A caller-supplied alignment was zero.
     InvalidAlignment,
+    /// The operation doesn't support the container's architecture, or was
+    /// given instructions for a different instruction set than the
+    /// container's (e.g. AArch64 instructions for an x86-64 binary).
+    UnsupportedArchitecture {
+        /// The editor method that refused.
+        operation: &'static str,
+        /// The container's architecture.
+        architecture: Architecture,
+    },
 }
 
 impl From<crate::rewrite::space::ReserveError> for TextEditorError {
@@ -376,6 +385,10 @@ impl std::fmt::Display for TextEditorError {
                  (add_library_dependency, exported appends) that can move __text",
             ),
             Self::InvalidAlignment => write!(f, "alignment must be non-zero"),
+            Self::UnsupportedArchitecture { operation, architecture } => write!(
+                f,
+                "{operation} doesn't support this instruction set on a {architecture:?} binary",
+            ),
             Self::ChainedFixupsBlobTooLarge { new_size, capacity } => write!(
                 f,
                 "commit_chained_fixups: new blob is {new_size} bytes but the \

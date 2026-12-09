@@ -1,6 +1,6 @@
 //! The high-level editor: [`BinaryEditor`].
 //!
-//! The rewrite layer's primitives ([`RewritePlan`](crate::rewrite::plan::RewritePlan), [`lay_out`],
+//! The rewrite layer's primitives ([`RewritePlan`], [`lay_out`],
 //! [`emit`], [`commit_to_container`]) compose into a deterministic
 //! pipeline, but stitching them together by hand for routine edits
 //! is a lot of ceremony. [`BinaryEditor`] wraps it, and adds the
@@ -24,7 +24,7 @@
 //! ```
 //!
 //! Under the hood the editor lifts the named text section into a
-//! [`RewritePlan`](crate::rewrite::plan::RewritePlan), records edit operations as the caller invokes
+//! [`RewritePlan`], records edit operations as the caller invokes
 //! them, then on commit runs `lay_out` → `emit` → `commit_to_container`
 //! and the format's writer ([`BinaryEditor::commit`] returns the
 //! [`Container`]; [`BinaryEditor::commit_to_bytes`] the file).
@@ -36,7 +36,7 @@
 //!
 //! - You need to edit multiple sections in the same container in
 //!   one pass — the editor lifts one text section at a time.
-//! - You need to inspect or mutate the [`RewritePlan`](crate::rewrite::plan::RewritePlan) in ways
+//! - You need to inspect or mutate the [`RewritePlan`] in ways
 //!   the editor doesn't expose. Get the plan via
 //!   [`LiftedTextSection::plan_mut`] for direct access.
 //! - You need to commit *without* a full
@@ -55,10 +55,10 @@ use crate::mc::{build_cfg, ControlFlowGraph};
 use crate::rewrite::commit::commit_to_container;
 use crate::rewrite::emit::{emit, EmitError};
 use crate::rewrite::ir::{
-    RewriteInstruction as RewriteInstructionGeneric, RewriteOp, RewriteOperand, Target,
+    RewriteInstruction, RewriteOp, RewriteOperand, Target,
 };
 use crate::rewrite::layout::{lay_out, lay_out_for_size, lay_out_scattered, LayoutError};
-use crate::rewrite::plan::{EditError, RewritePlan as RewritePlanGeneric};
+use crate::rewrite::plan::{EditError, RewritePlan};
 use crate::rewrite::EmitOutput;
 
 mod error;
@@ -81,15 +81,9 @@ use commit::*;
 use pe_x86::*;
 use error::*;
 
-// AArch64-typed alias for the editor methods that bake in
-// aarch64-specific instruction templates (add_function_exported,
-// add_initialiser, etc.). The generic
-// `LiftedTextSection<I>` works for any ISA; this alias lives
-// here so the aarch64-only code reads the same as before
-// generification. `add_function` itself is generic
-// (see [`BinaryState::add_function_generic`]) and the
-// aarch64-typed `add_function` is a thin wrapper.
-type RewriteInstruction = RewriteInstructionGeneric<Aarch64Isa>;
+// The instruction type of the AArch64-only paths (`add_initialiser`, whose
+// wrapper is built from AArch64 templates).
+type A64Instruction = RewriteInstruction<Aarch64Isa>;
 /// High-level editor for an ELF/Mach-O binary.
 ///
 /// Composes two scopes:
@@ -108,7 +102,7 @@ type RewriteInstruction = RewriteInstructionGeneric<Aarch64Isa>;
 /// ```no_run
 /// # use mcforge::container::Container;
 /// use mcforge::isa::aarch64::Aarch64Mnemonic;
-/// use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+/// use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 /// # let container = Container::from_bytes(&std::fs::read("libgreet.so")?)?;
 /// # let body: Vec<RewriteInstruction> = Vec::new();
 /// let mut editor = BinaryEditor::new(&container)?;
@@ -292,7 +286,7 @@ pub struct LiftedTextSection<I: Isa> {
     /// CFG built from the instructions; lift consumes both.
     cfg: ControlFlowGraph,
     /// The mutable plan. Edit primitives delegate to this.
-    plan: RewritePlanGeneric<I>,
+    plan: RewritePlan<I>,
     /// Raw byte overlays applied to the emitted section after layout/emit, keyed
     /// by virtual address. Used to drop pre-assembled, position-independent code
     /// or data into freed regions ("holes") of the section without routing it
@@ -436,7 +430,7 @@ impl LiftedTextSectionAny {
 //
 // `BinaryEditor::text` stores [`LiftedTextSectionAny`]; the
 // aarch64 short-form is at [`BinaryEditor::aarch64_text_mut`].
-/// An appended [`RewritePlan`](crate::rewrite::RewritePlan) with its source
+/// An appended [`RewritePlan`] with its source
 /// [`Isa`] erased, so the heterogeneous `add_function*` paths can all retain
 /// their plan in one `Vec`. Mirrors the "generic `I` → erased enum" mechanism
 /// [`LiftedTextSectionAny`] uses for lifted sections: a variant per concrete
@@ -445,13 +439,13 @@ impl LiftedTextSectionAny {
 /// concrete `I` for `lay_out::<I>` / `emit::<I>`.
 #[derive(Debug, Clone)]
 enum RetainedPlanAny {
-    Aarch64(RewritePlanGeneric<Aarch64Isa>),
-    Thumb(RewritePlanGeneric<ThumbIsa>),
-    Arm(RewritePlanGeneric<ArmIsa>),
-    X86(RewritePlanGeneric<crate::isa::x86::X86Isa>),
+    Aarch64(RewritePlan<Aarch64Isa>),
+    Thumb(RewritePlan<ThumbIsa>),
+    Arm(RewritePlan<ArmIsa>),
+    X86(RewritePlan<crate::isa::x86::X86Isa>),
 }
 /// Erases a generic `RewritePlan<I>` into [`RetainedPlanAny`] from a context
-/// that only knows `I: Isa` (e.g. `add_function_generic::<I>`), so the retained
+/// that only knows `I: Isa` (e.g. `add_function::<I>`), so the retained
 /// plan can live in the heterogeneous `RetainedAppend` vec. Solves the same
 /// "generic `I` → erased enum" problem `LiftedTextSectionAny` solves at its
 /// construction sites — but here `I` is a type parameter, not a matched
@@ -459,23 +453,23 @@ enum RetainedPlanAny {
 /// `Isa` is `'static`, so this is a `TypeId` check). Panics only if a new ISA
 /// is added without a matching arm here, which is caught immediately by the
 /// `add_function*` tests.
-fn wrap_retained_plan<I: Isa>(plan: RewritePlanGeneric<I>) -> RetainedPlanAny {
+fn wrap_retained_plan<I: Isa>(plan: RewritePlan<I>) -> RetainedPlanAny {
     use std::any::Any;
     // `Option<RewritePlan<I>>` lets us `take` the concrete value out of the
     // `&mut dyn Any` once a downcast matches, without cloning or transmuting.
-    let mut held: Option<RewritePlanGeneric<I>> = Some(plan);
+    let mut held: Option<RewritePlan<I>> = Some(plan);
     let any: &mut dyn Any = &mut held;
-    if let Some(p) = any.downcast_mut::<Option<RewritePlanGeneric<Aarch64Isa>>>() {
+    if let Some(p) = any.downcast_mut::<Option<RewritePlan<Aarch64Isa>>>() {
         return RetainedPlanAny::Aarch64(p.take().expect("plan present"));
     }
-    if let Some(p) = any.downcast_mut::<Option<RewritePlanGeneric<ThumbIsa>>>() {
+    if let Some(p) = any.downcast_mut::<Option<RewritePlan<ThumbIsa>>>() {
         return RetainedPlanAny::Thumb(p.take().expect("plan present"));
     }
-    if let Some(p) = any.downcast_mut::<Option<RewritePlanGeneric<ArmIsa>>>() {
+    if let Some(p) = any.downcast_mut::<Option<RewritePlan<ArmIsa>>>() {
         return RetainedPlanAny::Arm(p.take().expect("plan present"));
     }
     if let Some(p) =
-        any.downcast_mut::<Option<RewritePlanGeneric<crate::isa::x86::X86Isa>>>()
+        any.downcast_mut::<Option<RewritePlan<crate::isa::x86::X86Isa>>>()
     {
         return RetainedPlanAny::X86(p.take().expect("plan present"));
     }

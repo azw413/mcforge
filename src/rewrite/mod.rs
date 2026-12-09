@@ -58,37 +58,58 @@ pub use editor::{
 pub use editor::TextEditor;
 pub use emit::{emit, EmitError, EmitOutput, EmittedRelocation};
 pub use ir::{
-    ConstantId, MacroOp as MacroOpGeneric, RewriteBlock as RewriteBlockGeneric,
-    RewriteInstruction as RewriteInstructionGeneric, RewriteOp as RewriteOpGeneric,
-    RewriteOperand as RewriteOperandGeneric, SymbolId, Target,
+    ConstantId, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, SymbolId,
+    Target,
 };
-pub use crate::isa::aarch64::AarchMacroKind as MacroKind;
+pub use plan::RewritePlan;
 
-// AArch64-typed aliases — back-compat for code written before
-// the rewrite layer was made generic. Use these for aarch64
-// rewriting; for other ISAs, use the `Generic` variants
-// directly with the appropriate `Isa` parameter.
-use crate::isa::aarch64::Aarch64Isa;
-/// [`plan::RewritePlan`] for AArch64.
-pub type RewritePlanAArch64 = plan::RewritePlan<Aarch64Isa>;
-/// [`ir::RewriteInstruction`] for AArch64.
-pub type RewriteInstructionAArch64 = ir::RewriteInstruction<Aarch64Isa>;
-/// [`ir::RewriteOperand`] for AArch64.
-pub type RewriteOperandAArch64 = ir::RewriteOperand<Aarch64Isa>;
-/// [`ir::RewriteOp`] for AArch64.
-pub type RewriteOpAArch64 = ir::RewriteOp<Aarch64Isa>;
-/// [`ir::RewriteBlock`] for AArch64.
-pub type RewriteBlockAArch64 = ir::RewriteBlock<Aarch64Isa>;
-/// [`ir::MacroOp`] for AArch64.
-pub type MacroOpAArch64 = ir::MacroOp<Aarch64Isa>;
-// Default exports for back-compat — these were aarch64-specific
-// before the refactor.
-pub use RewriteBlockAArch64 as RewriteBlock;
-pub use RewriteInstructionAArch64 as RewriteInstruction;
-pub use RewriteOpAArch64 as RewriteOp;
-pub use RewriteOperandAArch64 as RewriteOperand;
-pub use RewritePlanAArch64 as RewritePlan;
-pub use MacroOpAArch64 as MacroOp;
+/// Per-instruction-set shorthands for the generic rewrite types.
+///
+/// The types in [`crate::rewrite`] are generic over the instruction set
+/// ([`crate::isa::Isa`]). Each of these modules fixes the parameter, so
+/// `rewrite::aarch64::RewriteInstruction` is
+/// `rewrite::RewriteInstruction<Aarch64Isa>`.
+macro_rules! isa_aliases {
+    ($(#[$doc:meta])* $module:ident, $isa:ty, $isa_name:literal) => {
+        $(#[$doc])*
+        pub mod $module {
+            #[doc = concat!("[`RewriteInstruction`](super::RewriteInstruction) for ", $isa_name, ".")]
+            pub type RewriteInstruction = super::ir::RewriteInstruction<$isa>;
+            #[doc = concat!("[`RewriteOperand`](super::RewriteOperand) for ", $isa_name, ".")]
+            pub type RewriteOperand = super::ir::RewriteOperand<$isa>;
+            #[doc = concat!("[`RewriteOp`](super::RewriteOp) for ", $isa_name, ".")]
+            pub type RewriteOp = super::ir::RewriteOp<$isa>;
+            #[doc = concat!("[`RewriteBlock`](super::RewriteBlock) for ", $isa_name, ".")]
+            pub type RewriteBlock = super::ir::RewriteBlock<$isa>;
+            #[doc = concat!("[`RewritePlan`] for ", $isa_name, ".")]
+            pub type RewritePlan = super::plan::RewritePlan<$isa>;
+            #[doc = concat!("[`MacroOp`](super::MacroOp) for ", $isa_name, ".")]
+            pub type MacroOp = super::ir::MacroOp<$isa>;
+            #[doc = concat!("The macro kinds ", $isa_name, " fuses instruction pairs into.")]
+            pub type MacroKind = <$isa as crate::isa::Isa>::MacroKind;
+            #[doc = concat!("[`LiftedTextSection`](super::LiftedTextSection) for ", $isa_name, ".")]
+            pub type LiftedTextSection = super::editor::LiftedTextSection<$isa>;
+        }
+    };
+}
+
+isa_aliases!(
+    /// The rewrite types for AArch64.
+    aarch64, crate::isa::aarch64::Aarch64Isa, "AArch64"
+);
+isa_aliases!(
+    /// The rewrite types for ARMv7 in ARM (A32) mode.
+    arm, crate::isa::armv7::arm::ArmIsa, "ARMv7 ARM mode"
+);
+isa_aliases!(
+    /// The rewrite types for ARMv7 in Thumb (T32) mode.
+    thumb, crate::isa::armv7::ThumbIsa, "ARMv7 Thumb mode"
+);
+isa_aliases!(
+    /// The rewrite types for x86-64.
+    x86, crate::isa::x86::X86Isa, "x86-64"
+);
+
 pub use layout::{
     lay_out, lay_out_scattered, EmitStrategy, InstructionLayout, Layout, LayoutError,
 };

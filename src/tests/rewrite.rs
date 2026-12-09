@@ -9,10 +9,7 @@ use crate::container::{
 use crate::isa::aarch64;
 use crate::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
 use crate::mc::{build_cfg, BasicBlockId};
-use crate::rewrite::{
-    emit, lay_out, EditError, EmitStrategy, LayoutError, RewriteBlock, RewriteInstruction,
-    RewriteOperand, RewritePlan, Target,
-};
+use crate::rewrite::{aarch64::{RewriteBlock, RewriteInstruction, RewriteOperand, RewritePlan}, emit, lay_out, EditError, EmitStrategy, LayoutError, Target};
 
 /// Encode a sequence of templates at consecutive 4-byte addresses starting
 /// at `base` and return the decoded instructions plus the byte buffer.
@@ -178,10 +175,10 @@ fn replace_terminator_swaps_block_exit() {
     let head_block_id = BasicBlockId(0);
     let last = plan.blocks[0].ops.last().unwrap();
     let target = match last {
-        crate::rewrite::RewriteOp::Instruction(insn) => insn
+        crate::rewrite::aarch64::RewriteOp::Instruction(insn) => insn
             .pc_relative_target()
             .expect("head terminator should have a branch target"),
-        crate::rewrite::RewriteOp::Macro(_) | crate::rewrite::RewriteOp::Raw(_) => {
+        crate::rewrite::aarch64::RewriteOp::Macro(_) | crate::rewrite::aarch64::RewriteOp::Raw(_) => {
             panic!("head terminator should be a singleton instruction")
         }
     };
@@ -319,7 +316,7 @@ fn layout_errors_on_symbol_without_container() {
     let mut plan = RewritePlan::new();
     plan.blocks.push(RewriteBlock {
         id: BasicBlockId(0),
-        ops: vec![crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
+        ops: vec![crate::rewrite::aarch64::RewriteOp::Instruction(RewriteInstruction {
             mnemonic: Aarch64Mnemonic::B,
             operands: vec![RewriteOperand::Branch(Target::Symbol(
                 crate::rewrite::SymbolId(0),
@@ -549,7 +546,7 @@ fn undefined_symbol_target_emits_relocation_instead_of_erroring() {
     let mut plan = RewritePlan::new();
     plan.blocks.push(RewriteBlock {
         id: BasicBlockId(0),
-        ops: vec![crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
+        ops: vec![crate::rewrite::aarch64::RewriteOp::Instruction(RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Bl,
             operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(0)))],
             original_address: None,
@@ -647,7 +644,7 @@ fn cbz_to_undefined_symbol_emits_branch19_relocation() {
     let mut plan = RewritePlan::new();
     plan.blocks.push(RewriteBlock {
         id: BasicBlockId(0),
-        ops: vec![crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
+        ops: vec![crate::rewrite::aarch64::RewriteOp::Instruction(RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Cbz,
             operands: vec![
                 RewriteOperand::Decoded(DecodedOperand::Register(
@@ -740,14 +737,14 @@ fn defined_and_undefined_targets_coexist_in_one_emit() {
     plan.blocks.push(RewriteBlock {
         id: BasicBlockId(0),
         ops: vec![
-            crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
+            crate::rewrite::aarch64::RewriteOp::Instruction(RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::Bl,
                 operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(0)))],
                 original_address: None,
                 source_size: None,
                 layout_size: None,
             }),
-            crate::rewrite::RewriteOp::Instruction(RewriteInstruction {
+            crate::rewrite::aarch64::RewriteOp::Instruction(RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::Bl,
                 operands: vec![RewriteOperand::Branch(Target::Symbol(SymbolId(1)))],
                 original_address: None,
@@ -980,7 +977,7 @@ fn full_pipeline_emits_extern_call_relocation_in_written_object() {
 mod macros {
     use super::*;
     use crate::container::RelocationKind;
-    use crate::rewrite::{commit_to_container, MacroKind, RewriteOp};
+    use crate::rewrite::{aarch64::{MacroKind, RewriteOp}, commit_to_container};
 
     /// Helpers to build adrp+add instruction templates pointing at an
     /// absolute target. The encoder takes care of splitting target into
@@ -1505,7 +1502,7 @@ mod relocation_lift {
         // The `bl` instruction is the first op of the only block.
         let op = &plan.blocks[0].ops[0];
         let insn = match op {
-            crate::rewrite::RewriteOp::Instruction(i) => i,
+            crate::rewrite::aarch64::RewriteOp::Instruction(i) => i,
             other => panic!("expected singleton instruction, got {other:?}"),
         };
         assert_eq!(insn.mnemonic, Aarch64Mnemonic::Bl);
@@ -1596,10 +1593,10 @@ mod relocation_lift {
         // pointing at the symbol.
         let op = &plan.blocks[0].ops[0];
         let macro_op = match op {
-            crate::rewrite::RewriteOp::Macro(m) => m,
+            crate::rewrite::aarch64::RewriteOp::Macro(m) => m,
             other => panic!("expected fused macro, got {other:?}"),
         };
-        assert_eq!(macro_op.kind, crate::rewrite::MacroKind::LoadAddress);
+        assert_eq!(macro_op.kind, crate::rewrite::aarch64::MacroKind::LoadAddress);
         assert_eq!(macro_op.target, Target::Symbol(SymbolId(0)));
         assert_eq!(
             macro_op.original_addresses,
@@ -1684,10 +1681,10 @@ mod relocation_lift {
 
         let op = &plan.blocks[0].ops[0];
         let macro_op = match op {
-            crate::rewrite::RewriteOp::Macro(m) => m,
+            crate::rewrite::aarch64::RewriteOp::Macro(m) => m,
             other => panic!("expected fused AccessValue macro, got {other:?}"),
         };
-        assert_eq!(macro_op.kind, crate::rewrite::MacroKind::AccessValue);
+        assert_eq!(macro_op.kind, crate::rewrite::aarch64::MacroKind::AccessValue);
         assert_eq!(macro_op.target, Target::Symbol(SymbolId(0)));
         assert_eq!(
             macro_op.original_instructions[1].mnemonic,

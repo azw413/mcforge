@@ -499,7 +499,7 @@ fn new_function_reached_from_existing_code_runs() {
     let mut editor = BinaryEditor::new(&container).unwrap();
     let hook = editor
         .binary
-        .add_function_generic::<X86Isa>(
+        .add_function::<X86Isa>(
             "hook",
             vec![RewriteInstruction {
                 mnemonic: iced_x86::Mnemonic::Jmp,
@@ -583,7 +583,7 @@ fn unsupported_moves_are_refused_with_a_reason() {
 
     // Code built from scratch that calls has no unwind information to share.
     let target = function_address(&container, "greet_double");
-    let err = editor.binary.add_function_generic::<X86Isa>(
+    let err = editor.binary.add_function::<X86Isa>(
         "calls",
         vec![RewriteInstruction {
             mnemonic: iced_x86::Mnemonic::Call,

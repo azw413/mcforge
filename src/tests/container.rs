@@ -649,7 +649,7 @@ mod writer {
         // contains the redirected branch encoding.
         use crate::isa::aarch64;
         use crate::mc::build_cfg;
-        use crate::rewrite::{emit, lay_out, RewritePlan, Target};
+        use crate::rewrite::{aarch64::RewritePlan, emit, lay_out, Target};
 
         // Source: `b 0x4 ; nop ; ret` — three instructions.
         let mut obj = fresh_object(ObjFormat::Elf);

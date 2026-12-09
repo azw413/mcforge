@@ -497,9 +497,9 @@ fn remove_library_dependency_on_elf32_armv7_drops_dt_needed() {
 }
 
 #[test]
-fn add_function_generic_thumb_appends_to_armv7_elf32() {
+fn add_function_thumb_appends_to_armv7_elf32() {
     // Stage-C/D end-to-end smoke: build a Thumb body (one
-    // `bx lr` halfword), call add_function_generic::<ThumbIsa>
+    // `bx lr` halfword), call add_function::<ThumbIsa>
     // on the ARMv7 ELF32 fixture, commit, and re-parse. The
     // new function should appear as a global symbol whose
     // size matches the body bytes (2).
@@ -525,11 +525,11 @@ fn add_function_generic_thumb_appends_to_armv7_elf32() {
 
     let symbol_id = editor
         .binary
-        .add_function_generic::<ThumbIsa>("my_thumb_fn", body)
-        .expect("add_function_generic");
+        .add_function::<ThumbIsa>("my_thumb_fn", body)
+        .expect("add_function");
 
     // The symbol must be discoverable by name via the editor's
-    // public lookup helper, confirming add_function_generic
+    // public lookup helper, confirming add_function
     // registered it in the container.
     let addr = editor
         .binary
@@ -836,9 +836,9 @@ fn macho_lib_demo_bytes() -> Option<Vec<u8>> {
 }
 
 /// A one-instruction `ret` body for placement round-trips.
-fn ret_body() -> Vec<crate::rewrite::RewriteInstruction> {
+fn ret_body() -> Vec<crate::rewrite::aarch64::RewriteInstruction> {
     use crate::isa::aarch64::{DecodedOperand, Register, RegisterClass};
-    use crate::rewrite::{RewriteInstruction, RewriteOperand};
+    use crate::rewrite::aarch64::{RewriteInstruction, RewriteOperand};
     let x30 = Register {
         class: RegisterClass::X,
         index: 30,
@@ -1551,7 +1551,7 @@ fn appended_section_names_after_commit(
         source_size: None,
         layout_size: None,
     }];
-    editor.binary.add_function_generic::<ThumbIsa>("fn_a", body).expect("add_function_generic");
+    editor.binary.add_function::<ThumbIsa>("fn_a", body).expect("add_function");
     editor.binary.add_writable_data("buf_a", &[0u8; 64], 8).expect("add_writable_data");
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let reparsed = Container::from_bytes(&written).expect("re-parse");
@@ -1595,4 +1595,38 @@ fn set_appended_section_names_rejects_overlong_macho_name() {
         editor.binary.set_appended_section_names(names),
         Err(crate::rewrite::TextEditorError::InvalidAppendedName(_)),
     ));
+}
+
+#[test]
+fn add_function_refuses_instructions_for_another_architecture() {
+    // AArch64 instructions on the ARMv7 fixture: refused up front instead of
+    // emitting AArch64 code into an ARM binary.
+    use crate::isa::aarch64::Aarch64Isa;
+    use crate::rewrite::{InitialiserPosition, RewritePlan};
+    let bytes = libtool_checker_bytes();
+    let container = Container::from_bytes(&bytes).expect("parse");
+    assert_eq!(container.architecture, Architecture::Arm);
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    let refused = |r: Result<SymbolId, TextEditorError>, op: &str| match r {
+        Err(TextEditorError::UnsupportedArchitecture { operation, architecture }) => {
+            assert_eq!(operation, op);
+            assert_eq!(architecture, Architecture::Arm);
+        }
+        other => panic!("{op}: expected UnsupportedArchitecture, got {other:?}"),
+    };
+    refused(editor.binary.add_function("f", ret_body()), "add_function");
+    refused(editor.binary.add_function_exported("g", ret_body()), "add_function_exported");
+    refused(
+        editor.binary.add_function_from_plan(
+            "h",
+            RewritePlan::<Aarch64Isa>::from_instructions(ret_body(), Some(&container)),
+        ),
+        "add_function_from_plan",
+    );
+    refused(
+        editor.binary.add_initialiser("i", ret_body(), InitialiserPosition::Append),
+        "add_initialiser",
+    );
+    // Nothing was appended.
+    assert_eq!(editor.binary.function_address("f"), None);
 }

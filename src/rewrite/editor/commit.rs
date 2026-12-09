@@ -99,7 +99,7 @@ pub(super) fn emit_lifted_any_shifted(
 /// shift. Symbolic and block targets are untouched (handled by the symbol shift /
 /// intra-copy layout).
 pub(super) fn shift_plan_absolute_targets<I: Isa>(
-    plan: &mut RewritePlanGeneric<I>,
+    plan: &mut RewritePlan<I>,
     threshold: u64,
     delta: u64,
 ) {

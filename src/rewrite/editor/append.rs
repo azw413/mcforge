@@ -3,16 +3,21 @@
 use super::*;
 
 impl BinaryState {
-    /// Append a new AArch64 function to the binary's appended code.
+    /// Append a new function to the binary's appended code.
+    ///
+    /// Generic over the instruction set: pass AArch64, ARMv7 (ARM or Thumb)
+    /// instructions, or x86 ones, matching the container's architecture
+    /// ([`TextEditorError::UnsupportedArchitecture`] otherwise). For a
+    /// multi-block body use [`Self::add_function_from_plan`]; for x86-64
+    /// functions that need a stack frame and unwind info, see
+    /// [`Self::add_x86_function`].
     ///
     /// Where the code goes depends on the format: a new `PT_LOAD` R-X
     /// segment past the input's mapped range (ELF), free space inside
-    /// `__TEXT` or a new segment (Mach-O), or a new section (PE). For other
-    /// ISAs use [`Self::add_function_generic`] or
-    /// [`Self::add_function_from_plan`]. The function gets a
-    /// container [`Symbol`] with `kind = SymbolKind::Function`,
-    /// returned as a `SymbolId` so callers can immediately retarget
-    /// existing branches at it via
+    /// `__TEXT` or a new segment (Mach-O), or a new section (PE). The
+    /// function gets a container [`Symbol`] with `kind =
+    /// SymbolKind::Function`, returned as a `SymbolId` so callers can
+    /// immediately retarget existing branches at it via
     /// [`LiftedTextSection::redirect_branch_at`].
     ///
     /// Use this to add new functionality to a shared library
@@ -45,19 +50,9 @@ impl BinaryState {
     ///   to it. Imports without one are refused
     ///   ([`TextEditorError::AppendNeedsUnsupportedRelocation`]); reach
     ///   them at runtime through `dlsym` instead.
-    pub fn add_function(
-        &mut self,
-        name: &str,
-        instructions: Vec<RewriteInstruction>,
-    ) -> Result<SymbolId, TextEditorError> {
-        self.add_function_generic::<Aarch64Isa>(name, instructions)
-    }
-
-    /// Generic over the source ISA. Used directly when the
-    /// caller is rewriting ARMv7 (Thumb or ARM-mode) code; the
-    /// aarch64-typed [`Self::add_function`] is a thin wrapper.
     ///
-    /// Notes for ARMv7 callers:
+    /// ## ARMv7
+    ///
     /// - Body sizing uses [`Isa::instruction_source_size`]
     ///   (which is mnemonic-aware for Thumb: 2 bytes for
     ///   halfword-only mnemonics, else 4). Mixed-width Thumb
@@ -70,10 +65,21 @@ impl BinaryState {
     ///   functions encode with the low bit *set* via the
     ///   symbol address (not the entry vaddr) — that's a
     ///   caller responsibility.
-    pub fn add_function_generic<I: Isa>(
+    pub fn add_function<I: Isa>(
         &mut self,
         name: &str,
-        instructions: Vec<RewriteInstructionGeneric<I>>,
+        instructions: Vec<RewriteInstruction<I>>,
+    ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<I>("add_function")?;
+        self.add_function_impl(name, instructions)
+    }
+
+    /// [`Self::add_function`] without the architecture check, for internal
+    /// callers that build their own bodies.
+    pub(super) fn add_function_impl<I: Isa>(
+        &mut self,
+        name: &str,
+        instructions: Vec<RewriteInstruction<I>>,
     ) -> Result<SymbolId, TextEditorError> {
         if instructions.is_empty() {
             return Err(TextEditorError::EmptyFunction(name.to_string()));
@@ -157,7 +163,7 @@ impl BinaryState {
         // [`Target::Symbol`] page operand fuse into a
         // [`I::MacroKind`] macro that emit resolves at the
         // function's final vaddr.
-        let plan = RewritePlanGeneric::<I>::from_instructions(instructions, Some(&self.container));
+        let plan = RewritePlan::<I>::from_instructions(instructions, Some(&self.container));
 
         let layout = lay_out(&plan, function_vaddr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
@@ -197,19 +203,33 @@ impl BinaryState {
     /// segment, returning its symbol.
     ///
     /// Like [`Self::add_function`], but the caller supplies a (possibly
-    /// multi-block) [`RewritePlan`](crate::rewrite::RewritePlan) instead of a
+    /// multi-block) [`RewritePlan`] instead of a
     /// flat instruction list. Intra-function `Target::Block` branches in the
     /// plan are resolved against the function's own layout, so this can relocate
     /// a branching function (e.g. one lifted via
-    /// [`RewritePlan::lift_from_decoded`](crate::rewrite::RewritePlan::lift_from_decoded))
+    /// [`RewritePlan::lift_from_decoded`])
     /// with its control flow intact. Same ET_DYN/ET_EXEC requirement as
     /// `add_function`.
     pub fn add_function_from_plan<I: Isa>(
         &mut self,
         name: &str,
-        plan: RewritePlanGeneric<I>,
+        plan: RewritePlan<I>,
     ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<I>("add_function_from_plan")?;
         self.add_function_from_plan_impl(name, plan, false)
+    }
+
+    /// Refuse instructions of ISA `I` unless they run on the container's
+    /// architecture.
+    pub(super) fn check_isa<I: Isa>(&self, operation: &'static str) -> Result<(), TextEditorError> {
+        if I::runs_on(self.container.architecture) {
+            Ok(())
+        } else {
+            Err(TextEditorError::UnsupportedArchitecture {
+                operation,
+                architecture: self.container.architecture,
+            })
+        }
     }
 
     /// [`Self::add_function_from_plan`], where `own_unwind` says the caller
@@ -218,7 +238,7 @@ impl BinaryState {
     pub(super) fn add_function_from_plan_impl<I: Isa>(
         &mut self,
         name: &str,
-        plan: RewritePlanGeneric<I>,
+        plan: RewritePlan<I>,
         own_unwind: bool,
     ) -> Result<SymbolId, TextEditorError> {
         if plan.blocks.iter().all(|b| b.ops.is_empty()) {

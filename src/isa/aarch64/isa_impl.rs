@@ -37,6 +37,11 @@ impl Isa for Aarch64Isa {
     type MacroKind = AarchMacroKind;
     type DecodedInstruction = super::DecodedInstruction;
 
+    fn runs_on(architecture: crate::container::Architecture) -> bool {
+        architecture == crate::container::Architecture::Aarch64
+    }
+
+
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
     }

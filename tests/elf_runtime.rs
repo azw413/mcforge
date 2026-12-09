@@ -253,7 +253,7 @@ fn rewritten_text_section_still_runs() {
     // pipeline is mutating bytes it shouldn't.
     use mcforge::isa::aarch64;
     use mcforge::mc::build_cfg;
-    use mcforge::rewrite::{commit_to_container, emit, lay_out, RewritePlan};
+    use mcforge::rewrite::{aarch64::RewritePlan, commit_to_container, emit, lay_out};
 
     let bytes = std::fs::read(&object_path).expect("read hello.o");
     let container = Container::from_bytes(&bytes).expect("parse hello.o");
@@ -444,7 +444,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -530,7 +530,7 @@ fn et_dyn_appended_function_changes_observable_output() {
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -645,7 +645,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -789,7 +789,7 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
         Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
         ShiftedRegister,
     };
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -873,7 +873,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -1001,9 +1001,9 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
 /// First). Writes `0x10` to greet_ctor_marker as a leaf.
 fn build_marker_init_body(
     marker_id: mcforge::rewrite::SymbolId,
-) -> Vec<mcforge::rewrite::RewriteInstruction> {
+) -> Vec<mcforge::rewrite::aarch64::RewriteInstruction> {
     use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, Target};
     let template = |word: u32| {
         let decoded = aarch64::decode_instruction(0, word).expect("decode template");
         RewriteInstruction {

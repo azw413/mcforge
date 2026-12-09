@@ -31,9 +31,7 @@
 
 use mcforge::container::Container;
 use mcforge::isa::aarch64::{self, DecodedOperand};
-use mcforge::rewrite::{
-    BinaryEditor, InitialiserPosition, RewriteInstruction, RewriteOperand, Target,
-};
+use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
 use std::path::PathBuf;
 use std::process::ExitCode;
 

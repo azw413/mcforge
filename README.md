@@ -231,7 +231,7 @@ for function in container.functions() {
 ```rust
 use mcforge::container::Container;
 use mcforge::isa::aarch64::Aarch64Mnemonic;
-use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand, Target};
+use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
 let bytes = std::fs::read("libgreet.so")?;
 let container = Container::from_bytes(&bytes)?;

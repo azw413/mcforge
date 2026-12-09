@@ -430,7 +430,7 @@ impl BinaryEditor {
             .find(|s| s.address == entry && !s.name.is_empty() && !s.is_undefined)
             .map_or_else(|| format!("sub_{entry:x}"), |s| s.name.clone());
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlanGeneric::<X86Isa>::lift_from_decoded_with_container(
+        let plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(
             &cfg,
             &instructions,
             container,
@@ -594,7 +594,7 @@ impl BinaryState {
         let mut ops = vec![RewriteOp::Raw(frame.prologue.clone())];
         ops.extend(body);
         ops.push(RewriteOp::Raw(frame.epilogue.clone()));
-        let plan = RewritePlanGeneric {
+        let plan = RewritePlan {
             blocks: vec![RewriteBlock { id: crate::mc::BasicBlockId(0), ops }],
         };
         let symbol = self.add_function_from_plan_impl(name, plan, true)?;
@@ -643,7 +643,7 @@ impl BinaryState {
     pub(super) fn pe_appended_function_fixups<I: Isa>(
         &self,
         name: &str,
-        plan: &RewritePlanGeneric<I>,
+        plan: &RewritePlan<I>,
         layout: &crate::rewrite::layout::Layout,
         own_unwind: bool,
     ) -> Result<PeFixups, TextEditorError> {

@@ -56,6 +56,11 @@ impl Isa for ThumbIsa {
     type MacroKind = ThumbMacroKind;
     type DecodedInstruction = super::sweep::ThumbDecodedInstruction;
 
+    fn runs_on(architecture: crate::container::Architecture) -> bool {
+        architecture == crate::container::Architecture::Arm
+    }
+
+
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
     }

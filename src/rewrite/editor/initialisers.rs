@@ -106,9 +106,10 @@ impl BinaryState {
     pub fn add_initialiser(
         &mut self,
         name: &str,
-        body: Vec<RewriteInstruction>,
+        body: Vec<A64Instruction>,
         position: InitialiserPosition,
     ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<Aarch64Isa>("add_initialiser")?;
         if body.is_empty() {
             return Err(TextEditorError::EmptyFunction(name.to_string()));
         }
@@ -292,10 +293,10 @@ impl BinaryState {
         // practice. `expect` makes the assumption explicit
         // rather than burying it in a `From` impl that would
         // suggest decode failures are recoverable here.
-        let template = |word: u32| -> RewriteInstruction {
+        let template = |word: u32| -> A64Instruction {
             let decoded = aarch64::decode_instruction(0, word)
                 .expect("static add_initialiser wrapper template must decode");
-            RewriteInstruction {
+            A64Instruction {
                 mnemonic: decoded.mnemonic,
                 operands: decoded
                     .operands
@@ -307,7 +308,7 @@ impl BinaryState {
                 layout_size: None,
             }
         };
-        let symbolic_bl = |word: u32, target: Target| -> Result<RewriteInstruction, TextEditorError> {
+        let symbolic_bl = |word: u32, target: Target| -> Result<A64Instruction, TextEditorError> {
             let mut t = template(word);
             for op in t.operands.iter_mut() {
                 if matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))) {
@@ -323,7 +324,7 @@ impl BinaryState {
             }))
         };
 
-        let wrapper_body: Vec<RewriteInstruction> = vec![
+        let wrapper_body: Vec<A64Instruction> = vec![
             template(0xa9bd7bfd),                              // stp x29, x30, [sp, #-48]!
             template(0xa90107e0),                              // stp x0,  x1,  [sp, #16]
             template(0xf90013e2),                              // str x2,       [sp, #32]
@@ -375,7 +376,7 @@ impl BinaryState {
     pub(super) fn add_initialiser_macho(
         &mut self,
         name: &str,
-        body: Vec<RewriteInstruction>,
+        body: Vec<A64Instruction>,
         position: InitialiserPosition,
     ) -> Result<SymbolId, TextEditorError> {
         if matches!(position, InitialiserPosition::Append) {
@@ -455,10 +456,10 @@ impl BinaryState {
         // registers.
         use crate::isa::aarch64::DecodedOperand;
         use crate::rewrite::ir::RewriteOperand;
-        let template = |word: u32| -> RewriteInstruction {
+        let template = |word: u32| -> A64Instruction {
             let decoded = aarch64::decode_instruction(0, word)
                 .expect("static add_initialiser wrapper template must decode");
-            RewriteInstruction {
+            A64Instruction {
                 mnemonic: decoded.mnemonic,
                 operands: decoded
                     .operands
@@ -470,7 +471,7 @@ impl BinaryState {
                 layout_size: None,
             }
         };
-        let symbolic_bl = |word: u32, target: Target| -> Result<RewriteInstruction, TextEditorError> {
+        let symbolic_bl = |word: u32, target: Target| -> Result<A64Instruction, TextEditorError> {
             let mut t = template(word);
             for op in t.operands.iter_mut() {
                 if matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))) {
@@ -482,7 +483,7 @@ impl BinaryState {
                 kind: "bl template has no BranchTarget operand to substitute",
             }))
         };
-        let wrapper_body: Vec<RewriteInstruction> = vec![
+        let wrapper_body: Vec<A64Instruction> = vec![
             template(0xa9bd7bfd),                                       // stp x29, x30, [sp, #-48]!
             template(0xa90107e0),                                       // stp x0,  x1,  [sp, #16]
             template(0xf90013e2),                                       // str x2,       [sp, #32]

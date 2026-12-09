@@ -40,6 +40,11 @@ impl Isa for ArmIsa {
     type MacroKind = ArmMacroKind;
     type DecodedInstruction = super::sweep::ArmDecodedInstruction;
 
+    fn runs_on(architecture: crate::container::Architecture) -> bool {
+        architecture == crate::container::Architecture::Arm
+    }
+
+
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
     }

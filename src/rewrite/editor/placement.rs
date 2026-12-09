@@ -128,7 +128,7 @@ impl BinaryEditor {
     pub fn place_plan_in_holes<I: Isa>(
         &mut self,
         name: &str,
-        plan: &RewritePlanGeneric<I>,
+        plan: &RewritePlan<I>,
         holes: &mut Vec<(u64, u64)>,
     ) -> Result<Option<SymbolId>, TextEditorError> {
         // Size the blob from a layout alone (no base-0 emit): `lay_out_for_size`
@@ -200,7 +200,7 @@ impl BinaryEditor {
     pub fn place_plan_scattered<I: Isa>(
         &mut self,
         name: &str,
-        plan: &RewritePlanGeneric<I>,
+        plan: &RewritePlan<I>,
         holes: &mut Vec<(u64, u64)>,
     ) -> Result<Option<ScatterPlacement>, TextEditorError> {
         if plan.blocks.is_empty() {
@@ -715,12 +715,13 @@ impl BinaryState {
     ///
     /// The body may reference *other* already-registered symbols but not
     /// itself (its own symbol is minted after emit) in this increment.
-    pub fn add_function_in(
+    pub fn add_function_in<I: Isa>(
         &mut self,
         region: RegionId,
         name: &str,
-        instructions: Vec<RewriteInstruction>,
+        instructions: Vec<RewriteInstruction<I>>,
     ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<I>("add_function_in")?;
         if instructions.is_empty() {
             return Err(TextEditorError::EmptyFunction(name.to_string()));
         }
@@ -728,7 +729,7 @@ impl BinaryState {
         // Lay out + emit at the target address (pure — no state change,
         // so a RegionFull carve below rolls nothing back).
         let plan =
-            RewritePlanGeneric::<Aarch64Isa>::from_instructions(instructions, Some(&self.container));
+            RewritePlan::<I>::from_instructions(instructions, Some(&self.container));
         let layout = lay_out(&plan, target_addr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
         let carve = {
@@ -763,7 +764,7 @@ impl BinaryState {
 
     /// Append a pre-built (typed) `plan` into `region` — the plan-based analogue
     /// of [`Self::add_function_in`], for callers (e.g. a mutation pass) that
-    /// already hold a multi-block [`RewritePlanGeneric`]. Lays out + emits at the
+    /// already hold a multi-block [`RewritePlan`]. Lays out + emits at the
     /// region's next 4-aligned address, **retains the plan** so a grow commit can
     /// re-emit it against post-shift symbol addresses (its `bl`/`adrp` targets in
     /// the shifted `__text`/`__DATA` move by `delta`; the copy sits in the
@@ -775,8 +776,9 @@ impl BinaryState {
         &mut self,
         region: RegionId,
         name: &str,
-        plan: RewritePlanGeneric<I>,
+        plan: RewritePlan<I>,
     ) -> Result<SymbolId, TextEditorError> {
+        self.check_isa::<I>("add_function_from_plan_in")?;
         if plan.blocks.iter().all(|b| b.ops.is_empty()) {
             return Err(TextEditorError::EmptyFunction(name.to_string()));
         }

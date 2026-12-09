@@ -49,7 +49,7 @@
 
 use mcforge::container::Container;
 use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand, Register, RegisterClass};
-use mcforge::rewrite::{BinaryEditor, RewriteInstruction, RewriteOperand};
+use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
 use std::path::PathBuf;
 use std::process::ExitCode;
 

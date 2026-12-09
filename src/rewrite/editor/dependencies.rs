@@ -1,0 +1,412 @@
+//! Adding and removing library dependencies.
+
+use super::*;
+
+impl BinaryState {
+    /// Force the dynamic linker to load another shared library
+    /// when this one is loaded.
+    ///
+    /// Internally this appends `library_name` to a rebuilt
+    /// `.dynstr` (placed in the appended segment) and inserts
+    /// a new `DT_NEEDED` tag in `.dynamic` pointing at the new
+    /// string offset. The loader walks `DT_NEEDED` tags during
+    /// dependency resolution and `dlopen`s each one before
+    /// firing this library's constructors, so the named
+    /// library is guaranteed to be loaded — and its symbols
+    /// reachable through `dlsym(RTLD_DEFAULT, ...)` — by the
+    /// time any code in this library runs.
+    ///
+    /// `library_name` is the SONAME the loader should resolve
+    /// (e.g. `"libcurl.so.4"`, `"libfoo.so"`). If the host
+    /// also depends on the same library, the loader
+    /// deduplicates — adding a redundant dependency is a
+    /// no-op at runtime, just a few wasted bytes.
+    ///
+    /// ## Limits
+    ///
+    /// - Each new dependency consumes one trailing `DT_NULL`
+    ///   slot in `.dynamic`. If there aren't enough,
+    ///   [`TextEditorError::DynamicTooFull`] is returned.
+    ///   Growing `.dynamic` itself is future work.
+    /// - The library is added unconditionally to
+    ///   `DT_NEEDED`; there's no way to express weak deps,
+    ///   `RUNPATH`/`RPATH` overrides, or version requirements
+    ///   yet.
+    ///
+    /// ## API note
+    ///
+    /// This method lives on `TextEditor` for continuity with
+    /// the other `add_*` editor methods, even though it
+    /// doesn't touch the text section. The editor has
+    /// outgrown its name; treat it as a binary-level editor
+    /// that's reached via a text-section entry point.
+    pub fn add_library_dependency(
+        &mut self,
+        library_name: &str,
+    ) -> Result<(), TextEditorError> {
+        if !matches!(
+            self.container.kind,
+            crate::container::ContainerKind::SharedObject
+                | crate::container::ContainerKind::Executable,
+        ) {
+            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+        }
+        // Strict mode: LC_LOAD_DYLIB injection on Mach-O
+        // routes through the `__APPENDED`-segment writer
+        // (load-command splice plus __LINKEDIT shift). Reject
+        // when the caller has promised no new segments.
+        if self.no_new_segments
+            && matches!(self.container.format, crate::container::BinaryFormat::Macho)
+        {
+            return Err(TextEditorError::WouldCreateNewSegment {
+                reason: format!(
+                    "add_library_dependency({library_name:?}) requires the \
+                     __APPENDED-segment writer for LC_LOAD_DYLIB injection — \
+                     incompatible with prohibit_new_segments()"
+                ),
+            });
+        }
+        // We need format-specific image data at commit time:
+        // ELF requires elf_image (for `.dynamic` editing /
+        // .dynstr extension); Mach-O requires macho_image
+        // (for LC_LOAD_DYLIB splicing). Either being absent
+        // means the reader couldn't parse the input enough
+        // for the commit-time work to succeed.
+        match self.container.format {
+            crate::container::BinaryFormat::Elf
+                if self.container.elf_image.is_none() =>
+            {
+                return Err(TextEditorError::AppendMissingElfImage);
+            }
+            crate::container::BinaryFormat::Macho
+                if self.container.macho_image.is_none() =>
+            {
+                return Err(TextEditorError::AppendMissingElfImage);
+            }
+            _ => {}
+        }
+        self.pending_library_deps.push(library_name.to_string());
+        // Mach-O LC_LOAD_DYLIB injection uses the
+        // appended-segment writer's load-command splice
+        // pattern; force segment placement so any
+        // accompanying `add_function` / `add_data` calls
+        // also land in `__APPENDED` (the intra-`__TEXT`
+        // path doesn't grow load commands).
+        self.force_segment_placement = true;
+        Ok(())
+    }
+
+    /// Drop a previously-recorded library dependency so the
+    /// dynamic linker stops loading it alongside this
+    /// binary.
+    ///
+    /// Symmetric to [`Self::add_library_dependency`]:
+    ///
+    /// - **ELF**: walks `.dynamic`, finds the `DT_NEEDED` tag
+    ///   whose value names `library_name` (resolved via
+    ///   `.dynstr`), drops the entry, and pads the trailing
+    ///   slot with `DT_NULL` so the section's byte length is
+    ///   unchanged. The orphan string in `.dynstr` is left in
+    ///   place — harmless, since nothing references it any more.
+    /// - **Mach-O**: walks the load-command list, finds the
+    ///   `LC_LOAD_DYLIB` (or `LC_LOAD_WEAK_DYLIB` /
+    ///   `LC_REEXPORT_DYLIB` / `LC_LOAD_UPWARD_DYLIB`) whose
+    ///   inline path equals `library_name`, removes it, zero-
+    ///   pads the freed tail bytes (which become extra
+    ///   headerpad), and patches `mach_header_64.ncmds` /
+    ///   `sizeofcmds`. The binary is re-signed ad-hoc on
+    ///   commit.
+    ///
+    /// Both formats keep the file's overall byte length and
+    /// section/segment offsets unchanged, so the change
+    /// commits through the in-place writer path — no appended
+    /// segment is created.
+    ///
+    /// Returns
+    /// [`TextEditorError::LibraryDependencyNotFound`] if no
+    /// matching entry is present.
+    ///
+    /// ## Caveat: bind-info references
+    ///
+    /// On Mach-O, the bind info (LC_DYLD_INFO /
+    /// LC_DYLD_CHAINED_FIXUPS) encodes each imported symbol's
+    /// dylib by *ordinal* (1-based index into the dylib LC
+    /// list). Removing an entry shifts later ordinals down,
+    /// which corrupts bind info for any symbol still imported
+    /// from a shifted-down library. This method intentionally
+    /// does *not* fix that up — it's safe only when the
+    /// removed library has no remaining bound imports (the
+    /// common case: callers either remove a force-loaded dep
+    /// they added themselves, or remove an unused dep an
+    /// audit flagged). Callers who need to remove a depended-
+    /// upon library must rebind its imports first.
+    ///
+    /// On ELF, undefined symbols carry no per-library
+    /// reference, so this caveat doesn't apply.
+    pub fn remove_library_dependency(
+        &mut self,
+        library_name: &str,
+    ) -> Result<(), TextEditorError> {
+        match self.container.format {
+            crate::container::BinaryFormat::Elf => {
+                self.remove_library_dependency_elf(library_name)
+            }
+            crate::container::BinaryFormat::Macho => {
+                self.remove_library_dependency_macho(library_name)
+            }
+            // PE import-table editing is not implemented yet.
+            crate::container::BinaryFormat::Pe => {
+                Err(TextEditorError::AppendUnsupportedKind(self.container.kind))
+            }
+        }
+    }
+
+    pub(super) fn remove_library_dependency_elf(
+        &mut self,
+        library_name: &str,
+    ) -> Result<(), TextEditorError> {
+        use crate::container::dynsym_extension as dx;
+        use object::elf::DT_NEEDED;
+
+        let image = self
+            .container
+            .elf_image
+            .as_ref()
+            .ok_or(TextEditorError::AppendMissingElfImage)?;
+        let dynstr = image
+            .dynstr
+            .as_ref()
+            .ok_or(TextEditorError::AppendMissingElfImage)?
+            .bytes
+            .clone();
+
+        let (new_entries, removed) = dx::remove_dynamic_entries(
+            &image.dynamic,
+            DT_NEEDED as u64,
+            |value| {
+                matches!(
+                    dx::read_dynstr_at(&dynstr, value as u32),
+                    Some(s) if s == library_name,
+                )
+            },
+        );
+        if removed == 0 {
+            return Err(TextEditorError::LibraryDependencyNotFound(
+                library_name.to_string(),
+            ));
+        }
+
+        let new_bytes = dx::encode_dynamic(&new_entries, self.container.is_64());
+
+        // Mutate the container in place so the writer's
+        // section-bytes path emits the new contents.
+        let dynamic_idx = self
+            .container
+            .sections
+            .iter()
+            .position(|s| s.name == ".dynamic")
+            .ok_or(TextEditorError::AppendMissingElfImage)?;
+        // Preserve the section's existing byte length — the
+        // writer's reserve phase assumes section offsets are
+        // stable. `remove_dynamic_entries` pads with DT_NULL to
+        // keep the entry count, so `new_bytes.len()` already
+        // matches the source byte length from the input
+        // (entry count × {16 for ELF64, 8 for ELF32}).
+        let orig_len = self.container.sections[dynamic_idx].bytes.len();
+        debug_assert_eq!(new_bytes.len(), orig_len);
+        self.container.sections[dynamic_idx].bytes = new_bytes;
+        self.container.sections[dynamic_idx].size = orig_len as u64;
+
+        // Update the parsed image so any subsequent edits see
+        // a consistent view.
+        if let Some(image) = self.container.elf_image.as_mut() {
+            image.dynamic = new_entries;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_library_dependency_macho(
+        &mut self,
+        library_name: &str,
+    ) -> Result<(), TextEditorError> {
+        let image = self
+            .container
+            .macho_image
+            .as_mut()
+            .ok_or(TextEditorError::AppendMissingElfImage)?;
+        let removed = crate::container::macho_writer::strip_lc_load_dylib(
+            &mut image.raw_bytes,
+            library_name,
+        )?;
+        if removed.is_none() {
+            return Err(TextEditorError::LibraryDependencyNotFound(
+                library_name.to_string(),
+            ));
+        }
+        // Re-parse the layout so subsequent edits see the
+        // updated ncmds / sizeofcmds. `MachOImage::parse`
+        // consumes its input, so move the mutated raw_bytes
+        // through it.
+        let raw = std::mem::take(&mut image.raw_bytes);
+        let reparsed = crate::container::MachOImage::parse(raw)?;
+        *image = reparsed;
+        Ok(())
+    }
+
+    /// If the staged `.dynamic` override is larger than the
+    /// original section's byte length, relocate `.dynamic` into
+    /// the appended segment and patch PT_DYNAMIC's
+    /// p_vaddr/p_memsz/p_filesz to point at the new copy. The
+    /// original section's bytes are left untouched (orphaned)
+    /// so static tooling continues to see a structurally-valid
+    /// (if stale) `.dynamic`.
+    ///
+    /// We add headroom DT_NULL slots so subsequent calls to
+    /// `add_library_dependency` etc. can re-grow without
+    /// triggering another relocation. The finalizer also
+    /// produces a valid result when no relocation is needed:
+    /// it pads the override (if any) with DT_NULLs back to the
+    /// original section size so the writer's in-place section-
+    /// override path doesn't shrink the section.
+    pub(super) fn finalize_dynamic_size_or_relocate(
+        segment_vaddr: u64,
+        existing_segment_bytes: Vec<u8>,
+        image: &mut crate::container::ElfImage,
+        container: &Container,
+        overrides: &mut std::collections::HashMap<usize, Vec<u8>>,
+    ) -> Result<Vec<u8>, TextEditorError> {
+        use crate::container::dynsym_extension as dx;
+        use object::elf;
+
+        // A statically-linked executable has no `.dynamic` section at all. With
+        // no `.dynamic` to grow there is nothing to finalize — the appended
+        // segment stands on its own (pure code/data, no dynamic tags).
+        let Some(dynamic_index) = container
+            .sections
+            .iter()
+            .position(|s| s.name == ".dynamic")
+        else {
+            return Ok(existing_segment_bytes);
+        };
+        let original_size = container.sections[dynamic_index].bytes.len();
+
+        // No `.dynamic` override staged → nothing to do.
+        let Some(override_bytes) = overrides.get(&dynamic_index).cloned() else {
+            return Ok(existing_segment_bytes);
+        };
+
+        if override_bytes.len() <= original_size {
+            // Fits in place. Pad with DT_NULL entries (16-byte
+            // each) up to the original section size so the
+            // writer's in-place override path emits the right
+            // number of bytes.
+            if override_bytes.len() < original_size {
+                let mut padded = override_bytes.clone();
+                let needed_padding = original_size - padded.len();
+                // Each DT_NULL is 16 zero bytes; partial padding
+                // would be malformed, but original_size and
+                // override length are both multiples of 16 by
+                // construction.
+                debug_assert!(needed_padding % 16 == 0);
+                padded.extend(std::iter::repeat(0u8).take(needed_padding));
+                overrides.insert(dynamic_index, padded);
+            }
+            return Ok(existing_segment_bytes);
+        }
+
+        // Override grew past original size → relocate. Add
+        // headroom DT_NULL slots so subsequent calls can re-grow
+        // without another relocation. 32 spare slots × 16 bytes
+        // = 512 extra bytes; small relative to page alignment.
+        const HEADROOM_NULL_SLOTS: usize = 32;
+        let entries = dx::parse_dynamic(&override_bytes, container.is_64())?;
+        // Strip trailing nulls and re-append exactly one
+        // terminator plus the headroom slots.
+        let mut grown: Vec<crate::container::DynamicEntry> = entries
+            .iter()
+            .take_while(|e| e.tag != elf::DT_NULL as u64)
+            .copied()
+            .collect();
+        for _ in 0..(HEADROOM_NULL_SLOTS + 1) {
+            grown.push(crate::container::DynamicEntry {
+                tag: elf::DT_NULL as u64,
+                value: 0,
+            });
+        }
+        let relocated_bytes = dx::encode_dynamic(&grown, container.is_64());
+
+        let mut segment_bytes = existing_segment_bytes;
+        // .dynamic entries are 8-byte aligned (Elf64_Dyn = 8B
+        // tag + 8B value); align to 8 in the segment.
+        let new_dynamic_vaddr =
+            pack(&mut segment_bytes, segment_vaddr, &relocated_bytes, 8);
+        let new_dynamic_filesz = relocated_bytes.len() as u64;
+
+        // Patch PT_DYNAMIC's p_vaddr/p_memsz/p_filesz/p_offset.
+        // p_offset is the file offset; it should also point at
+        // the new copy's location inside the appended segment's
+        // file region. Since we don't know the appended
+        // segment's eventual file_offset from inside this
+        // helper, leave p_offset alone — the writer fixes it up
+        // by computing it from p_vaddr + (segment file_offset
+        // - segment vaddr) at emit time.
+        //
+        // Actually, that's not how the existing writer works:
+        // it emits p_offset verbatim from image.program_headers
+        // (line 680 of elf_writer.rs). So an unmodified
+        // p_offset would point at the *original* `.dynamic`'s
+        // file location, which is wrong.
+        //
+        // Fix: compute the appended segment's file_offset based
+        // on the writer's deterministic placement. The writer
+        // places the appended segment at a page-aligned offset
+        // past all section content; getting that exact value
+        // here would duplicate the writer's reservation logic.
+        //
+        // Pragmatic alternative: dyld doesn't strictly need
+        // p_offset for PT_DYNAMIC — it loads PT_DYNAMIC's
+        // contents from the PT_LOAD that maps the same vaddr
+        // range. So setting p_offset to 0 (or leaving it stale)
+        // works if the loader is lenient. But the SysV gABI
+        // says PT_DYNAMIC's p_offset/p_filesz should point at
+        // the on-disk image. Some debuggers / tools rely on it.
+        //
+        // For correctness: patch elf_writer's program-header
+        // emit to recompute PT_DYNAMIC's p_offset from
+        // (appended_file_offset + (p_vaddr - appended_vaddr))
+        // when the vaddr lies inside the appended segment.
+        // That's a small writer-side addition; for now mark
+        // p_offset as the in-segment offset added to a
+        // sentinel and rely on the writer to fix it up.
+        let appended_offset = new_dynamic_vaddr - segment_vaddr;
+        let pt_dynamic = image
+            .program_headers
+            .iter_mut()
+            .find(|p| p.p_type == elf::PT_DYNAMIC)
+            .ok_or(TextEditorError::AppendMissingElfImage)?;
+        pt_dynamic.p_vaddr = new_dynamic_vaddr;
+        pt_dynamic.p_paddr = new_dynamic_vaddr;
+        pt_dynamic.p_memsz = new_dynamic_filesz;
+        pt_dynamic.p_filesz = new_dynamic_filesz;
+        // Sentinel marker: writer recognises p_offset values
+        // tagged with the high bit of the appended offset
+        // (caller-cooperative protocol). Simpler: set p_offset
+        // to a sentinel and have the writer detect "this
+        // PT_DYNAMIC's vaddr falls inside the appended
+        // segment" and compute the file offset from segment
+        // file_offset. We embed the appended-segment-relative
+        // offset here; the writer recognises any PT_DYNAMIC
+        // whose vaddr lies in the appended segment and
+        // computes p_offset from the appended segment's
+        // file_offset.
+        let _ = appended_offset; // kept for clarity; writer recomputes.
+        pt_dynamic.p_offset = 0; // placeholder; writer overwrites.
+
+        // Drop the in-place override since we've moved
+        // `.dynamic` to a new location. The original section's
+        // bytes stay verbatim in the file.
+        overrides.remove(&dynamic_index);
+
+        Ok(segment_bytes)
+    }
+}

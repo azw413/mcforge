@@ -34,7 +34,7 @@ pub use isa_impl::X86Isa;
 pub use synth::{call_through, jmp_through, lea_rip, synthesized, X86Frame};
 pub use sweep::{
     disassemble_bytes, flag_bits, project_operands, Bitness, DisassembleError,
-    X86DecodedInstruction, X86Operand, X86RegUse, X86RrOp,
+    Width, X86DecodedInstruction, X86Operand, X86RegUse, X86RrOp,
 };
 
 use crate::container::Architecture;

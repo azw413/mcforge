@@ -19,6 +19,7 @@ const INSTRUCTION_BYTES: usize = 4;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 /// Why a linear sweep ([`disassemble_bytes`]) failed.
+#[non_exhaustive]
 pub enum DisassembleError {
     /// `bytes.len()` was not a multiple of 4. AArch64 instructions are
     /// always exactly four bytes; an unaligned length is almost certainly
@@ -38,6 +39,28 @@ pub enum DisassembleError {
         /// Why it didn't decode.
         source: DecodeError,
     },
+}
+
+impl std::fmt::Display for DisassembleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnalignedLength { length } => {
+                write!(f, "AArch64 code length {length} isn't a multiple of 4")
+            }
+            Self::DecodeFailed { address, word, .. } => {
+                write!(f, "can't decode {word:#010x} at {address:#x}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DisassembleError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DecodeFailed { source, .. } => Some(source),
+            Self::UnalignedLength { .. } => None,
+        }
+    }
 }
 
 /// Decode every instruction in `bytes`, treated as a contiguous AArch64

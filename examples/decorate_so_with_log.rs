@@ -58,8 +58,8 @@
 //! `cargo run --example decorate_so_with_log`.
 
 use mcforge::container::Container;
-use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+use mcforge::isa::aarch64::{Aarch64Isa, Register};
+use mcforge::rewrite::{aarch64, BinaryEditor, Target};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -111,64 +111,38 @@ fn main() -> ExitCode {
     );
 
     // ---------------------------------------------------------------
-    // Build the new function. Each instruction is constructed by
-    // decoding a known-good AArch64 word, then (where the
-    // instruction references a symbol) substituting a symbolic
-    // operand. The rewriter's macro-fusion pass then folds
-    // adrp+add pairs against `Target::Symbol` into a
-    // `LoadAddress` macro that resolves at the appended
-    // function's final virtual address.
+    // Build the new function from instruction words, with the
+    // `aarch64` builder helpers for anything that refers to a symbol.
+    // `load_address` emits an adrp+add pair that `add_function` fuses
+    // into one address load, resolved at the appended function's final
+    // virtual address.
     // ---------------------------------------------------------------
-    let template = |word: u32| {
-        let decoded = aarch64::decode_instruction(0, word).expect("decode template");
-        RewriteInstruction {
-            mnemonic: decoded.mnemonic,
-            operands: decoded
-                .operands
-                .into_iter()
-                .map(RewriteOperand::Decoded)
-                .collect(),
-            original_address: None,
-            source_size: None,
-            layout_size: None,
-        }
+    let words = |words: &[u32]| aarch64::words(words).expect("valid instruction words");
+    let load_address = |xd: u8, target: Target| {
+        aarch64::load_address(Register::x(xd), target).expect("valid register").to_vec()
     };
-    let symbolic_adrp = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::PageTarget(_))))
-            .unwrap() = RewriteOperand::Page(target);
-        t
-    };
-    let symbolic_bl = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))))
-            .unwrap() = RewriteOperand::Branch(target);
-        t
-    };
-
-    let body = vec![
-        template(0xa9be7bfd),    // stp x29, x30, [sp, #-32]!
-        template(0xf9000bf3),    // str x19, [sp, #16]
-        template(0x910003fd),    // mov x29, sp
-        template(0xaa0003f3),    // mov x19, x0   — spill n
-        template(0xaa1f03e0),    // mov x0, xzr   — RTLD_DEFAULT
-        symbolic_adrp(0x90000001, Target::Symbol(puts_name_id)), // adrp x1, &"puts"
-        template(0x91000021),    // add  x1, x1, #lo12  (fused)
-        symbolic_bl(0x94000000, Target::Symbol(dlsym_id)),       // bl dlsym
-        template(0xaa0003f0),    // mov x16, x0   — resolved puts ptr
-        symbolic_adrp(0x90000000, Target::Symbol(msg_id)),       // adrp x0, &msg
-        template(0x91000000),    // add  x0, x0, #lo12  (fused)
-        template(0xd63f0200),    // blr x16        — call puts(msg)
-        template(0x2a1303e0),    // mov w0, w19    — restore n
-        template(0x531f7800),    // lsl w0, w0, #1 — n * 2
-        template(0xf9400bf3),    // ldr x19, [sp, #16]
-        template(0xa8c27bfd),    // ldp x29, x30, [sp], #32
-        template(0xd65f03c0),    // ret
-    ];
+    let body = [
+        words(&[
+            0xa9be7bfd, // stp x29, x30, [sp, #-32]!
+            0xf9000bf3, // str x19, [sp, #16]
+            0x910003fd, // mov x29, sp
+            0xaa0003f3, // mov x19, x0   — spill n
+            0xaa1f03e0, // mov x0, xzr   — RTLD_DEFAULT
+        ]),
+        load_address(1, Target::Symbol(puts_name_id)), // x1 = "puts"
+        vec![aarch64::bl(Target::Symbol(dlsym_id))],
+        words(&[0xaa0003f0]), // mov x16, x0   — resolved puts ptr
+        load_address(0, Target::Symbol(msg_id)), // x0 = msg
+        words(&[
+            0xd63f0200, // blr x16        — call puts(msg)
+            0x2a1303e0, // mov w0, w19    — restore n
+            0x531f7800, // lsl w0, w0, #1 — n * 2
+            0xf9400bf3, // ldr x19, [sp, #16]
+            0xa8c27bfd, // ldp x29, x30, [sp], #32
+            0xd65f03c0, // ret
+        ]),
+    ]
+    .concat();
     let log_id = editor
         .binary
         .add_function("greet_log_double", body)
@@ -181,21 +155,9 @@ fn main() -> ExitCode {
         .function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .aarch64_mut()
-        .unwrap()
-        .replace_instruction_at(
-            greet_double_addr,
-            RewriteInstruction {
-                mnemonic: Aarch64Mnemonic::B,
-                operands: vec![RewriteOperand::Branch(Target::Symbol(log_id))],
-                original_address: Some(greet_double_addr),
-                source_size: None,
-                layout_size: None,
-            },
-        )
+        .text_mut::<Aarch64Isa>()
+        .expect("lifted AArch64 text")
+        .replace_instruction_at(greet_double_addr, aarch64::b(Target::Symbol(log_id)))
         .expect("replace_instruction_at");
     println!("patched greet_double[0] (0x{greet_double_addr:x}) -> b greet_log_double");
 

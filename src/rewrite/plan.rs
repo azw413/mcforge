@@ -5,7 +5,7 @@
 //!
 //! Workflow:
 //!
-//! 1. [`RewritePlan::lift`] / [`RewritePlan::lift_with_container`]
+//! 1. [`RewritePlan::lift`]
 //!    converts a CFG plus its decoded instructions into a plan
 //!    whose branch targets are symbolic. The ISA's
 //!    [`Isa::fuse_macros`] hook recognises common
@@ -58,7 +58,8 @@ impl<I: Isa> std::fmt::Debug for RewritePlan<I> {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 /// Why an edit to a [`RewritePlan`] failed.
-pub enum EditError {
+#[non_exhaustive]
+pub enum PlanError {
     /// No op was lifted from this source address.
     AddressNotFound(u64),
     /// The op at this address has no branch operand to redirect.
@@ -71,10 +72,24 @@ pub enum EditError {
     UnknownBlock(BasicBlockId),
 }
 
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AddressNotFound(a) => write!(f, "no lifted op at {a:#x}"),
+            Self::NoBranchOperand(a) => write!(f, "the op at {a:#x} has no branch operand"),
+            Self::NotAMacro(a) => write!(f, "the op at {a:#x} isn't a fused macro"),
+            Self::NotAnInstruction(a) => write!(f, "the op at {a:#x} isn't a single instruction"),
+            Self::UnknownBlock(id) => write!(f, "no block {id:?}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
 /// Per-instruction view into a decoded slice. The plan layer
 /// is generic over how decoded instructions are represented;
 /// callers feed in `(address, mnemonic, operands)` triples.
-pub struct DecodedRef<'a, I: Isa> {
+pub(crate) struct DecodedRef<'a, I: Isa> {
     /// Address of the instruction.
     pub address: u64,
     /// Its mnemonic.
@@ -91,69 +106,28 @@ pub struct DecodedRef<'a, I: Isa> {
 }
 
 impl<I: Isa> RewritePlan<I> {
-    /// Convenience: lift directly from a slice of per-ISA
-    /// `DecodedInstruction`s without the caller having to
-    /// build a [`DecodedRef`] vec. Works for any ISA via the
-    /// [`Isa::decoded_address`] / [`Isa::decoded_mnemonic`] /
-    /// [`Isa::decoded_operands`] accessors.
-    pub fn lift_from_decoded(
-        cfg: &ControlFlowGraph,
-        instructions: &[I::DecodedInstruction],
-    ) -> Self {
-        let refs: Vec<DecodedRef<I>> = instructions
-            .iter()
-            .map(|i| DecodedRef {
-                address: I::decoded_address(i),
-                mnemonic: I::decoded_mnemonic(i),
-                operands: I::decoded_operands(i),
-                size: I::decoded_size(i),
-                layout_size: I::decoded_layout_size(i),
-            })
-            .collect();
-        Self::lift_inner(cfg, &refs, None)
-    }
-
-    /// Like [`Self::lift_from_decoded`] but threads a
-    /// [`Container`] for symbol resolution during lift.
-    pub fn lift_from_decoded_with_container(
-        cfg: &ControlFlowGraph,
-        instructions: &[I::DecodedInstruction],
-        container: &Container,
-    ) -> Self {
-        let refs: Vec<DecodedRef<I>> = instructions
-            .iter()
-            .map(|i| DecodedRef {
-                address: I::decoded_address(i),
-                mnemonic: I::decoded_mnemonic(i),
-                operands: I::decoded_operands(i),
-                size: I::decoded_size(i),
-                layout_size: I::decoded_layout_size(i),
-            })
-            .collect();
-        Self::lift_inner(cfg, &refs, Some(container))
-    }
-}
-
-impl RewritePlan<crate::isa::aarch64::Aarch64Isa> {
-    /// AArch64 convenience alias for
-    /// [`Self::lift_from_decoded`]. Preserved so callers
-    /// migrating from the pre-generic API don't have to
-    /// rename.
+    /// Lift decoded instructions into a plan, one block per block of `cfg`.
+    ///
+    /// PC-relative operands become symbolic [`Target`]s: a target inside
+    /// `cfg` becomes a [`Target::Block`]. With a `container`, relocations and
+    /// symbols are used too, so (for example) a call to another function
+    /// becomes a [`Target::Symbol`] rather than a fixed address.
     pub fn lift(
         cfg: &ControlFlowGraph,
-        instructions: &[crate::isa::aarch64::DecodedInstruction],
+        instructions: &[I::DecodedInstruction],
+        container: Option<&Container>,
     ) -> Self {
-        Self::lift_from_decoded(cfg, instructions)
-    }
-
-    /// AArch64 convenience alias for
-    /// [`Self::lift_from_decoded_with_container`].
-    pub fn lift_with_container(
-        cfg: &ControlFlowGraph,
-        instructions: &[crate::isa::aarch64::DecodedInstruction],
-        container: &Container,
-    ) -> Self {
-        Self::lift_from_decoded_with_container(cfg, instructions, container)
+        let refs: Vec<DecodedRef<I>> = instructions
+            .iter()
+            .map(|i| DecodedRef {
+                address: I::decoded_address(i),
+                mnemonic: I::decoded_mnemonic(i),
+                operands: I::decoded_operands(i),
+                size: I::decoded_size(i),
+                layout_size: I::decoded_layout_size(i),
+            })
+            .collect();
+        Self::lift_inner(cfg, &refs, container)
     }
 }
 
@@ -179,28 +153,6 @@ impl<I: Isa> RewritePlan<I> {
                 ops,
             }],
         }
-    }
-
-    /// Lift a `(CFG, decoded-refs)` pair into a rewrite plan.
-    /// The generic form takes [`DecodedRef`] slices —
-    /// per-ISA helpers (e.g. AArch64's [`Self::lift`]) provide
-    /// nicer wrappers that take the ISA's native
-    /// `DecodedInstruction` type directly.
-    pub fn lift_refs<'a>(
-        cfg: &ControlFlowGraph,
-        instructions: &'a [DecodedRef<'a, I>],
-    ) -> Self {
-        Self::lift_inner(cfg, instructions, None)
-    }
-
-    /// Generic form of [`Self::lift_with_container`] taking
-    /// [`DecodedRef`] slices directly.
-    pub fn lift_refs_with_container<'a>(
-        cfg: &ControlFlowGraph,
-        instructions: &'a [DecodedRef<'a, I>],
-        container: &Container,
-    ) -> Self {
-        Self::lift_inner(cfg, instructions, Some(container))
     }
 
     fn lift_inner<'a>(
@@ -318,14 +270,14 @@ impl<I: Isa> RewritePlan<I> {
     }
 
     /// Point the branch at source `address` at `new_target`.
-    pub fn redirect_branch(&mut self, address: u64, new_target: Target) -> Result<(), EditError> {
+    pub fn redirect_branch(&mut self, address: u64, new_target: Target) -> Result<(), PlanError> {
         let op = self
             .op_at_mut(address)
-            .ok_or(EditError::AddressNotFound(address))?;
+            .ok_or(PlanError::AddressNotFound(address))?;
         let instr = match op {
             RewriteOp::Instruction(instr) => instr,
             RewriteOp::Macro(_) | RewriteOp::Raw(_) => {
-                return Err(EditError::NotAnInstruction(address))
+                return Err(PlanError::NotAnInstruction(address))
             }
         };
         for operand in &mut instr.operands {
@@ -337,7 +289,7 @@ impl<I: Isa> RewritePlan<I> {
                 _ => {}
             }
         }
-        Err(EditError::NoBranchOperand(address))
+        Err(PlanError::NoBranchOperand(address))
     }
 
     /// Point the macro at source `address` at `new_target`.
@@ -345,16 +297,16 @@ impl<I: Isa> RewritePlan<I> {
         &mut self,
         address: u64,
         new_target: Target,
-    ) -> Result<(), EditError> {
+    ) -> Result<(), PlanError> {
         let op = self
             .op_at_mut(address)
-            .ok_or(EditError::AddressNotFound(address))?;
+            .ok_or(PlanError::AddressNotFound(address))?;
         match op {
             RewriteOp::Macro(macro_op) => {
                 macro_op.target = new_target;
                 Ok(())
             }
-            RewriteOp::Instruction(_) | RewriteOp::Raw(_) => Err(EditError::NotAMacro(address)),
+            RewriteOp::Instruction(_) | RewriteOp::Raw(_) => Err(PlanError::NotAMacro(address)),
         }
     }
 
@@ -364,12 +316,12 @@ impl<I: Isa> RewritePlan<I> {
         &mut self,
         block: BasicBlockId,
         new_terminator: RewriteInstruction<I>,
-    ) -> Result<(), EditError> {
+    ) -> Result<(), PlanError> {
         let block_index = block.0;
         let block = self
             .blocks
             .get_mut(block_index)
-            .ok_or(EditError::UnknownBlock(BasicBlockId(block_index)))?;
+            .ok_or(PlanError::UnknownBlock(BasicBlockId(block_index)))?;
         let new = RewriteOp::Instruction(new_terminator);
         if let Some(last) = block.ops.last_mut() {
             *last = new;
@@ -384,10 +336,10 @@ impl<I: Isa> RewritePlan<I> {
         &mut self,
         address: u64,
         new_instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<(), EditError> {
+    ) -> Result<(), PlanError> {
         let (block_index, op_index) = self
             .locate(address)
-            .ok_or(EditError::AddressNotFound(address))?;
+            .ok_or(PlanError::AddressNotFound(address))?;
         let block = &mut self.blocks[block_index];
         let insert_at = op_index + 1;
         for (offset, instruction) in new_instructions.into_iter().enumerate() {
@@ -399,10 +351,10 @@ impl<I: Isa> RewritePlan<I> {
     }
 
     /// Remove the op at source `address`, returning it.
-    pub fn remove_at_address(&mut self, address: u64) -> Result<RewriteOp<I>, EditError> {
+    pub fn remove_at_address(&mut self, address: u64) -> Result<RewriteOp<I>, PlanError> {
         let (block_index, op_index) = self
             .locate(address)
-            .ok_or(EditError::AddressNotFound(address))?;
+            .ok_or(PlanError::AddressNotFound(address))?;
         Ok(self.blocks[block_index].ops.remove(op_index))
     }
 }

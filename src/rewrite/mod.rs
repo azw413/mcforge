@@ -35,14 +35,15 @@
 //! - Symbol and constant target resolution: types are defined, but no
 //!   resolver exists until binary-container ingest lands.
 
-pub mod commit;
-pub mod data;
-pub mod editor;
-pub mod emit;
-pub mod ir;
-pub mod layout;
-pub mod plan;
-pub mod space;
+mod aarch64_build;
+pub(crate) mod commit;
+pub(crate) mod data;
+pub(crate) mod editor;
+pub(crate) mod emit;
+pub(crate) mod ir;
+pub(crate) mod layout;
+pub(crate) mod plan;
+pub(crate) mod space;
 
 pub use commit::commit_to_container;
 pub use data::{
@@ -50,12 +51,10 @@ pub use data::{
     DataLift, DataLiftError, DataPayload, DataSection,
 };
 pub use editor::{
-    AppendedSectionNames, BinaryEditor, BinaryState, InitialiserPosition, LiftedTextSection, RegionId,
-    RelocateOptions, Reservation,
-    ScatterPlacement, TextEditorError,
+    AppendedSectionNames, BinaryEditor, BinaryState, EditError, InitialiserPosition, LiftMode,
+    LiftOptions, LiftReport, LiftedIsa, LiftedTextSection, LiftedTextSectionAny, RegionId,
+    RelocateOptions, Reservation, ScatterPlacement, X86LiftedTextSection,
 };
-#[allow(deprecated)]
-pub use editor::TextEditor;
 pub use emit::{emit, EmitError, EmitOutput, EmittedRelocation};
 pub use ir::{
     ConstantId, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, SymbolId,
@@ -70,9 +69,10 @@ pub use plan::RewritePlan;
 /// `rewrite::aarch64::RewriteInstruction` is
 /// `rewrite::RewriteInstruction<Aarch64Isa>`.
 macro_rules! isa_aliases {
-    ($(#[$doc:meta])* $module:ident, $isa:ty, $isa_name:literal) => {
+    ($(#[$doc:meta])* $module:ident, $isa:ty, $isa_name:literal $(; $($extra:item)*)?) => {
         $(#[$doc])*
         pub mod $module {
+            $($($extra)*)?
             #[doc = concat!("[`RewriteInstruction`](super::RewriteInstruction) for ", $isa_name, ".")]
             pub type RewriteInstruction = super::ir::RewriteInstruction<$isa>;
             #[doc = concat!("[`RewriteOperand`](super::RewriteOperand) for ", $isa_name, ".")]
@@ -94,8 +94,11 @@ macro_rules! isa_aliases {
 }
 
 isa_aliases!(
-    /// The rewrite types for AArch64.
-    aarch64, crate::isa::aarch64::Aarch64Isa, "AArch64"
+    /// The rewrite types for AArch64, and helpers for building instructions:
+    /// see [`b`](aarch64::b), [`load_address`](aarch64::load_address) and
+    /// [`words`](aarch64::words).
+    aarch64, crate::isa::aarch64::Aarch64Isa, "AArch64";
+    pub use super::aarch64_build::*;
 );
 isa_aliases!(
     /// The rewrite types for ARMv7 in ARM (A32) mode.
@@ -111,12 +114,13 @@ isa_aliases!(
 );
 
 pub use layout::{
-    lay_out, lay_out_scattered, EmitStrategy, InstructionLayout, Layout, LayoutError,
+    lay_out, lay_out_for_size, lay_out_scattered, EmitStrategy, InstructionLayout, Layout,
+    LayoutError,
 };
-pub use plan::EditError;
+pub use plan::PlanError;
 pub use space::{
-    Carve, CarveError, Exhaustion, FreeExtent, PlannedReservation, Region, ReserveError,
-    ReserveRequest, SpaceSource,
+    plan_reservation, Carve, CarveError, Exhaustion, FreeExtent, PlannedReservation, Region,
+    ReserveError, ReserveRequest, SpaceSource,
 };
 
 pub use crate::mc::ControlFlowGraph;

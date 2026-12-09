@@ -4,9 +4,9 @@
 //!
 //! Pattern:
 //!
-//! 1. Open the library through [`Container`] and a [`TextEditor`].
+//! 1. Open the library through [`Container`] and a [`BinaryEditor`].
 //! 2. Build the new function as a list of [`RewriteInstruction`]s.
-//! 3. Register it via [`TextEditor::add_function`]; receive a
+//! 3. Register it via [`BinaryState::add_function`]; receive a
 //!    [`SymbolId`].
 //! 4. Patch an existing call site to point at the new function.
 //! 5. Commit and write.
@@ -175,11 +175,7 @@ fn main() -> ExitCode {
         layout_size: None,
     };
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .aarch64_mut()
-        .unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
         .replace_instruction_at(greet_double_addr, tail_call)
         .expect("replace_instruction_at");
     println!(

@@ -41,6 +41,7 @@ pub enum ThumbWidth {
 /// short branch.
 #[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ThumbMnemonic {
     // Data-processing
     Add,
@@ -122,6 +123,7 @@ impl ThumbMnemonic {
 /// the decoder logic stays explicit (no field-by-field
 /// metadata interpretation at runtime).
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum OperandShape {
     /// `mnemonic Rd, Rn, Rm` — three low registers in
     /// fields `[2:0]`, `[5:3]`, `[8:6]`. Used by Thumb-1

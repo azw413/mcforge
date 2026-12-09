@@ -23,6 +23,7 @@ pub struct InstructionId(pub usize);
 
 /// A relocatable address expression.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Address {
     /// A fixed address.
     Absolute(u64),

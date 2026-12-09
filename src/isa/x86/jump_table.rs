@@ -21,6 +21,7 @@ use iced_x86::{Code, Mnemonic, OpKind, Register};
 
 /// How a table's entries encode their targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JumpTableKind {
     /// `target = table + (entry as i32)`.
     TableRelative,

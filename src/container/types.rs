@@ -17,6 +17,7 @@ pub struct RelocationId(pub usize);
 
 /// Container format detected at parse time.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum BinaryFormat {
     /// Mach-O (Apple platforms).
     Macho,
@@ -28,6 +29,7 @@ pub enum BinaryFormat {
 
 /// Architecture exposed by the container's header.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum Architecture {
     /// 64-bit ARM (AArch64 / A64).
     Aarch64,
@@ -52,6 +54,7 @@ pub enum Architecture {
 /// nearest neutral category so callers can ask "is this code?" without
 /// knowing about `__TEXT,__text` vs. `.text`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum SectionKind {
     /// Executable code.
     Text,
@@ -100,6 +103,7 @@ pub struct Section {
 
 /// Format-specific flag bits attached to a section. Currently only ELF.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum SectionFlags {
     /// ELF section flags.
     Elf {
@@ -122,6 +126,7 @@ impl Section {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 /// What a [`Symbol`] names.
+#[non_exhaustive]
 pub enum SymbolKind {
     /// Code.
     Function,
@@ -137,6 +142,7 @@ pub enum SymbolKind {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 /// A [`Symbol`]'s linkage.
+#[non_exhaustive]
 pub enum SymbolBinding {
     /// Visible only within this file.
     Local,
@@ -180,6 +186,7 @@ pub struct Symbol {
 /// raw so visibility (HIDDEN, PROTECTED, INTERNAL) and exotic types
 /// (STT_GNU_IFUNC, STT_TLS) round-trip.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum SymbolExtraFlags {
     /// ELF symbol flags.
     Elf {
@@ -204,6 +211,7 @@ pub enum SymbolExtraFlags {
 /// runtime harness when the loaded address ended up wrong by orders of
 /// magnitude.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum RelocationKind {
     /// 26-bit PC-relative branch (`b`, `bl`).
     Branch26,
@@ -321,6 +329,7 @@ pub struct Function {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 /// Where a [`Function`] entry came from.
+#[non_exhaustive]
 pub enum FunctionProvenance {
     /// Came from a function-kind symbol in the symbol table.
     Symbol,
@@ -361,6 +370,7 @@ pub struct DwarfFunction {
 /// regenerated through the `object` crate's builder; linked images (shared
 /// objects and executables) go through layout-preserving format writers.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ContainerKind {
     /// Relocatable object (ELF ET_REL, Mach-O MH_OBJECT). The writer
     /// regenerates section layout, symbol/string tables, and
@@ -431,6 +441,7 @@ pub struct Container {
 
 /// File-header flag bits. Currently only ELF.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum FileFlags {
     /// ELF header flags.
     Elf {
@@ -543,6 +554,39 @@ impl Container {
         None
     }
 
+    /// The address of the symbol this binary exports as `name`, the way the
+    /// platform's loader would find it (`dlsym`, `GetProcAddress`), or `None`
+    /// if it doesn't export one.
+    ///
+    /// - PE: the export table, by name. A forwarded export (one that names
+    ///   another DLL's function) has no address here, so it's `None`.
+    /// - ELF: a defined global or weak symbol with default or protected
+    ///   visibility (hidden and internal symbols aren't exported).
+    /// - Mach-O: a defined global or weak symbol. Mach-O symbol names carry
+    ///   the C underscore: `export_address("_greet")`.
+    pub fn export_address(&self, name: &str) -> Option<u64> {
+        if let Some(image) = self.pe_image.as_ref() {
+            return image
+                .exports
+                .iter()
+                .find(|e| e.name.as_deref() == Some(name) && e.forward.is_none())
+                .map(|e| e.address);
+        }
+        self.symbols
+            .iter()
+            .find(|s| {
+                s.name == name
+                    && !s.is_undefined
+                    && matches!(s.binding, SymbolBinding::Global | SymbolBinding::Weak)
+                    && match s.flags {
+                        // STV_DEFAULT (0) or STV_PROTECTED (3).
+                        Some(SymbolExtraFlags::Elf { st_other, .. }) => matches!(st_other & 3, 0 | 3),
+                        _ => true,
+                    }
+            })
+            .map(|s| s.address)
+    }
+
     /// Merged view of all known functions: symbol-kind functions plus any
     /// `DW_TAG_subprogram` from DWARF that doesn't already appear in the
     /// symbol table at the same address.
@@ -605,6 +649,7 @@ impl Container {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 /// Why [`Container::from_bytes`] failed.
+#[non_exhaustive]
 pub enum ContainerError {
     /// Format isn't Mach-O or ELF (or wasn't recognised at all).
     UnsupportedFormat,

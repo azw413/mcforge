@@ -34,23 +34,28 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-pub mod appended_names;
+pub(crate) mod appended_names;
 mod dwarf;
+// Writer-level byte helpers, public only so the integration tests and
+// examples can exercise them directly. Not part of the stable API.
+#[doc(hidden)]
 pub mod dynamic_relocs;
+#[doc(hidden)]
 pub mod dynsym_extension;
 mod elf_image;
 pub(crate) mod elf_writer;
 pub(crate) mod gnu_hash;
-pub mod macho_export_trie;
-pub mod chained_fixups;
-pub mod macho_dyld_info;
-pub mod macho_unwind;
+pub(crate) mod macho_export_trie;
+pub(crate) mod chained_fixups;
+pub(crate) mod macho_dyld_info;
+pub(crate) mod macho_unwind;
 mod macho_image;
-pub mod macho_objc;
-pub mod macho_swift;
-pub mod macho_symtab;
+pub(crate) mod macho_objc;
+pub(crate) mod macho_swift;
+pub(crate) mod macho_symtab;
 pub(crate) mod macho_writer;
-pub mod pe_image;
+pub(crate) mod pe_image;
+#[doc(hidden)]
 pub mod pe_writer;
 mod reader;
 mod types;
@@ -77,7 +82,7 @@ pub use macho_swift::{
     SwiftRef, SwiftType, SwiftTypeKind, SwiftVTableEntry,
 };
 pub use pe_image::{
-    PeBaseReloc, PeExport, PeHeaders, PeImage, PeImport, PeRuntimeFunction, PeSectionFile,
+    PE_MACHINE_AMD64, PeBaseReloc, PeExport, PeHeaders, PeImage, PeImport, PeRuntimeFunction, PeSectionFile,
     PeSectionHeader, PeUnwindInfo,
 };
 pub use types::{

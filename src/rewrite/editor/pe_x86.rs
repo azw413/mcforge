@@ -99,19 +99,19 @@ pub(super) fn commit_pe_append(
     section_overrides: &[(usize, Vec<u8>)],
     mut updated: Container,
     appended: AppendedFunctionsState,
-) -> Result<Vec<u8>, TextEditorError> {
+) -> Result<Vec<u8>, EditError> {
     use crate::container::pe_writer;
 
     let unsupported = queued_unsupported
         .or_else(|| (!appended.exports.is_empty()).then_some("exported functions"));
     if let Some(what) = unsupported {
-        return Err(TextEditorError::PeUnsupported(what.to_string()));
+        return Err(EditError::PeUnsupported(what.to_string()));
     }
     for (index, bytes) in section_overrides {
         updated.sections[*index].bytes = bytes.clone();
     }
     if appended.bytes.is_empty() {
-        return pe_writer::write(&updated).map_err(TextEditorError::from);
+        return pe_writer::write(&updated).map_err(EditError::from);
     }
 
     let section = pe_writer::PeAppendedSection {
@@ -124,7 +124,7 @@ pub(super) fn commit_pe_append(
     let out = pe_writer::write_with_appended_section(&updated, &section)?;
     let image_base = updated.pe_image.as_ref().map_or(0, |i| i.image_base);
     if image_base + out.rva as u64 != appended.segment_vaddr {
-        return Err(TextEditorError::ContainerWrite(
+        return Err(EditError::ContainerWrite(
             crate::container::ContainerWriteError::PeLayout(format!(
                 "appended code was laid out for {:#x} but the section landed at {:#x}",
                 appended.segment_vaddr,
@@ -143,7 +143,7 @@ pub(super) fn commit_pe_append(
 pub(super) fn commit_lifted_x86(
     section: &X86LiftedTextSection,
     container: &Container,
-) -> Result<(Container, EmitOutput, SectionId), TextEditorError> {
+) -> Result<(Container, EmitOutput, SectionId), EditError> {
     // Patch mode (no lifted instruction list): write `.text` VERBATIM and apply
     // the recorded byte-patches (e.g. trampolines) in place. This is the only
     // sound mode for a real binary — re-assembling the whole section relayouts
@@ -155,15 +155,8 @@ pub(super) fn commit_lifted_x86(
             let off = addr
                 .checked_sub(section.base_address)
                 .and_then(|o| usize::try_from(o).ok())
-                .ok_or_else(|| {
-                    TextEditorError::X86Encode(format!("patch addr {addr:#x} before .text base"))
-                })?;
-            if off + patch.len() > bytes.len() {
-                return Err(TextEditorError::X86Encode(format!(
-                    "patch at {addr:#x} ({} bytes) overruns .text",
-                    patch.len()
-                )));
-            }
+                .filter(|off| off + patch.len() <= bytes.len())
+                .ok_or(EditError::PatchOutsideSection { address: *addr, len: patch.len() })?;
             bytes[off..off + patch.len()].copy_from_slice(patch);
         }
         // No relocations: the bytes are the original `.text` verbatim, so its
@@ -174,8 +167,7 @@ pub(super) fn commit_lifted_x86(
         // references are folded/checked in `add_function_from_plan`.
         EmitOutput { bytes, relocations: Vec::new() }
     } else {
-        let assembled = x86::assemble(&section.instructions, section.base_address, section.bitness)
-            .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
+        let assembled = x86::assemble(&section.instructions, section.base_address, section.bitness)?;
         EmitOutput { bytes: assembled.bytes, relocations: Vec::new() }
     };
     let updated = commit_to_container(container, section.section_id, output.clone());
@@ -197,7 +189,7 @@ pub struct X86LiftedTextSection {
     /// Editable instruction list. Each instruction's `ip()` is its
     /// current source address, which `BlockEncoder` uses to resolve
     /// intra-section branch targets. Empty in *patch mode* (see
-    /// [`BinaryEditor::prepare_text_patch`]).
+    /// [`BinaryEditor::lift`] with [`LiftMode::PatchOnly`]).
     pub(super) instructions: Vec<iced_x86::Instruction>,
     /// Byte-patches `(address, bytes)` applied over the verbatim original
     /// `.text` at commit (patch mode) — e.g. a `jmp rel32` trampoline at a
@@ -208,11 +200,11 @@ pub struct X86LiftedTextSection {
 
 impl X86LiftedTextSection {
     /// Index of the instruction whose address is `address`.
-    fn index_at(&self, address: u64) -> Result<usize, TextEditorError> {
+    fn index_at(&self, address: u64) -> Result<usize, EditError> {
         self.instructions
             .iter()
             .position(|i| i.ip() == address)
-            .ok_or(TextEditorError::AddressNotFound(address))
+            .ok_or(EditError::AddressNotFound(address))
     }
 
     /// Retarget the direct branch/call at `address` to point at the
@@ -220,7 +212,7 @@ impl X86LiftedTextSection {
     /// `BlockEncoder` fixes up the displacement (and resizes the branch
     /// if needed); otherwise it's encoded as the reaching form to the
     /// absolute target (e.g. a PLT stub).
-    pub fn redirect_branch_at(&mut self, address: u64, target: u64) -> Result<(), TextEditorError> {
+    pub fn redirect_branch_at(&mut self, address: u64, target: u64) -> Result<(), EditError> {
         let index = self.index_at(address)?;
         self.instructions[index].set_near_branch64(target);
         Ok(())
@@ -232,7 +224,7 @@ impl X86LiftedTextSection {
         &mut self,
         address: u64,
         mut new: iced_x86::Instruction,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         let index = self.index_at(address)?;
         new.set_ip(address);
         self.instructions[index] = new;
@@ -247,18 +239,19 @@ impl X86LiftedTextSection {
     /// Record raw `bytes` to overwrite at `address` at commit (patch mode),
     /// e.g. `int3` fill over a moved function's dead body. Refuses overlap
     /// with an existing patch.
-    pub fn add_patch(&mut self, address: u64, bytes: Vec<u8>) -> Result<(), TextEditorError> {
+    pub fn add_patch(&mut self, address: u64, bytes: Vec<u8>) -> Result<(), EditError> {
         let end = address + bytes.len() as u64;
         if let Some((at, existing)) = self
             .patches
             .iter()
             .find(|(at, existing)| address < at + existing.len() as u64 && *at < end)
         {
-            return Err(TextEditorError::X86Encode(format!(
-                "patch at {address:#x} ({} bytes) overlaps the patch at {at:#x} ({} bytes)",
-                bytes.len(),
-                existing.len()
-            )));
+            return Err(EditError::PatchOverlap {
+                address,
+                len: bytes.len(),
+                existing_address: *at,
+                existing_len: existing.len(),
+            });
         }
         self.patches.push((address, bytes));
         Ok(())
@@ -268,13 +261,12 @@ impl X86LiftedTextSection {
     /// (e.g. a relocated copy in the appended segment). At commit, the 5-byte
     /// `E9 rel32` overwrites the original bytes at `entry`; the rest of `.text`
     /// is written verbatim. `rel32` reaches ±2 GiB, so the appended segment is
-    /// always in range. Use with [`BinaryEditor::prepare_text_patch`] (patch
+    /// always in range. Use with [`BinaryEditor::lift`] with [`LiftMode::PatchOnly`] (patch
     /// mode); the function's now-dead body past the 5 bytes is never executed.
-    pub fn add_trampoline(&mut self, entry: u64, target: u64) -> Result<(), TextEditorError> {
+    pub fn add_trampoline(&mut self, entry: u64, target: u64) -> Result<(), EditError> {
         let instr = iced_x86::Instruction::with_branch(iced_x86::Code::Jmp_rel32_64, target)
-            .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
-        let bytes = x86::encode_instruction(&instr, entry, self.bitness)
-            .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
+            .map_err(|e| x86::EncodeError::Iced(e.to_string()))?;
+        let bytes = x86::encode_instruction(&instr, entry, self.bitness)?;
         self.patches.push((entry, bytes));
         Ok(())
     }
@@ -282,6 +274,7 @@ impl X86LiftedTextSection {
 
 /// Options for [`BinaryEditor::relocate_function`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RelocateOptions {
     /// Fill the original body after the trampoline with `int3`, so the
     /// original code is gone from the output. Refused if anything else
@@ -289,6 +282,14 @@ pub struct RelocateOptions {
     /// a base-relocated pointer). Without it, the body is left in place,
     /// which keeps such references working.
     pub scrub_original: bool,
+}
+
+impl RelocateOptions {
+    /// Set [`Self::scrub_original`].
+    pub fn scrub_original(mut self, scrub: bool) -> Self {
+        self.scrub_original = scrub;
+        self
+    }
 }
 
 impl BinaryEditor {
@@ -313,7 +314,7 @@ impl BinaryEditor {
     /// trampoline is filled with `int3`, provided nothing else refers into it.
     ///
     /// Refused, before anything changes, with
-    /// [`TextEditorError::CannotRelocateFunction`] when: the extent is
+    /// [`EditError::CannotRelocateFunction`] when: the extent is
     /// unknown or shorter than the 5-byte trampoline; the bytes don't decode
     /// exactly up to the end; an indirect jump isn't a recognised jump table
     /// (or a tail call through a RIP-relative pointer slot); a jump-table
@@ -326,11 +327,11 @@ impl BinaryEditor {
         &mut self,
         entry: u64,
         options: RelocateOptions,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         use crate::isa::x86::jump_table::find_jump_tables;
         use crate::isa::x86::X86Isa;
         use iced_x86::{Mnemonic, OpKind};
-        let refuse = |reason: String| TextEditorError::CannotRelocateFunction { address: entry, reason };
+        let refuse = |reason: String| EditError::CannotRelocateFunction { address: entry, reason };
 
         let container = &self.binary.container;
         if container.architecture != Architecture::X86_64 {
@@ -430,11 +431,7 @@ impl BinaryEditor {
             .find(|s| s.address == entry && !s.name.is_empty() && !s.is_undefined)
             .map_or_else(|| format!("sub_{entry:x}"), |s| s.name.clone());
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(
-            &cfg,
-            &instructions,
-            container,
-        );
+        let plan = RewritePlan::<X86Isa>::lift(&cfg, &instructions, Some(container));
         // The copy keeps its table references pointing at the original table
         // for now; they're fixed-size RIP-relative/disp32 encodings, so the
         // layout doesn't depend on where the clone goes.
@@ -484,10 +481,9 @@ impl BinaryEditor {
                     };
                     retargeted.set_memory_displacement64(displacement);
                     let at = moved_to[reference];
-                    let bytes = x86::encode_instruction(&retargeted, at, x86::Bitness::Bits64)
-                        .map_err(|e| TextEditorError::X86Encode(e.to_string()))?;
+                    let bytes = x86::encode_instruction(&retargeted, at, x86::Bitness::Bits64)?;
                     if bytes.len() as u64 != source.size_bytes() {
-                        return Err(TextEditorError::X86Encode(format!(
+                        return Err(refuse(format!(
                             "retargeting the jump-table reference at {reference:#x} changed its size"
                         )));
                     }
@@ -497,9 +493,9 @@ impl BinaryEditor {
         }
 
         if self.text.is_none() {
-            self.prepare_text_patch(&section_name)?;
+            self.lift(&section_name, LiftOptions::default().mode(LiftMode::PatchOnly))?;
         }
-        let text = self.text.as_mut().and_then(|t| t.x86_mut()).expect("x86 patch section");
+        let text = self.x86_text_mut()?;
         text.add_trampoline(entry, copy_address)?;
         if options.scrub_original && end > entry + 5 {
             text.add_patch(entry + 5, vec![0xcc; (end - entry - 5) as usize])?;
@@ -507,58 +503,21 @@ impl BinaryEditor {
         Ok(copy)
     }
 
-    /// Prepare an x86/x86-64 text section for **byte-patch mode**: record its
-    /// id/base/bitness WITHOUT disassembling it (so a real `.text` with embedded
-    /// data/jump-tables doesn't trip the fail-fast sweep). The section is written
-    /// VERBATIM at commit, with only the recorded patches
-    /// ([`X86LiftedTextSection::add_trampoline`]) applied in place — the model for
-    /// relocating a function to the appended segment + trampolining its entry,
-    /// leaving the rest of `.text` (and its RIP-relative refs) untouched.
-    pub fn prepare_text_patch(&mut self, name: &str) -> Result<(), TextEditorError> {
-        if !matches!(
-            self.binary.container.architecture,
-            Architecture::X86_64 | Architecture::X86
-        ) {
-            return Err(TextEditorError::SectionNotText {
-                name: format!("{name} (prepare_text_patch requires an x86 container)"),
-            });
-        }
-        let section = self
-            .binary
-            .container
-            .sections
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| TextEditorError::SectionNotFound(name.to_string()))?;
-        let (base, _code) = section
-            .for_disassembly()
-            .ok_or_else(|| TextEditorError::SectionNotText { name: name.to_string() })?;
-        let bitness = x86::bitness_for_architecture(self.binary.container.architecture)
-            .expect("x86 architecture maps to a bitness");
-        self.text = Some(LiftedTextSectionAny::X86(X86LiftedTextSection {
-            section_id: section.id,
-            base_address: base,
-            bitness,
-            instructions: Vec::new(),
-            patches: Vec::new(),
-        }));
-        Ok(())
-    }
 }
 
 impl BinaryState {
     /// The IAT slot of the PE import called `name` (e.g. `"GetProcAddress"`):
     /// the pointer the loader fills with the function's address. Call
-    /// through it with [`crate::isa::x86::call_through`]. `None` if the
-    /// image doesn't import it (or isn't PE).
-    pub fn pe_import_slot(&self, name: &str) -> Option<u64> {
+    /// through it with [`crate::isa::x86::call_through`].
+    /// [`EditError::SymbolNotFound`] if the image doesn't import it (or isn't
+    /// PE).
+    pub fn pe_import_slot(&self, name: &str) -> Result<u64, EditError> {
         self.container
             .pe_image
-            .as_ref()?
-            .imports
-            .iter()
-            .find(|i| i.name.as_deref() == Some(name))
+            .as_ref()
+            .and_then(|image| image.imports.iter().find(|i| i.name.as_deref() == Some(name)))
             .map(|i| i.iat_address)
+            .ok_or_else(|| EditError::SymbolNotFound(name.to_string()))
     }
 
     /// Append a new x86-64 function: `body` wrapped in a standard frame
@@ -581,16 +540,16 @@ impl BinaryState {
         name: &str,
         locals: u32,
         body: Vec<crate::rewrite::ir::RewriteOp<crate::isa::x86::X86Isa>>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         use crate::rewrite::ir::{RewriteBlock, RewriteOp};
         if self.container.architecture != Architecture::X86_64 {
-            return Err(TextEditorError::X86Encode(
-                "add_x86_function needs an x86-64 container".into(),
-            ));
+            return Err(EditError::UnsupportedArchitecture {
+                operation: "add_x86_function",
+                architecture: self.container.architecture,
+            });
         }
-        let frame = crate::isa::x86::X86Frame::new(locals).ok_or_else(|| {
-            TextEditorError::X86Encode(format!("{locals} bytes of locals is too large a frame"))
-        })?;
+        let frame =
+            crate::isa::x86::X86Frame::new(locals).ok_or(EditError::FrameTooLarge { locals })?;
         let mut ops = vec![RewriteOp::Raw(frame.prologue.clone())];
         ops.extend(body);
         ops.push(RewriteOp::Raw(frame.epilogue.clone()));
@@ -609,9 +568,7 @@ impl BinaryState {
             let info = self.add_data(&format!("{name}.unwind"), &frame.unwind_info(), 4)?;
             let info_address = self.symbol_address(info);
             let rva = |va: u64| {
-                u32::try_from(va - image_base).map_err(|_| {
-                    TextEditorError::X86Encode("appended function is outside the image".into())
-                })
+                u32::try_from(va - image_base).map_err(|_| EditError::AddressOutsidePeImage(va))
             };
             let entry = crate::container::PeRuntimeFunction {
                 begin: rva(begin)?,
@@ -646,7 +603,7 @@ impl BinaryState {
         plan: &RewritePlan<I>,
         layout: &crate::rewrite::layout::Layout,
         own_unwind: bool,
-    ) -> Result<PeFixups, TextEditorError> {
+    ) -> Result<PeFixups, EditError> {
         let mut fixups = PeFixups::default();
         let Some(image) = self.container.pe_image.as_ref() else {
             return Ok(fixups);
@@ -704,8 +661,8 @@ impl BinaryState {
         }
         if has_exception_table && has_call && fixups.runtime_functions.is_empty() && !own_unwind {
             return Err(match refusal {
-                Some((address, reason)) => TextEditorError::CannotRelocateFunction { address, reason },
-                None => TextEditorError::PeAppendNeedsUnwindInfo { name: name.to_string() },
+                Some((address, reason)) => EditError::CannotRelocateFunction { address, reason },
+                None => EditError::PeAppendNeedsUnwindInfo { name: name.to_string() },
             });
         }
         Ok(fixups)

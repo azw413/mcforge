@@ -84,7 +84,7 @@ fn relocate_fn_and_run(
     use mcforge::container::Container;
     use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
     use mcforge::mc::build_cfg;
-    use mcforge::rewrite::{plan::RewritePlan, BinaryEditor};
+    use mcforge::rewrite::{BinaryEditor, RewritePlan};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
         eprintln!("x86_run: no qemu-x86_64 / cross sysroot — skipping");
@@ -125,20 +125,16 @@ fn relocate_fn_and_run(
 
     // Lift → relocate a copy into the appended segment → trampoline the entry.
     let cfg = build_cfg(&insns);
-    let plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(&cfg, &insns, &container);
+    let plan = RewritePlan::<X86Isa>::lift(&cfg, &insns, Some(&container));
     let mut editor = BinaryEditor::new(&container).unwrap();
     let copy = editor
         .binary
         .add_function_from_plan::<X86Isa>(&format!("{fn_name}_copy"), plan)
         .unwrap();
     let copy_addr = editor.binary.symbol_address(copy);
-    editor.prepare_text_patch(".text").unwrap();
+    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .x86_mut()
-        .unwrap()
+        .x86_text_mut().unwrap()
         .add_trampoline(entry, copy_addr)
         .unwrap();
     let out_bytes = editor.commit_to_bytes().unwrap();
@@ -207,7 +203,7 @@ fn x86_hole_placement_runs() {
     use mcforge::container::Container;
     use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
     use mcforge::mc::build_cfg;
-    use mcforge::rewrite::{plan::RewritePlan, BinaryEditor};
+    use mcforge::rewrite::{BinaryEditor, RewritePlan};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
         eprintln!("x86_run: no qemu-x86_64 / cross sysroot — skipping");
@@ -240,7 +236,7 @@ fn x86_hole_placement_runs() {
     assert!(filler.size >= 8, "need a usable hole; filler is {} bytes", filler.size);
 
     let mut editor = BinaryEditor::new(&container).unwrap();
-    editor.prepare_text_patch(".text").unwrap();
+    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
 
     // (a) raw data into the hole.
     let blob = [0xDEu8, 0xAD, 0xBE, 0xEF];
@@ -264,7 +260,7 @@ fn x86_hole_placement_runs() {
         if is_ret { break; }
     }
     let cfg = build_cfg(&snippet);
-    let plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(&cfg, &snippet, &container);
+    let plan = RewritePlan::<X86Isa>::lift(&cfg, &snippet, Some(&container));
     let code_sym = editor
         .place_plan_in_holes::<X86Isa>("hole_code", &plan, &mut holes)
         .expect("place_plan_in_holes ok")
@@ -333,8 +329,8 @@ fn x86_editor_noop_roundtrip_runs() {
     let bytes = std::fs::read(&orig).unwrap();
     let container = Container::from_bytes(&bytes).unwrap();
     let mut editor = BinaryEditor::new(&container).unwrap();
-    match editor.lift_text_section(".text") {
-        Ok(()) => {}
+    match editor.lift(".text", mcforge::rewrite::LiftOptions::default()) {
+        Ok(_) => {}
         Err(e) => {
             // A real static .text has data/jump-tables the fail-fast sweep can't
             // decode yet — that's a known x86 sweep limitation, not a commit bug.

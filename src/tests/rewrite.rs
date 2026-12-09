@@ -9,7 +9,7 @@ use crate::container::{
 use crate::isa::aarch64;
 use crate::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
 use crate::mc::{build_cfg, BasicBlockId};
-use crate::rewrite::{aarch64::{RewriteBlock, RewriteInstruction, RewriteOperand, RewritePlan}, emit, lay_out, EditError, EmitStrategy, LayoutError, Target};
+use crate::rewrite::{aarch64::{RewriteBlock, RewriteInstruction, RewriteOperand, RewritePlan}, emit, lay_out, PlanError, EmitStrategy, LayoutError, Target};
 
 /// Encode a sequence of templates at consecutive 4-byte addresses starting
 /// at `base` and return the decoded instructions plus the byte buffer.
@@ -69,7 +69,7 @@ fn lift(
 ) -> (RewritePlan, Vec<u8>) {
     let (instructions, bytes) = encode_stream(base, templates);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift(&cfg, &instructions);
+    let plan = RewritePlan::lift(&cfg, &instructions, None);
     (plan, bytes)
 }
 
@@ -86,7 +86,7 @@ fn lift_then_emit_reproduces_source_bytes_for_branch_fixture() {
     let base = entries[0].address;
     let instructions = aarch64::disassemble_bytes(base, &bytes).expect("fixture decodes");
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift(&cfg, &instructions);
+    let plan = RewritePlan::lift(&cfg, &instructions, None);
 
     let layout = lay_out(&plan, base, None).expect("layout");
     let out = emit(&plan, &layout, None).expect("emit").bytes;
@@ -153,7 +153,7 @@ fn redirect_branch_changes_emitted_bytes() {
 fn redirect_branch_to_unknown_address_errors() {
     let (mut plan, _) = lift(0x1000, vec![nop(), b(0x1004)]);
     let result = plan.redirect_branch(0x9999, Target::Absolute(0x2000));
-    assert_eq!(result, Err(EditError::AddressNotFound(0x9999)));
+    assert_eq!(result, Err(PlanError::AddressNotFound(0x9999)));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn redirect_branch_on_non_branch_errors() {
     let (mut plan, _) = lift(0x1000, vec![nop(), b(0x1004)]);
     // 0x1000 is a `nop`, has no branch operand.
     let result = plan.redirect_branch(0x1000, Target::Absolute(0x2000));
-    assert_eq!(result, Err(EditError::NoBranchOperand(0x1000)));
+    assert_eq!(result, Err(PlanError::NoBranchOperand(0x1000)));
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn lift_with_container_resolves_cross_function_call_to_symbol() {
     ];
     let (instructions, _) = encode_stream(0x1000, templates);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
     let bl = plan.instruction_at(0x1000).expect("bl present");
     let target = bl.pc_relative_target().expect("branch operand");
@@ -475,7 +475,7 @@ fn lift_without_container_keeps_targets_as_absolute() {
     ];
     let (instructions, _) = encode_stream(0x1000, templates);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift(&cfg, &instructions);
+    let plan = RewritePlan::lift(&cfg, &instructions, None);
 
     let target = plan
         .instruction_at(0x1000)
@@ -492,7 +492,7 @@ fn block_target_wins_over_symbol_with_same_address() {
     let container = container_with_function("intra_fn", 0x1004);
     let (instructions, _) = encode_stream(0x1000, vec![b(0x1004), nop()]);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
     let target = plan
         .instruction_at(0x1000)
@@ -519,7 +519,7 @@ fn layout_resolves_defined_symbol_against_container() {
     ];
     let (instructions, _) = encode_stream(0x1000, templates);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
     let layout = lay_out(&plan, 0x1000, Some(&container)).expect("layout");
     let bytes = emit(&plan, &layout, Some(&container)).expect("emit").bytes;
@@ -624,7 +624,7 @@ fn round_trip_with_container_is_byte_identical_for_extern_call() {
     ];
     let (instructions, source_bytes) = encode_stream(0x1000, templates);
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
     let layout = lay_out(&plan, 0x1000, Some(&container)).unwrap();
     let out = emit(&plan, &layout, Some(&container)).unwrap().bytes;
@@ -935,7 +935,7 @@ fn full_pipeline_emits_extern_call_relocation_in_written_object() {
     let (base, code) = text_section.for_disassembly().unwrap();
     let instructions = aarch64::disassemble_bytes(base, code).unwrap();
     let cfg = build_cfg(&instructions);
-    let mut plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let mut plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
     plan.redirect_branch(base + 4, Target::Symbol(printf_id))
         .unwrap();
 
@@ -1019,7 +1019,7 @@ mod macros {
     fn plan_from(templates: Vec<aarch64::InstructionTemplate>, base: u64) -> RewritePlan {
         let (instructions, _bytes) = encode_stream(base, templates);
         let cfg = build_cfg(&instructions);
-        RewritePlan::lift(&cfg, &instructions)
+        RewritePlan::lift(&cfg, &instructions, None)
     }
 
     #[test]
@@ -1142,7 +1142,7 @@ mod macros {
         let templates = vec![adrp(0, 0x10000), add_imm(0, 0, 0x18), ret()];
         let (instructions, source_bytes) = encode_stream(0x1000, templates);
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift(&cfg, &instructions);
+        let plan = RewritePlan::lift(&cfg, &instructions, None);
 
         let layout = lay_out(&plan, 0x1000, None).unwrap();
         let output = emit(&plan, &layout, None).unwrap();
@@ -1201,7 +1201,7 @@ mod macros {
         let templates = vec![adrp(0, 0x10000), add_imm(0, 0, 0x18), ret()];
         let mut plan = plan_from(templates, 0x1000);
         let result = plan.redirect_branch(0x1000, Target::Absolute(0x40_0000));
-        assert_eq!(result, Err(EditError::NotAnInstruction(0x1000)));
+        assert_eq!(result, Err(PlanError::NotAnInstruction(0x1000)));
     }
 
     #[test]
@@ -1209,7 +1209,7 @@ mod macros {
         let plan_templates = vec![nop(), ret()];
         let mut plan = plan_from(plan_templates, 0x1000);
         let result = plan.redirect_macro_target(0x1000, Target::Absolute(0x2000));
-        assert_eq!(result, Err(EditError::NotAMacro(0x1000)));
+        assert_eq!(result, Err(PlanError::NotAMacro(0x1000)));
     }
 
     #[test]
@@ -1385,7 +1385,7 @@ mod macros {
         let (base, code) = text_section.for_disassembly().unwrap();
         let instructions = aarch64::disassemble_bytes(base, code).unwrap();
         let cfg = build_cfg(&instructions);
-        let mut plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let mut plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
         plan.redirect_macro_target(base, Target::Symbol(data_sym_id))
             .unwrap();
 
@@ -1497,7 +1497,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).expect("decode");
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
         // The `bl` instruction is the first op of the only block.
         let op = &plan.blocks[0].ops[0];
@@ -1587,7 +1587,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).unwrap();
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
         // First op of the only block must be a LoadAddress macro
         // pointing at the symbol.
@@ -1677,7 +1677,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).unwrap();
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
         let op = &plan.blocks[0].ops[0];
         let macro_op = match op {
@@ -1794,7 +1794,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).unwrap();
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
         let layout = lay_out(&plan, 0, Some(&container)).unwrap();
         let output = emit(&plan, &layout, Some(&container)).unwrap();
 
@@ -1896,7 +1896,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).unwrap();
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
         let layout = lay_out(&plan, 0, Some(&container)).unwrap();
         let output = emit(&plan, &layout, Some(&container)).unwrap();
 
@@ -1920,7 +1920,7 @@ mod relocation_lift {
 
         let instructions = aarch64::disassemble_bytes(0, &text_bytes).unwrap();
         let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+        let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
         let layout = lay_out(&plan, 0, Some(&container)).unwrap();
         let output = emit(&plan, &layout, Some(&container)).unwrap();
@@ -1951,4 +1951,89 @@ mod relocation_lift {
         ]);
         assert_eq!(word, bl_word, "placeholder word must be bl +0");
     }
+}
+
+#[test]
+fn aarch64_builder_helpers_encode_their_targets() {
+    use crate::isa::aarch64::{Register, RegisterClass};
+    use crate::rewrite::aarch64::{self as build, Condition};
+
+    let here = Target::Absolute(0x1100);
+    let mut body = vec![
+        build::b(here),
+        build::bl(here),
+        build::b_cond(Condition::Ne, here),
+        build::cbz(Register::w(3), here).unwrap(),
+        build::cbnz(Register::x(4), here).unwrap(),
+        build::adrp(Register::x(2), Target::Absolute(0x4_5678)).unwrap(),
+    ];
+    body.extend(build::load_address(Register::x(5), Target::Absolute(0x1234_5678)).unwrap());
+    body.extend(build::words(&[0xd65f03c0]).unwrap()); // ret
+
+    let plan = RewritePlan::from_instructions(body, None);
+    let layout = lay_out(&plan, 0x1000, None).unwrap();
+    let bytes = emit(&plan, &layout, None).unwrap().bytes;
+    let decoded: Vec<_> = bytes
+        .chunks(4)
+        .enumerate()
+        .map(|(i, word)| {
+            let word = u32::from_le_bytes(word.try_into().unwrap());
+            aarch64::decode_instruction(0x1000 + 4 * i as u64, word).unwrap()
+        })
+        .collect();
+    let shape: Vec<_> = decoded.iter().map(|d| (d.mnemonic, d.operands.clone())).collect();
+    use DecodedOperand::*;
+    let reg = |class, index| Register(aarch64::Register { class, index });
+    assert_eq!(
+        shape,
+        vec![
+            (Aarch64Mnemonic::B, vec![BranchTarget(0x1100)]),
+            (Aarch64Mnemonic::Bl, vec![BranchTarget(0x1100)]),
+            (Aarch64Mnemonic::Bne, vec![BranchTarget(0x1100)]),
+            (Aarch64Mnemonic::Cbz, vec![reg(RegisterClass::W, 3), BranchTarget(0x1100)]),
+            (Aarch64Mnemonic::Cbnz, vec![reg(RegisterClass::X, 4), BranchTarget(0x1100)]),
+            (Aarch64Mnemonic::Adrp, vec![reg(RegisterClass::X, 2), PageTarget(0x4_5000)]),
+            (Aarch64Mnemonic::Adrp, vec![reg(RegisterClass::X, 5), PageTarget(0x1234_5000)]),
+            (
+                Aarch64Mnemonic::Add,
+                vec![reg(RegisterClass::XOrSp, 5), reg(RegisterClass::XOrSp, 5), Immediate(0x678)]
+            ),
+            (Aarch64Mnemonic::Ret, vec![reg(RegisterClass::X, 30)]),
+        ]
+    );
+}
+
+#[test]
+fn aarch64_builder_reports_misuse() {
+    use crate::isa::aarch64::{Register, RegisterClass};
+    use crate::rewrite::aarch64::{self as build, BuildError, Condition};
+    use crate::rewrite::EditError;
+
+    let here = Target::Absolute(0x1100);
+    let q0 = Register { class: RegisterClass::Q, index: 0 };
+    assert_eq!(build::cbz(q0.clone(), here).unwrap_err(), BuildError::InvalidRegister(q0));
+    // xzr can't hold an address.
+    assert_eq!(
+        build::adrp(Register::x(31), here).unwrap_err(),
+        BuildError::InvalidRegister(Register::x(31))
+    );
+    assert_eq!(
+        build::load_address(Register::w(0), here).unwrap_err(),
+        BuildError::InvalidRegister(Register::w(0))
+    );
+    let block = Target::Block(BasicBlockId(0));
+    assert_eq!(
+        build::load_address(Register::x(0), block).unwrap_err(),
+        BuildError::UnsupportedTarget(block)
+    );
+    let ret = RewriteInstruction::from_word(0xd65f03c0).unwrap();
+    assert_eq!(
+        ret.with_target(here).unwrap_err(),
+        BuildError::NoTargetOperand { mnemonic: "ret" }
+    );
+    // `?` lifts a build error into the editor's error type.
+    let lifted: EditError = build::cbz(Register::x(32), here).unwrap_err().into();
+    assert!(matches!(lifted, EditError::BuildAarch64(BuildError::InvalidRegister(_))));
+    assert_eq!(Condition::Hs.invert(), Condition::Lo);
+    assert_eq!(Condition::Le.invert().invert(), Condition::Le);
 }

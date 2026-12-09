@@ -24,6 +24,7 @@ use iced_x86::{BlockEncoder, BlockEncoderOptions, Encoder, Instruction, Instruct
 
 /// Error from the x86 encode path.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// `iced-x86` rejected the instruction or block. Carries iced's
     /// message (e.g. branch out of range, invalid operand combo).

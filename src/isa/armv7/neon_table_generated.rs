@@ -19,6 +19,7 @@
 
 /// Mode-applicability tag from binutils' table sources.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum IsaApplicability {
     /// NEON row — applies to both ARM and Thumb encodings.
     /// The Thumb encoding requires a small word-level
@@ -35,6 +36,7 @@ pub enum IsaApplicability {
 /// Auto-generated mnemonic enum for NEON / VFP / coprocessor
 /// instructions.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum NeonMnemonicGenerated {
     /// `abs`
     Abs,

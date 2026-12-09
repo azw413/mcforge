@@ -28,6 +28,7 @@ pub struct X86Isa;
 /// x86 has no `adrp+add`/`movw+movt`-style fusion (RIP-relative is a single
 /// instruction), so there are no macro kinds yet.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum X86MacroKind {}
 
 /// rel32 reaches ±2 GiB.
@@ -447,7 +448,7 @@ mod tests {
         let bytes = [0x55, 0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00, 0x5d, 0xc3];
         let insns = disassemble_bytes(0x4000, &bytes, Bitness::Bits64).unwrap();
         let cfg = build_cfg(&insns);
-        let plan = RewritePlan::<X86Isa>::lift_from_decoded(&cfg, &insns);
+        let plan = RewritePlan::<X86Isa>::lift(&cfg, &insns, None);
         let sizes: Vec<u64> = plan
             .blocks
             .iter()

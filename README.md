@@ -68,7 +68,7 @@ QEMU for Linux, natively under `dyld` on Apple Silicon.
   slot.
 - x86: move a function into an appended segment or a gap in existing
   code, and patch a `jmp` trampoline over its original entry
-  (`BinaryEditor::relocate_function`, or `prepare_text_patch` +
+  (`BinaryEditor::relocate_function`, or `lift` with `LiftMode::PatchOnly` +
   `add_trampoline`). Switch jump tables are cloned for the copy, and the
   original body can be scrubbed (`RelocateOptions::scrub_original`). The rest of `.text` is written out unchanged, so its
   RIP-relative references stay valid. In the moved copy, RIP-relative
@@ -130,7 +130,7 @@ rejects binaries with extra executable segments, and this keeps them out.
 Exporting a new symbol or adding a library dependency still needs a new
 segment. Call `editor.binary.prohibit_new_segments()` to make any operation
 that would need one fail immediately with
-`TextEditorError::WouldCreateNewSegment`, rather than producing a file that
+`EditError::WouldCreateNewSegment`, rather than producing a file that
 loads but fails App Store review.
 
 ## Names of appended segments and sections
@@ -193,6 +193,12 @@ bytes → disassemble → CFG → RewritePlan::lift → edits
       → commit_to_container → Container::to_bytes
 ```
 
+Everything in the rewrite layer is exported from `mcforge::rewrite`;
+`mcforge::rewrite::{aarch64, arm, thumb, x86}` name the generic types for one
+instruction set (`aarch64::RewriteInstruction`) and hold its instruction
+builders. Error enums, and enums that grow as formats and instruction sets
+gain coverage, are `#[non_exhaustive]`, so match them with a `_` arm.
+
 ## Quick tour
 
 ### Decode
@@ -230,33 +236,39 @@ for function in container.functions() {
 
 ```rust
 use mcforge::container::Container;
-use mcforge::isa::aarch64::Aarch64Mnemonic;
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+use mcforge::isa::aarch64::{Aarch64Isa, Register};
+use mcforge::rewrite::{aarch64, BinaryEditor, Target};
 
 let bytes = std::fs::read("libgreet.so")?;
 let container = Container::from_bytes(&bytes)?;
 let mut editor = BinaryEditor::for_section(&container, ".text")?;
 
 // `binary` holds whole-binary operations; `text` is the lifted section.
-// Destructure once to use both at the same time.
-let BinaryEditor { binary, text, .. } = &mut editor;
-let text = text.as_mut().unwrap().aarch64_mut().unwrap();
+// `split_mut` hands out both at once.
+let (binary, text) = editor.split_mut::<Aarch64Isa>()?;
 
-let msg = binary.add_data("hello_msg", b"hello from new code\0", 1)?;
-let body: Vec<RewriteInstruction> = build_body(msg); // see examples/decorate_so_with_log.rs
+let message = binary.add_data("hello_msg", b"hello from new code\0", 1)?;
+let puts = binary.symbol_by_name("puts")?; // an import of the library
+// Build the body from instruction words, with helpers for anything
+// that refers to a symbol.
+let body = [
+    aarch64::words(&[
+        0xa9bf7bfd, // stp x29, x30, [sp, #-16]!
+        0x910003fd, // mov x29, sp
+    ])?,
+    aarch64::load_address(Register::x(0), Target::Symbol(message))?.to_vec(),
+    vec![aarch64::bl(Target::Symbol(puts))],
+    aarch64::words(&[
+        0xa8c17bfd, // ldp x29, x30, [sp], #16
+        0xd65f03c0, // ret
+    ])?,
+]
+.concat();
 let hook = binary.add_function("hello_hook", body)?;
 
-let entry = binary.function_address("greet_double").unwrap();
-text.replace_instruction_at(
-    entry,
-    RewriteInstruction {
-        mnemonic: Aarch64Mnemonic::B,
-        operands: vec![RewriteOperand::Branch(Target::Symbol(hook))],
-        original_address: Some(entry),
-        source_size: None,
-        layout_size: None,
-    },
-)?;
+// Make greet_double's first instruction a tail call to the new function.
+let entry = binary.function_address("greet_double")?;
+text.replace_instruction_at(entry, aarch64::b(Target::Symbol(hook)))?;
 
 std::fs::write("libgreet.rewritten.so", editor.commit_to_bytes()?)?;
 ```

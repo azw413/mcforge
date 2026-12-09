@@ -24,6 +24,7 @@ pub struct ConstantId(pub usize);
 
 /// Where an address-shaped operand points after lifting.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum Target {
     /// A basic block of the plan being rewritten; resolves to wherever layout
     /// places it.
@@ -204,6 +205,7 @@ impl<I: Isa> Debug for RewriteBlock<I> {
 }
 
 /// One unit of code within a [`RewriteBlock`].
+#[non_exhaustive]
 pub enum RewriteOp<I: Isa> {
     /// A single instruction.
     Instruction(RewriteInstruction<I>),

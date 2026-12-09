@@ -30,8 +30,8 @@
 //! `cargo run --example add_initialiser`.
 
 use mcforge::container::Container;
-use mcforge::isa::aarch64::{self, DecodedOperand};
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
+use mcforge::isa::aarch64::Register;
+use mcforge::rewrite::{aarch64, BinaryEditor, InitialiserPosition, Target};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -62,29 +62,6 @@ fn main() -> ExitCode {
         container.symbol(marker_id).address,
     );
 
-    let template = |word: u32| {
-        let decoded = aarch64::decode_instruction(0, word).expect("decode template");
-        RewriteInstruction {
-            mnemonic: decoded.mnemonic,
-            operands: decoded
-                .operands
-                .into_iter()
-                .map(RewriteOperand::Decoded)
-                .collect(),
-            original_address: None,
-            source_size: None,
-            layout_size: None,
-        }
-    };
-    let symbolic_adrp = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::PageTarget(_))))
-            .unwrap() = RewriteOperand::Page(target);
-        t
-    };
-
     // Body — leaf function, no stack frame:
     //
     //   adrp x0, &greet_ctor_marker
@@ -92,13 +69,18 @@ fn main() -> ExitCode {
     //   mov  w1, #0x10
     //   str  w1, [x0]
     //   ret
-    let body = vec![
-        symbolic_adrp(0x90000000, Target::Symbol(marker_id)),
-        template(0x91000000),    // add x0, x0, #0   (fused with adrp)
-        template(0x52800201),    // mov w1, #0x10
-        template(0xb9000001),    // str w1, [x0]
-        template(0xd65f03c0),    // ret
-    ];
+    let body = [
+        aarch64::load_address(Register::x(0), Target::Symbol(marker_id))
+            .expect("x0 is a valid register")
+            .to_vec(),
+        aarch64::words(&[
+            0x52800201, // mov w1, #0x10
+            0xb9000001, // str w1, [x0]
+            0xd65f03c0, // ret
+        ])
+        .expect("valid instruction words"),
+    ]
+    .concat();
 
     // InitialiserPosition::First runs us before every other
     // ctor in the library (ahead of frame_dummy as well as

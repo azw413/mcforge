@@ -181,6 +181,7 @@ pub struct ObjCProperty {
 
 #[derive(Debug)]
 /// Why [`read_objc_metadata`] failed.
+#[non_exhaustive]
 pub enum ObjCReadError {
     /// Input isn't a 64-bit Mach-O / has no Mach-O image
     /// attached. Caller should check `Container::macho_image`
@@ -237,6 +238,7 @@ impl From<ObjCReadError> for ContainerWriteError {
 /// What a single chained-fixup entry resolves to. Either a
 /// rebase (in-image target vmaddr) or a bind (named import).
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ChainedFixupTarget {
     /// Rebase: the on-disk pointer slot should be read as
     /// `target_vaddr` (already relative to the preferred load

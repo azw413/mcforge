@@ -23,6 +23,7 @@ use super::table::ThumbWidth;
 
 /// Mnemonic identifier. Auto-generated from binutils.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ThumbMnemonicGenerated {
     /// `adc`
     Adc,

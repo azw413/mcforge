@@ -409,7 +409,7 @@ fn checksum_matches_the_linker() {
 // --- Phase 2: editor support -------------------------------------------------
 
 use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
-use mcforge::rewrite::{BinaryEditor, RelocateOptions, TextEditorError};
+use mcforge::rewrite::{BinaryEditor, RelocateOptions, EditError};
 
 /// Address of a function: its export, or else its COFF symbol (MinGW keeps
 /// a symbol table, so non-exported functions are found too).
@@ -426,7 +426,7 @@ fn function_address(container: &Container, name: &str) -> u64 {
 
 /// Move each named function into the appended section behind a trampoline
 /// with `relocate_function`. Returns the rewritten DLL.
-fn move_functions(bytes: &[u8], names: &[&str]) -> Result<Vec<u8>, TextEditorError> {
+fn move_functions(bytes: &[u8], names: &[&str]) -> Result<Vec<u8>, EditError> {
     move_functions_with(bytes, names, RelocateOptions::default())
 }
 
@@ -434,7 +434,7 @@ fn move_functions_with(
     bytes: &[u8],
     names: &[&str],
     options: RelocateOptions,
-) -> Result<Vec<u8>, TextEditorError> {
+) -> Result<Vec<u8>, EditError> {
     let container = Container::from_bytes(bytes).unwrap();
     let mut editor = BinaryEditor::new(&container)?;
     for name in names {
@@ -488,7 +488,7 @@ fn moved_functions_run_from_the_appended_section() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn new_function_reached_from_existing_code_runs() {
-    use mcforge::rewrite::ir::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
 
     let (dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).unwrap();
@@ -511,8 +511,8 @@ fn new_function_reached_from_existing_code_runs() {
         )
         .expect("add hook");
     let hook_addr = editor.binary.symbol_address(hook);
-    editor.prepare_text_patch(".text").unwrap();
-    editor.text.as_mut().unwrap().x86_mut().unwrap().add_trampoline(double, hook_addr).unwrap();
+    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
+    editor.x86_text_mut().unwrap().add_trampoline(double, hook_addr).unwrap();
     std::fs::write(&dll, editor.commit_to_bytes().expect("commit")).unwrap();
 
     for rebase in [false, true] {
@@ -564,7 +564,7 @@ fn exception_unwinds_through_a_moved_function() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn unsupported_moves_are_refused_with_a_reason() {
-    use mcforge::rewrite::ir::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
 
     let (_dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).unwrap();
@@ -573,9 +573,9 @@ fn unsupported_moves_are_refused_with_a_reason() {
     // greet_tail_user jumps into the middle of greet_tail_owner, so the
     // owner can't be scrubbed (moving it without scrubbing is fine; see
     // `scrubbed_functions_still_run`).
-    let scrub = RelocateOptions { scrub_original: true };
+    let scrub = RelocateOptions::default().scrub_original(true);
     match editor.relocate_function(function_address(&container, "greet_tail_owner"), scrub) {
-        Err(TextEditorError::CannotRelocateFunction { reason, .. }) => {
+        Err(EditError::CannotRelocateFunction { reason, .. }) => {
             assert!(reason.contains("can't scrub") && reason.contains("branch at"), "{reason}")
         }
         other => panic!("expected CannotRelocateFunction, got {other:?}"),
@@ -593,10 +593,10 @@ fn unsupported_moves_are_refused_with_a_reason() {
             layout_size: Some(5),
         }],
     );
-    assert!(matches!(err, Err(TextEditorError::PeAppendNeedsUnwindInfo { .. })), "{err:?}");
+    assert!(matches!(err, Err(EditError::PeAppendNeedsUnwindInfo { .. })), "{err:?}");
 
     // Nothing was appended or patched by the refusals.
-    assert!(editor.text.is_none());
+    assert!(editor.lifted().is_none());
     assert_eq!(editor.commit_to_bytes().unwrap(), bytes, "unchanged");
 }
 
@@ -604,9 +604,9 @@ fn unsupported_moves_are_refused_with_a_reason() {
 
 use iced_x86::{Code, Instruction, MemoryOperand, Register};
 use mcforge::isa::x86::{call_through, lea_rip, synthesized};
-use mcforge::rewrite::ir::RewriteOp;
+use mcforge::rewrite::RewriteOp;
 
-fn op(insn: Result<mcforge::rewrite::ir::RewriteInstruction<X86Isa>, mcforge::isa::x86::EncodeError>) -> RewriteOp<X86Isa> {
+fn op(insn: Result<mcforge::rewrite::RewriteInstruction<X86Isa>, mcforge::isa::x86::EncodeError>) -> RewriteOp<X86Isa> {
     RewriteOp::Instruction(insn.expect("encodable"))
 }
 
@@ -617,9 +617,9 @@ fn iced(instr: Result<Instruction, iced_x86::IcedError>) -> RewriteOp<X86Isa> {
 /// Patch `function`'s entry with a trampoline to `to`, commit, and write the
 /// DLL.
 fn redirect_and_write(mut editor: BinaryEditor, container: &Container, function: &str, to: u64, dll: &std::path::Path) {
-    editor.prepare_text_patch(".text").unwrap();
+    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
     let entry = function_address(container, function);
-    editor.text.as_mut().unwrap().x86_mut().unwrap().add_trampoline(entry, to).unwrap();
+    editor.x86_text_mut().unwrap().add_trampoline(entry, to).unwrap();
     std::fs::write(dll, editor.commit_to_bytes().expect("commit")).unwrap();
 }
 
@@ -658,7 +658,7 @@ fn new_function_reaches_an_unimported_function() {
     let mut editor = BinaryEditor::new(&container).unwrap();
     let get_module = editor.binary.pe_import_slot("GetModuleHandleW").expect("imported");
     let get_proc = editor.binary.pe_import_slot("GetProcAddress").expect("imported");
-    assert!(editor.binary.pe_import_slot("labs").is_none(), "labs is not imported");
+    assert!(editor.binary.pe_import_slot("labs").is_err(), "labs is not imported");
 
     let wide: Vec<u8> = "msvcrt.dll\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     let dll_name = editor.binary.add_data("msvcrt_name", &wide, 2).unwrap();
@@ -697,7 +697,7 @@ fn new_function_reaches_an_unimported_function() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn new_function_has_working_unwind_info() {
-    use mcforge::rewrite::ir::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
 
     let (dir, dll) = build_fixture();
     let container = Container::from_bytes(&std::fs::read(&dll).unwrap()).unwrap();
@@ -741,7 +741,7 @@ fn scrubbed_functions_still_run() {
     let bytes = std::fs::read(&dll).unwrap();
     let container = Container::from_bytes(&bytes).unwrap();
     let mut editor = BinaryEditor::new(&container).unwrap();
-    let scrub = RelocateOptions { scrub_original: true };
+    let scrub = RelocateOptions::default().scrub_original(true);
     let scrubbed = [
         "greet_double", "greet_offset", "greet_base_addr", "greet_switch",
         "greet_eh", "greet_eh_middle", "greet_walk_middle", "greet_tail_user",

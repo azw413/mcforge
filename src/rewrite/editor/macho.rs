@@ -12,7 +12,7 @@ impl BinaryState {
     /// LC_DYLD_CHAINED_FIXUPS.datasize`. Smaller blobs are
     /// fine: the tail is zero-padded by the serialiser.
     /// Larger blobs return
-    /// [`TextEditorError::ChainedFixupsBlobTooLarge`].
+    /// [`EditError::ChainedFixupsBlobTooLarge`].
     ///
     /// The companion in-segment chain entries (the on-disk
     /// pointer slots themselves) must be rewritten separately
@@ -26,18 +26,18 @@ impl BinaryState {
     pub fn commit_chained_fixups(
         &mut self,
         blob: &[u8],
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         let image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::NoChainedFixupsCommand)?;
+            .ok_or(EditError::NoChainedFixupsCommand)?;
         let cf = image
             .layout
             .chained_fixups
-            .ok_or(TextEditorError::NoChainedFixupsCommand)?;
+            .ok_or(EditError::NoChainedFixupsCommand)?;
         if blob.len() as u64 > cf.datasize {
-            return Err(TextEditorError::ChainedFixupsBlobTooLarge {
+            return Err(EditError::ChainedFixupsBlobTooLarge {
                 new_size: blob.len() as u64,
                 capacity: cf.datasize,
             });
@@ -79,21 +79,21 @@ impl BinaryState {
     pub fn commit_chained_fixups_full(
         &mut self,
         cf: &crate::container::ChainedFixups,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         let image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::NoChainedFixupsCommand)?;
+            .ok_or(EditError::NoChainedFixupsCommand)?;
         let segments = image.layout.segments.clone();
         // 1. Re-encode chain slots.
         let slot_bytes = cf
             .slot_bytes(&segments)
-            .map_err(|e| TextEditorError::ContainerWrite(e.into()))?;
+            .map_err(|e| EditError::ContainerWrite(e.into()))?;
         // 2. Serialise the blob.
         let ser = cf
             .serialize(&segments)
-            .map_err(|e| TextEditorError::ContainerWrite(e.into()))?;
+            .map_err(|e| EditError::ContainerWrite(e.into()))?;
         // 3. Stage the blob (size-check happens inside).
         self.commit_chained_fixups(&ser.bytes)?;
         // 4. Stage every slot byte range. Each slot is 8
@@ -118,7 +118,7 @@ impl BinaryState {
     /// — this method only reserves the bytes.
     ///
     /// Returns
-    /// [`TextEditorError::ChainedFixupsBlobTooLarge`]-style
+    /// [`EditError::ChainedFixupsBlobTooLarge`]-style
     /// error if no padding region in `segname` can hold
     /// `payload.len()` bytes; the caller should fall back to
     /// the appended-segment writer path (via existing
@@ -129,19 +129,19 @@ impl BinaryState {
         &mut self,
         segname: &str,
         payload: &[u8],
-    ) -> Result<u64, TextEditorError> {
+    ) -> Result<u64, EditError> {
         let image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let regions = image.layout.segment_free_regions(segname);
         // Best-fit: smallest region that holds the payload.
         let region = regions
             .iter()
             .filter(|r| r.size >= payload.len() as u64)
             .min_by_key(|r| r.size)
-            .ok_or_else(|| TextEditorError::ChainedFixupsBlobTooLarge {
+            .ok_or_else(|| EditError::ChainedFixupsBlobTooLarge {
                 new_size: payload.len() as u64,
                 capacity: regions.iter().map(|r| r.size).max().unwrap_or(0),
             })?;
@@ -176,13 +176,13 @@ impl BinaryState {
         appended_bytes: &[u8],
         section_overrides: &[(usize, Vec<u8>)],
         sign: bool,
-    ) -> Result<Vec<u8>, TextEditorError> {
+    ) -> Result<Vec<u8>, EditError> {
         use crate::container::macho_writer::{write_with_text_growth_opts, MachOWriteOptions};
         let image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
 
         // Segment list as it will look post-grow: segments at/after the
         // insert move by `delta`; the straddling __TEXT keeps its base
@@ -213,13 +213,13 @@ impl BinaryState {
                         cf.shift_by(delta);
                         let slots = cf
                             .slot_bytes(&shifted)
-                            .map_err(|e| TextEditorError::ContainerWrite(e.into()))?;
+                            .map_err(|e| EditError::ContainerWrite(e.into()))?;
                         for (file_off, word) in slots {
                             raw_overrides.push((file_off, word.to_vec()));
                         }
                         let ser = cf
                             .serialize(&shifted)
-                            .map_err(|e| TextEditorError::ContainerWrite(e.into()))?;
+                            .map_err(|e| EditError::ContainerWrite(e.into()))?;
                         // The +delta re-encode can outgrow the original slot; let
                         // the writer place it in-slot or relocate it into a grown
                         // __LINKEDIT (parallel to the export trie).
@@ -229,7 +229,7 @@ impl BinaryState {
                 Err(crate::container::chained_fixups::ChainedFixupsError::Truncated(_)) => {
                     // No parseable chains — nothing to shift.
                 }
-                Err(e) => return Err(TextEditorError::ContainerWrite(e.into())),
+                Err(e) => return Err(EditError::ContainerWrite(e.into())),
             }
         }
 
@@ -251,6 +251,6 @@ impl BinaryState {
             section_overrides,
             &opts,
         )
-        .map_err(TextEditorError::ContainerWrite)
+        .map_err(EditError::ContainerWrite)
     }
 }

@@ -6,6 +6,7 @@ use super::*;
 /// initialiser should be inserted, controlling whether it runs
 /// before or after the library's own constructors.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum InitialiserPosition {
     /// Hijack the *first* slot. The appended code runs before any
     /// other ctor in the library — including CRT helpers like
@@ -85,7 +86,7 @@ impl BinaryState {
     /// - The input must already have a non-empty `.init_array`.
     ///   Synthesising `.init_array` from scratch (and growing
     ///   `.rela.dyn` / extending `.dynamic`) is Stage B.
-    ///   Returns [`TextEditorError::NoExistingInitArray`]
+    ///   Returns [`EditError::NoExistingInitArray`]
     ///   otherwise.
     /// - We hijack a single slot per call (first or last). Other
     ///   slots run unchanged. Calling `add_initialiser` more
@@ -96,7 +97,7 @@ impl BinaryState {
     /// - The slot must be relocated by an `R_AARCH64_RELATIVE`
     ///   entry in `.rela.dyn`. Other relocation kinds (e.g.
     ///   IRELATIVE for ifuncs) return
-    ///   [`TextEditorError::NoMatchingRelaDynEntry`].
+    ///   [`EditError::NoMatchingRelaDynEntry`].
     ///
     /// ## Returns
     ///
@@ -108,17 +109,17 @@ impl BinaryState {
         name: &str,
         body: Vec<A64Instruction>,
         position: InitialiserPosition,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<Aarch64Isa>("add_initialiser")?;
         if body.is_empty() {
-            return Err(TextEditorError::EmptyFunction(name.to_string()));
+            return Err(EditError::EmptyFunction(name.to_string()));
         }
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
 
         // Mach-O dispatch: handled separately below since the
@@ -144,7 +145,7 @@ impl BinaryState {
                 .iter()
                 .any(|s| s.name == ".rela.dyn")
             {
-                return Err(TextEditorError::NoExistingRelaDyn);
+                return Err(EditError::NoExistingRelaDyn);
             }
             // We need an ELF image to apply the eventual
             // `.dynamic` edit at commit time. DT_INIT_ARRAY /
@@ -156,7 +157,7 @@ impl BinaryState {
             // PT_DYNAMIC) instead of failing here. See
             // [`Self::extend_segment_for_grown_dynamic`].
             if self.container.elf_image.is_none() {
-                return Err(TextEditorError::AppendMissingElfImage);
+                return Err(EditError::AppendMissingElfImage);
             }
 
             let body_name = format!("{name}__body");
@@ -176,10 +177,10 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".init_array")
-            .ok_or(TextEditorError::NoExistingInitArray)?;
+            .ok_or(EditError::NoExistingInitArray)?;
         let init_array_section = &self.container.sections[init_array_idx];
         if init_array_section.bytes.len() < 8 {
-            return Err(TextEditorError::NoExistingInitArray);
+            return Err(EditError::NoExistingInitArray);
         }
         // .init_array entries are 8-byte function pointers.
         // Pick the slot to hijack based on `position`: First is
@@ -199,7 +200,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".rela.dyn")
-            .ok_or(TextEditorError::NoMatchingRelaDynEntry {
+            .ok_or(EditError::NoMatchingRelaDynEntry {
                 init_array_vaddr: slot_vaddr,
             })?;
         let rela_dyn_bytes = self.effective_section_bytes(rela_dyn_idx);
@@ -233,7 +234,7 @@ impl BinaryState {
             }
         }
         let rela_entry_off = found_entry_offset.ok_or(
-            TextEditorError::NoMatchingRelaDynEntry {
+            EditError::NoMatchingRelaDynEntry {
                 init_array_vaddr: slot_vaddr,
             },
         )?;
@@ -258,7 +259,7 @@ impl BinaryState {
                     && s.address == original_ctor_vaddr
             })
             .map(|s| s.id)
-            .ok_or_else(|| TextEditorError::SymbolNotFound(format!(
+            .ok_or_else(|| EditError::SymbolNotFound(format!(
                 "<original ctor at vaddr 0x{original_ctor_vaddr:x}>"
             )))?;
 
@@ -285,57 +286,7 @@ impl BinaryState {
         // bl user_body and bl original_ctor are symbolic so the
         // rewriter resolves their offsets against the wrapper's
         // final vaddr.
-        use crate::isa::aarch64::DecodedOperand;
-        use crate::rewrite::ir::RewriteOperand;
-        // Templates here are fixed bit patterns we author
-        // ourselves and validated up front (see verify-encodings
-        // notes alongside this method); decoding can't fail in
-        // practice. `expect` makes the assumption explicit
-        // rather than burying it in a `From` impl that would
-        // suggest decode failures are recoverable here.
-        let template = |word: u32| -> A64Instruction {
-            let decoded = aarch64::decode_instruction(0, word)
-                .expect("static add_initialiser wrapper template must decode");
-            A64Instruction {
-                mnemonic: decoded.mnemonic,
-                operands: decoded
-                    .operands
-                    .into_iter()
-                    .map(RewriteOperand::Decoded)
-                    .collect(),
-                original_address: None,
-                source_size: None,
-                layout_size: None,
-            }
-        };
-        let symbolic_bl = |word: u32, target: Target| -> Result<A64Instruction, TextEditorError> {
-            let mut t = template(word);
-            for op in t.operands.iter_mut() {
-                if matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))) {
-                    *op = RewriteOperand::Branch(target);
-                    return Ok(t);
-                }
-            }
-            // BL template is supposed to have a BranchTarget; if
-            // the table evolves and removes it, surface that
-            // clearly rather than silently failing.
-            Err(TextEditorError::Encode(EncodeError::Unimplemented {
-                kind: "bl template has no BranchTarget operand to substitute",
-            }))
-        };
-
-        let wrapper_body: Vec<A64Instruction> = vec![
-            template(0xa9bd7bfd),                              // stp x29, x30, [sp, #-48]!
-            template(0xa90107e0),                              // stp x0,  x1,  [sp, #16]
-            template(0xf90013e2),                              // str x2,       [sp, #32]
-            template(0x910003fd),                              // mov x29, sp
-            symbolic_bl(0x94000000, Target::Symbol(user_body_id))?, // bl user_body
-            template(0xa94107e0),                              // ldp x0,  x1,  [sp, #16]
-            template(0xf94013e2),                              // ldr x2,       [sp, #32]
-            symbolic_bl(0x94000000, Target::Symbol(original_ctor_id))?, // bl original_ctor
-            template(0xa8c37bfd),                              // ldp x29, x30, [sp], #48
-            template(0xd65f03c0),                              // ret
-        ];
+        let wrapper_body = initialiser_wrapper(user_body_id, original_ctor_id);
         let wrapper_name = format!("{name}__wrapper");
         let wrapper_id = self.add_function(&wrapper_name, wrapper_body)?;
         let wrapper_vaddr = self.container.symbol(wrapper_id).address;
@@ -372,31 +323,31 @@ impl BinaryState {
     /// - The input must already have a non-empty
     ///   `__init_offsets` section. Inputs without one
     ///   (e.g. legacy toolchains that emit `__mod_init_func`
-    ///   instead) return [`TextEditorError::NoExistingInitArray`].
+    ///   instead) return [`EditError::NoExistingInitArray`].
     pub(super) fn add_initialiser_macho(
         &mut self,
         name: &str,
         body: Vec<A64Instruction>,
         position: InitialiserPosition,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if matches!(position, InitialiserPosition::Append) {
-            return Err(TextEditorError::Encode(EncodeError::Unimplemented {
-                kind: "Mach-O add_initialiser(Append) not yet implemented",
-            }));
+            return Err(EditError::MachoUnsupported(
+                "add_initialiser with InitialiserPosition::Append".into(),
+            ));
         }
         let macho_image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
 
         // Find the `__init_offsets` section.
         let init_offsets_section = macho_image
             .layout
             .section("__TEXT", "__init_offsets")
-            .ok_or(TextEditorError::NoExistingInitArray)?;
+            .ok_or(EditError::NoExistingInitArray)?;
         if init_offsets_section.size < 4 {
-            return Err(TextEditorError::NoExistingInitArray);
+            return Err(EditError::NoExistingInitArray);
         }
 
         // Each entry is a u32 image-base-relative offset.
@@ -418,7 +369,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.address == init_offsets_section.vaddr)
-            .ok_or(TextEditorError::NoExistingInitArray)?;
+            .ok_or(EditError::NoExistingInitArray)?;
         let original_offsets_bytes =
             self.container.sections[container_section_idx].bytes.clone();
         let mut original_offset_bytes = [0u8; 4];
@@ -441,7 +392,7 @@ impl BinaryState {
             })
             .map(|s| s.id)
             .ok_or_else(|| {
-                TextEditorError::SymbolNotFound(format!(
+                EditError::SymbolNotFound(format!(
                     "<original ctor at offset 0x{original_ctor_offset:x}>"
                 ))
             })?;
@@ -454,47 +405,7 @@ impl BinaryState {
         // Wrapper preserves x0/x1/x2 across user_body since
         // dyld calls ctors with `(argc, argv, envp)` in those
         // registers.
-        use crate::isa::aarch64::DecodedOperand;
-        use crate::rewrite::ir::RewriteOperand;
-        let template = |word: u32| -> A64Instruction {
-            let decoded = aarch64::decode_instruction(0, word)
-                .expect("static add_initialiser wrapper template must decode");
-            A64Instruction {
-                mnemonic: decoded.mnemonic,
-                operands: decoded
-                    .operands
-                    .into_iter()
-                    .map(RewriteOperand::Decoded)
-                    .collect(),
-                original_address: None,
-                source_size: None,
-                layout_size: None,
-            }
-        };
-        let symbolic_bl = |word: u32, target: Target| -> Result<A64Instruction, TextEditorError> {
-            let mut t = template(word);
-            for op in t.operands.iter_mut() {
-                if matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))) {
-                    *op = RewriteOperand::Branch(target);
-                    return Ok(t);
-                }
-            }
-            Err(TextEditorError::Encode(EncodeError::Unimplemented {
-                kind: "bl template has no BranchTarget operand to substitute",
-            }))
-        };
-        let wrapper_body: Vec<A64Instruction> = vec![
-            template(0xa9bd7bfd),                                       // stp x29, x30, [sp, #-48]!
-            template(0xa90107e0),                                       // stp x0,  x1,  [sp, #16]
-            template(0xf90013e2),                                       // str x2,       [sp, #32]
-            template(0x910003fd),                                       // mov x29, sp
-            symbolic_bl(0x94000000, Target::Symbol(user_body_id))?,     // bl user_body
-            template(0xa94107e0),                                       // ldp x0,  x1,  [sp, #16]
-            template(0xf94013e2),                                       // ldr x2,       [sp, #32]
-            symbolic_bl(0x94000000, Target::Symbol(original_ctor_id))?, // bl original_ctor
-            template(0xa8c37bfd),                                       // ldp x29, x30, [sp], #48
-            template(0xd65f03c0),                                       // ret
-        ];
+        let wrapper_body = initialiser_wrapper(user_body_id, original_ctor_id);
         let wrapper_name = format!("{name}__wrapper");
         let wrapper_id = self.add_function(&wrapper_name, wrapper_body)?;
         let wrapper_vaddr = self.container.symbol(wrapper_id).address;
@@ -546,7 +457,7 @@ impl BinaryState {
         image: &crate::container::ElfImage,
         container: &Container,
         overrides: &mut std::collections::HashMap<usize, Vec<u8>>,
-    ) -> Result<Vec<u8>, TextEditorError> {
+    ) -> Result<Vec<u8>, EditError> {
         use crate::container::dynsym_extension as dx;
         use object::elf::*;
 
@@ -555,7 +466,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".rela.dyn")
-            .ok_or(TextEditorError::NoExistingRelaDyn)?;
+            .ok_or(EditError::NoExistingRelaDyn)?;
 
         // The original .rela.dyn bytes — use the override if a
         // hijack-path call already staged one, otherwise the
@@ -696,7 +607,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".dynamic")
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let starting_dynamic: Vec<crate::container::DynamicEntry> = match overrides.get(&dynamic_index) {
             Some(bytes) => dx::parse_dynamic(bytes, container.is_64())?,
             None => image.dynamic.clone(),
@@ -761,4 +672,30 @@ impl BinaryState {
 
         Ok(segment_bytes)
     }
+}
+
+/// The wrapper an initialiser hijack installs: preserves the ctor arguments
+/// (`x0`–`x2`, which the loader passes as `argc, argv, envp`) across a call to
+/// `user_body`, then calls `original_ctor` with them.
+fn initialiser_wrapper(user_body: SymbolId, original_ctor: SymbolId) -> Vec<A64Instruction> {
+    use crate::rewrite::aarch64::{bl, words};
+    // Fixed words, covered by the initialiser tests: decoding can't fail.
+    let words = |w: &[u32]| words(w).expect("initialiser wrapper words decode");
+    let mut body = words(&[
+        0xa9bd7bfd, // stp x29, x30, [sp, #-48]!
+        0xa90107e0, // stp x0,  x1,  [sp, #16]
+        0xf90013e2, // str x2,       [sp, #32]
+        0x910003fd, // mov x29, sp
+    ]);
+    body.push(bl(Target::Symbol(user_body)));
+    body.extend(words(&[
+        0xa94107e0, // ldp x0,  x1,  [sp, #16]
+        0xf94013e2, // ldr x2,       [sp, #32]
+    ]));
+    body.push(bl(Target::Symbol(original_ctor)));
+    body.extend(words(&[
+        0xa8c37bfd, // ldp x29, x30, [sp], #48
+        0xd65f03c0, // ret
+    ]));
+    body
 }

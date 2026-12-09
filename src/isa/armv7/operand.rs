@@ -7,6 +7,7 @@
 
 /// Register bank (and, for core registers, which encodings can name it).
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum RegisterClass {
     /// 32-bit general-purpose register r0..r15. r13 = sp,
     /// r14 = lr, r15 = pc by ARM convention.
@@ -43,6 +44,7 @@ pub struct Register {
 /// when the table picks up more shapes.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DecodedOperand {
     /// A general-purpose register operand.
     Register(Register),
@@ -89,6 +91,7 @@ pub enum DecodedOperand {
 
 /// Why an ARMv7 instruction couldn't be decoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// The input bytes ran out before a complete Thumb
     /// instruction could be read.
@@ -140,6 +143,7 @@ impl std::error::Error for DecodeError {}
 
 /// Why an ARMv7 instruction couldn't be encoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// The supplied mnemonic doesn't appear in the table.
     UnknownMnemonic {

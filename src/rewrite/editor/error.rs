@@ -2,9 +2,14 @@
 
 use super::*;
 
-/// Errors surfaced by the [`TextEditor`] convenience layer.
+/// The error type of [`BinaryEditor`] and [`BinaryState`].
+///
+/// Errors from the layers below (decoding, plan edits, layout, emit,
+/// encoding, writing the container) are kept as their own types, and are
+/// also reported by [`std::error::Error::source`].
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub enum TextEditorError {
+#[non_exhaustive]
+pub enum EditError {
     /// No section with the given name exists in the container.
     SectionNotFound(String),
     /// The named section isn't a text-kind section (its bytes can't
@@ -16,32 +21,33 @@ pub enum TextEditorError {
     /// No symbol with the given name. Returned by
     /// [`BinaryState::symbol_by_name`].
     SymbolNotFound(String),
-    /// Disassembling the section's bytes failed. The section may
-    /// be malformed, or it may contain non-instruction data the
-    /// linear-sweep disassembler doesn't recognise.
-    Disassemble(DisassembleError),
-    /// ARMv7 sweep error (Thumb or ARM mode). Held as a string
-    /// because the per-ISA error types aren't currently `Eq`
-    /// and have shapes that don't make sense to embed in the
-    /// editor's error enum verbatim.
-    DisassembleArmv7(String),
-    /// x86 sweep/disassembly error. Held as a string (the iced-backed
-    /// error type isn't embedded in the editor enum verbatim).
-    DisassembleX86(String),
-    /// x86 encode/assemble error (from `BlockEncoder` / `Encoder`).
-    X86Encode(String),
+    /// Disassembling an AArch64 section failed. The section may be
+    /// malformed, or it may contain data the linear-sweep disassembler
+    /// doesn't recognise (see [`LiftOptions::tolerant`]).
+    DisassembleAarch64(DisassembleError),
+    /// Disassembling an ARMv7 Thumb section failed.
+    DisassembleThumb(crate::isa::armv7::sweep::ThumbDisassembleError),
+    /// Disassembling an ARMv7 ARM-mode section failed.
+    DisassembleArm(crate::isa::armv7::arm::sweep::ArmDisassembleError),
+    /// Disassembling an x86 section failed.
+    DisassembleX86(x86::DisassembleError),
+    /// Encoding x86 code failed.
+    EncodeX86(x86::EncodeError),
     /// No instruction at the requested address in the lifted section.
     AddressNotFound(u64),
-    /// An edit operation failed — see [`EditError`] for cases.
-    Edit(EditError),
+    /// An edit of the lifted plan failed — see [`PlanError`].
+    Plan(PlanError),
     /// Layout failed — see [`LayoutError`] for cases.
     Layout(LayoutError),
     /// Emit failed — see [`EmitError`] for cases.
     Emit(EmitError),
-    /// An instruction encoder error surfaced at edit time (e.g.,
-    /// when [`LiftedTextSection::replace_instruction_at`] re-encodes a template
+    /// Encoding AArch64 code failed (e.g. when
+    /// [`LiftedTextSection::replace_instruction_at`] re-encodes a template
     /// before installing it).
-    Encode(EncodeError),
+    EncodeAarch64(EncodeError),
+    /// Building an AArch64 instruction failed; see
+    /// [`aarch64::BuildError`](crate::rewrite::aarch64::BuildError).
+    BuildAarch64(crate::rewrite::aarch64::BuildError),
     /// Final ELF/Mach-O serialization failed. Reported via
     /// [`BinaryEditor::commit_to_bytes`] only — [`BinaryEditor::commit`] returns
     /// before serialization.
@@ -216,36 +222,81 @@ pub enum TextEditorError {
         /// The container's architecture.
         architecture: Architecture,
     },
+    /// An x86 text patch ([`X86LiftedTextSection::add_patch`] or
+    /// [`X86LiftedTextSection::add_trampoline`]) doesn't lie inside the
+    /// section.
+    PatchOutsideSection {
+        /// Address of the patch.
+        address: u64,
+        /// Its length in bytes.
+        len: usize,
+    },
+    /// An x86 text patch overlaps one already recorded.
+    PatchOverlap {
+        /// Address of the new patch.
+        address: u64,
+        /// Its length in bytes.
+        len: usize,
+        /// Address of the existing patch.
+        existing_address: u64,
+        /// Its length in bytes.
+        existing_len: usize,
+    },
+    /// [`BinaryState::add_x86_function`] was asked for more locals than a
+    /// frame can hold.
+    FrameTooLarge {
+        /// The requested bytes of locals.
+        locals: u32,
+    },
+    /// An appended PE function landed further than 4 GiB from the image
+    /// base, so it has no 32-bit RVA.
+    AddressOutsidePeImage(u64),
+    /// No text section has been lifted (see [`BinaryEditor::lift`]).
+    NoTextLifted,
+    /// The lifted section is a different instruction set from the one
+    /// asked for (e.g. [`BinaryEditor::text_mut`] for AArch64 on a Thumb
+    /// section).
+    LiftedIsaMismatch {
+        /// The instruction set asked for.
+        requested: &'static str,
+        /// The instruction set that was lifted.
+        lifted: &'static str,
+    },
+    /// The operation isn't supported on Mach-O yet.
+    MachoUnsupported(String),
+    /// An address that should be in the appended code isn't (an internal
+    /// inconsistency: please report it).
+    NotAppended(u64),
 }
 
-impl From<crate::rewrite::space::ReserveError> for TextEditorError {
+impl From<crate::rewrite::space::ReserveError> for EditError {
     fn from(e: crate::rewrite::space::ReserveError) -> Self {
         use crate::rewrite::space::ReserveError;
         match e {
-            ReserveError::ZeroAlign => TextEditorError::InvalidAlignment,
+            ReserveError::ZeroAlign => EditError::InvalidAlignment,
             ReserveError::InsufficientFreeSpace {
                 needed,
                 largest_available,
-            } => TextEditorError::InsufficientTextSpace {
+            } => EditError::InsufficientTextSpace {
                 needed,
                 available: largest_available,
             },
             ReserveError::GrowthRequired { deficit } => {
-                TextEditorError::WouldRequireTextGrowth { deficit }
+                EditError::WouldRequireTextGrowth { deficit }
             }
         }
     }
 }
 
-impl From<crate::rewrite::space::CarveError> for TextEditorError {
+impl From<crate::rewrite::space::CarveError> for EditError {
     fn from(e: crate::rewrite::space::CarveError) -> Self {
         use crate::rewrite::space::CarveError;
         match e {
-            CarveError::ZeroAlign => TextEditorError::InvalidAlignment,
+            CarveError::ZeroAlign => EditError::InvalidAlignment,
             CarveError::RegionFull { requested, available } => {
-                TextEditorError::RegionFull { requested, available }
+                EditError::RegionFull { requested, available }
             }
-            CarveError::Overflow => TextEditorError::RegionFull {
+            CarveError::Overflow => EditError::RegionFull {
                 requested: u64::MAX,
                 available: 0,
             },
@@ -253,13 +304,13 @@ impl From<crate::rewrite::space::CarveError> for TextEditorError {
     }
 }
 
-impl From<crate::container::dynsym_extension::DynParseError> for TextEditorError {
+impl From<crate::container::dynsym_extension::DynParseError> for EditError {
     fn from(e: crate::container::dynsym_extension::DynParseError) -> Self {
-        TextEditorError::MalformedDynamicData(e)
+        EditError::MalformedDynamicData(e)
     }
 }
 
-impl std::fmt::Display for TextEditorError {
+impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SectionNotFound(name) => write!(f, "no section named {name:?}"),
@@ -278,17 +329,41 @@ impl std::fmt::Display for TextEditorError {
             Self::CannotRelocateFunction { address, reason } => {
                 write!(f, "can't move the function at {address:#x}: {reason}")
             }
-            Self::Disassemble(err) => write!(f, "disassembly failed: {err:?}"),
-            Self::DisassembleArmv7(msg) => write!(f, "armv7 disassembly failed: {msg}"),
-            Self::DisassembleX86(msg) => write!(f, "x86 disassembly failed: {msg}"),
-            Self::X86Encode(msg) => write!(f, "x86 encode failed: {msg}"),
+            Self::DisassembleAarch64(err) => write!(f, "AArch64 disassembly failed: {err}"),
+            Self::DisassembleThumb(err) => write!(f, "Thumb disassembly failed: {err}"),
+            Self::DisassembleArm(err) => write!(f, "ARM disassembly failed: {err}"),
+            Self::DisassembleX86(err) => write!(f, "x86 disassembly failed: {err}"),
+            Self::EncodeX86(err) => write!(f, "{err}"),
             Self::AddressNotFound(addr) => {
                 write!(f, "no instruction at address {addr:#x} in lifted section")
             }
-            Self::Edit(err) => write!(f, "edit failed: {err:?}"),
-            Self::Layout(err) => write!(f, "layout failed: {err:?}"),
-            Self::Emit(err) => write!(f, "emit failed: {err:?}"),
-            Self::Encode(err) => write!(f, "encode failed: {err:?}"),
+            Self::Plan(err) => write!(f, "edit failed: {err}"),
+            Self::Layout(err) => write!(f, "layout failed: {err}"),
+            Self::Emit(err) => write!(f, "emit failed: {err}"),
+            Self::EncodeAarch64(err) => write!(f, "AArch64 encode failed: {err}"),
+            Self::BuildAarch64(err) => write!(f, "building an AArch64 instruction failed: {err}"),
+            Self::PatchOutsideSection { address, len } => {
+                write!(f, "patch at {address:#x} ({len} bytes) isn't inside the section")
+            }
+            Self::PatchOverlap { address, len, existing_address, existing_len } => write!(
+                f,
+                "patch at {address:#x} ({len} bytes) overlaps the patch at \
+                 {existing_address:#x} ({existing_len} bytes)",
+            ),
+            Self::FrameTooLarge { locals } => {
+                write!(f, "{locals} bytes of locals is too large a frame")
+            }
+            Self::AddressOutsidePeImage(address) => {
+                write!(f, "{address:#x} is more than 4 GiB from the PE image base")
+            }
+            Self::NoTextLifted => write!(f, "no text section has been lifted"),
+            Self::LiftedIsaMismatch { requested, lifted } => {
+                write!(f, "asked for the {requested} section, but the lifted section is {lifted}")
+            }
+            Self::MachoUnsupported(what) => write!(f, "not supported on Mach-O yet: {what}"),
+            Self::NotAppended(address) => {
+                write!(f, "{address:#x} isn't in the appended code (internal error)")
+            }
             Self::ContainerWrite(err) => write!(f, "container serialization failed: {err}"),
             Self::EmptyFunction(name) => write!(
                 f,
@@ -400,52 +475,88 @@ impl std::fmt::Display for TextEditorError {
     }
 }
 
-impl From<ContainerWriteError> for TextEditorError {
+impl From<ContainerWriteError> for EditError {
     fn from(err: ContainerWriteError) -> Self {
         Self::ContainerWrite(err)
     }
 }
 
-impl std::error::Error for TextEditorError {}
+impl std::error::Error for EditError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::DisassembleAarch64(e) => Some(e),
+            Self::DisassembleThumb(e) => Some(e),
+            Self::DisassembleArm(e) => Some(e),
+            Self::DisassembleX86(e) => Some(e),
+            Self::EncodeX86(e) => Some(e),
+            Self::EncodeAarch64(e) => Some(e),
+            Self::BuildAarch64(e) => Some(e),
+            Self::Plan(e) => Some(e),
+            Self::Layout(e) => Some(e),
+            Self::Emit(e) => Some(e),
+            Self::ContainerWrite(e) => Some(e),
+            Self::MalformedDynamicData(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
-impl From<DisassembleError> for TextEditorError {
+impl From<DisassembleError> for EditError {
     fn from(err: DisassembleError) -> Self {
-        Self::Disassemble(err)
+        Self::DisassembleAarch64(err)
     }
 }
 
-impl From<EditError> for TextEditorError {
-    fn from(err: EditError) -> Self {
-        Self::Edit(err)
+impl From<crate::isa::armv7::sweep::ThumbDisassembleError> for EditError {
+    fn from(err: crate::isa::armv7::sweep::ThumbDisassembleError) -> Self {
+        Self::DisassembleThumb(err)
     }
 }
 
-impl From<LayoutError> for TextEditorError {
+impl From<crate::isa::armv7::arm::sweep::ArmDisassembleError> for EditError {
+    fn from(err: crate::isa::armv7::arm::sweep::ArmDisassembleError) -> Self {
+        Self::DisassembleArm(err)
+    }
+}
+
+impl From<x86::DisassembleError> for EditError {
+    fn from(err: x86::DisassembleError) -> Self {
+        Self::DisassembleX86(err)
+    }
+}
+
+impl From<x86::EncodeError> for EditError {
+    fn from(err: x86::EncodeError) -> Self {
+        Self::EncodeX86(err)
+    }
+}
+
+impl From<PlanError> for EditError {
+    fn from(err: PlanError) -> Self {
+        Self::Plan(err)
+    }
+}
+
+impl From<LayoutError> for EditError {
     fn from(err: LayoutError) -> Self {
         Self::Layout(err)
     }
 }
 
-impl From<EmitError> for TextEditorError {
+impl From<EmitError> for EditError {
     fn from(err: EmitError) -> Self {
         Self::Emit(err)
     }
 }
 
-impl From<EncodeError> for TextEditorError {
+impl From<EncodeError> for EditError {
     fn from(err: EncodeError) -> Self {
-        Self::Encode(err)
+        Self::EncodeAarch64(err)
     }
 }
 
-pub(super) fn thumb_disassemble_error_to_text_editor(
-    err: crate::isa::armv7::sweep::ThumbDisassembleError,
-) -> TextEditorError {
-    TextEditorError::DisassembleArmv7(format!("{err}"))
-}
-
-pub(super) fn arm_disassemble_error_to_text_editor(
-    err: crate::isa::armv7::arm::sweep::ArmDisassembleError,
-) -> TextEditorError {
-    TextEditorError::DisassembleArmv7(format!("{err}"))
+impl From<crate::rewrite::aarch64::BuildError> for EditError {
+    fn from(err: crate::rewrite::aarch64::BuildError) -> Self {
+        Self::BuildAarch64(err)
+    }
 }

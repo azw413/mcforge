@@ -9,14 +9,15 @@
 //!
 //! ```no_run
 //! use mcforge::container::Container;
+//! use mcforge::isa::aarch64::Aarch64Isa;
 //! use mcforge::rewrite::{BinaryEditor, Target};
 //!
 //! let bytes = std::fs::read("libgreet.so")?;
 //! let container = Container::from_bytes(&bytes)?;
 //!
 //! let mut editor = BinaryEditor::for_section(&container, ".text")?;
-//! let printf = editor.binary.symbol_by_name("printf")?;
-//! let text = editor.text.as_mut().unwrap().aarch64_mut().unwrap();
+//! let (binary, text) = editor.split_mut::<Aarch64Isa>()?;
+//! let printf = binary.symbol_by_name("printf")?;
 //! text.redirect_branch_at(0x1234, Target::Symbol(printf))?;
 //!
 //! std::fs::write("libgreet_rewritten.so", editor.commit_to_bytes()?)?;
@@ -58,7 +59,7 @@ use crate::rewrite::ir::{
     RewriteInstruction, RewriteOp, RewriteOperand, Target,
 };
 use crate::rewrite::layout::{lay_out, lay_out_for_size, lay_out_scattered, LayoutError};
-use crate::rewrite::plan::{EditError, RewritePlan};
+use crate::rewrite::plan::{PlanError, RewritePlan};
 use crate::rewrite::EmitOutput;
 
 mod error;
@@ -73,53 +74,43 @@ mod exports;
 mod initialisers;
 mod dependencies;
 
-pub use error::TextEditorError;
+pub use error::EditError;
 pub use initialisers::InitialiserPosition;
+pub use lift::{LiftMode, LiftOptions, LiftReport};
 pub use pe_x86::{RelocateOptions, X86LiftedTextSection};
 pub use placement::ScatterPlacement;
 use commit::*;
 use pe_x86::*;
-use error::*;
 
 // The instruction type of the AArch64-only paths (`add_initialiser`, whose
 // wrapper is built from AArch64 templates).
 type A64Instruction = RewriteInstruction<Aarch64Isa>;
-/// High-level editor for an ELF/Mach-O binary.
+/// High-level editor for an ELF, Mach-O or PE binary.
 ///
 /// Composes two scopes:
 ///
-/// - [`BinaryEditor::binary`] — whole-binary operations
-///   (appending functions, registering dynamic exports,
-///   declaring library dependencies, etc.). Available
-///   without lifting any text section.
-/// - [`BinaryEditor::text`] — section-scoped operations
-///   (redirecting branches, replacing instructions, etc.).
-///   Populated by calling [`Self::lift_text_section`].
+/// - [`BinaryEditor::binary`]: whole-binary operations (appending
+///   functions and data, exports, initialisers, library dependencies).
+///   Available without lifting any code.
+/// - The lifted text section: section-scoped operations (redirecting
+///   branches, replacing instructions). Lift one with [`Self::lift`] or
+///   [`Self::for_section`], then reach it with [`Self::text_mut`]
+///   ([`Self::x86_text_mut`] for x86).
 ///
-/// The two scopes live in separate fields so callers can hold
-/// `&mut` references to both simultaneously via destructuring:
+/// [`Self::split_mut`] returns both at once, for edits that span them:
 ///
 /// ```no_run
 /// # use mcforge::container::Container;
-/// use mcforge::isa::aarch64::Aarch64Mnemonic;
-/// use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+/// use mcforge::isa::aarch64::Aarch64Isa;
+/// use mcforge::rewrite::{aarch64, BinaryEditor, Target};
 /// # let container = Container::from_bytes(&std::fs::read("libgreet.so")?)?;
-/// # let body: Vec<RewriteInstruction> = Vec::new();
-/// let mut editor = BinaryEditor::new(&container)?;
-/// editor.lift_text_section(".text")?;
-///
-/// let BinaryEditor { binary, text, .. } = &mut editor;
-/// let text = text.as_mut().unwrap().aarch64_mut().unwrap();
+/// # let body: Vec<aarch64::RewriteInstruction> = Vec::new();
+/// let mut editor = BinaryEditor::for_section(&container, ".text")?;
+/// let (binary, text) = editor.split_mut::<Aarch64Isa>()?;
 ///
 /// let new_fn = binary.add_function("foo", body)?;
-/// let addr = binary.function_address("greet_double").unwrap();
-/// text.replace_instruction_at(addr, RewriteInstruction {
-///     mnemonic: Aarch64Mnemonic::B,
-///     operands: vec![RewriteOperand::Branch(Target::Symbol(new_fn))],
-///     original_address: Some(addr),
-///     source_size: None,
-///     layout_size: None,
-/// })?;
+/// let addr = binary.function_address("greet_double")?;
+/// text.replace_instruction_at(addr, aarch64::b(Target::Symbol(new_fn)))?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -129,26 +120,10 @@ type A64Instruction = RewriteInstruction<Aarch64Isa>;
 pub struct BinaryEditor {
     /// Whole-binary editing state. Always present.
     pub binary: BinaryState,
-    /// The currently-lifted text section, if any. Populated
-    /// by [`Self::lift_text_section`]. Section-scoped methods
-    /// (e.g. `replace_instruction_at`) live on
-    /// [`LiftedTextSection`] (now generic over `Isa`); the
-    /// variant enum [`LiftedTextSectionAny`] wraps whichever
-    /// ISA was lifted. Use the helpers
-    /// `text.as_ref()?.aarch64()` etc. to reach the per-ISA
-    /// view.
-    pub text: Option<LiftedTextSectionAny>,
+    /// The lifted text section, if any (see [`Self::lift`]).
+    text: Option<LiftedTextSectionAny>,
 }
 
-/// Backwards-compatible alias for the old name. New code
-/// should use [`BinaryEditor`].
-#[deprecated(
-    since = "0.1.0",
-    note = "renamed to BinaryEditor; use BinaryEditor::new(&container) or \
-            BinaryEditor::for_section(&container, name) (the old constructor) \
-            instead",
-)]
-pub type TextEditor = BinaryEditor;
 /// Whole-binary editing state.
 ///
 /// Holds the working copy of the [`Container`] plus the
@@ -207,7 +182,7 @@ pub struct BinaryState {
     force_segment_placement: bool,
     /// When true, any operation that would require creating
     /// a new segment fails immediately with
-    /// [`TextEditorError::WouldCreateNewSegment`]. Set by
+    /// [`EditError::WouldCreateNewSegment`]. Set by
     /// callers via [`Self::prohibit_new_segments`] to enforce
     /// iOS / App Store compatibility (which rejects dylibs
     /// with multiple R-X segments). Affects Mach-O only —
@@ -256,7 +231,7 @@ pub struct Reservation {
     pub region: RegionId,
     /// Virtual address of the span start. Stable for the life of the
     /// reservation (provided front/load-command edits were settled
-    /// first — see [`TextEditorError::ReserveNeedsFrontEditsFirst`]).
+    /// first — see [`EditError::ReserveNeedsFrontEditsFirst`]).
     pub base_address: u64,
     /// File offset of the span start.
     pub base_file_offset: u64,
@@ -269,7 +244,7 @@ pub struct Reservation {
 }
 /// A text section lifted into editable IR form.
 ///
-/// Created by [`BinaryEditor::lift_text_section`]; modified by
+/// Created by [`BinaryEditor::lift`]; modified by
 /// section-scoped methods (`redirect_branch_at`,
 /// `replace_instruction_at`, etc.). Lives in
 /// [`BinaryEditor::text`] so the parent editor can hold `&mut`
@@ -293,18 +268,11 @@ pub struct LiftedTextSection<I: Isa> {
     /// through the per-instruction plan.
     overlays: Vec<(u64, Vec<u8>)>,
 }
-/// Variant wrapper holding a lifted section for any supported
-/// ISA. `BinaryEditor::text` holds an `Option` of this, so the
-/// editor can dispatch on the container's architecture without
-/// the rest of `BinaryEditor` becoming generic.
-///
-/// Callers that know which ISA they're rewriting downcast via
-/// [`Self::aarch64_mut`] / [`Self::thumb_mut`] / [`Self::arm_mut`]
-/// to reach the per-ISA section-scoped methods (the rewriter's
-/// aarch64-specific helpers like `add_function` /
-/// `add_initialiser` live on `BinaryState` and operate on the
-/// AArch64 path regardless).
+/// A lifted section of any supported instruction set, as
+/// [`BinaryEditor::lifted`] returns it. Match on it when the instruction set
+/// isn't known statically; otherwise use [`BinaryEditor::text_mut`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum LiftedTextSectionAny {
     /// An AArch64 section.
     Aarch64(LiftedTextSection<Aarch64Isa>),
@@ -316,58 +284,19 @@ pub enum LiftedTextSectionAny {
     X86(X86LiftedTextSection),
 }
 impl LiftedTextSectionAny {
-    /// AArch64-typed view. `None` if the lifted section is a
-    /// different ISA.
-    pub fn aarch64(&self) -> Option<&LiftedTextSection<Aarch64Isa>> {
+    /// The instruction set's name: "AArch64", "Thumb", "ARM" or "x86".
+    pub fn isa_name(&self) -> &'static str {
         match self {
-            Self::Aarch64(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// AArch64-typed view, mutably. `None` for a different ISA.
-    pub fn aarch64_mut(&mut self) -> Option<&mut LiftedTextSection<Aarch64Isa>> {
-        match self {
-            Self::Aarch64(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Thumb-typed view. `None` for a different ISA.
-    pub fn thumb(&self) -> Option<&LiftedTextSection<ThumbIsa>> {
-        match self {
-            Self::Thumb(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Thumb-typed view, mutably. `None` for a different ISA.
-    pub fn thumb_mut(&mut self) -> Option<&mut LiftedTextSection<ThumbIsa>> {
-        match self {
-            Self::Thumb(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// ARM-mode-typed view. `None` for a different ISA.
-    pub fn arm(&self) -> Option<&LiftedTextSection<ArmIsa>> {
-        match self {
-            Self::Arm(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// ARM-mode-typed view, mutably. `None` for a different ISA.
-    pub fn arm_mut(&mut self) -> Option<&mut LiftedTextSection<ArmIsa>> {
-        match self {
-            Self::Arm(s) => Some(s),
-            _ => None,
+            Self::Aarch64(_) => "AArch64",
+            Self::Thumb(_) => "Thumb",
+            Self::Arm(_) => "ARM",
+            Self::X86(_) => "x86",
         }
     }
 
     /// x86 / x86_64-typed view. `None` if the lifted section is a
     /// different ISA.
-    pub fn x86(&self) -> Option<&X86LiftedTextSection> {
+    pub(crate) fn x86(&self) -> Option<&X86LiftedTextSection> {
         match self {
             Self::X86(s) => Some(s),
             _ => None,
@@ -375,7 +304,7 @@ impl LiftedTextSectionAny {
     }
 
     /// x86-typed view, mutably. `None` for a different ISA.
-    pub fn x86_mut(&mut self) -> Option<&mut X86LiftedTextSection> {
+    pub(crate) fn x86_mut(&mut self) -> Option<&mut X86LiftedTextSection> {
         match self {
             Self::X86(s) => Some(s),
             _ => None,
@@ -421,15 +350,6 @@ impl LiftedTextSectionAny {
     }
 }
 
-// Back-compat aliases. Methods on the aarch64 variant — which
-// most existing code calls — now live on
-// `LiftedTextSection<Aarch64Isa>`. Callers using the old
-// `editor.text.as_mut().unwrap().replace_instruction_at(...)`
-// shape get a deref-style helper via
-// [`LiftedTextSectionAny::aarch64_mut`].
-//
-// `BinaryEditor::text` stores [`LiftedTextSectionAny`]; the
-// aarch64 short-form is at [`BinaryEditor::aarch64_text_mut`].
 /// An appended [`RewritePlan`] with its source
 /// [`Isa`] erased, so the heterogeneous `add_function*` paths can all retain
 /// their plan in one `Vec`. Mirrors the "generic `I` → erased enum" mechanism
@@ -501,7 +421,7 @@ enum RetainedAppend {
     },
 }
 /// Cumulative state for functions appended via
-/// [`TextEditor::add_function`]. Lives behind an `Option` on the
+/// [`BinaryState::add_function`]. Lives behind an `Option` on the
 /// editor so callers who never add functions stay on the cheaper
 /// in-place commit path.
 #[derive(Debug, Clone)]
@@ -515,7 +435,7 @@ struct AppendedFunctionsState {
     /// `bytes[offset..offset+len]`.
     bytes: Vec<u8>,
     /// Functions registered with the dynamic linker via
-    /// [`TextEditor::add_function_exported`]. At commit time the
+    /// [`BinaryState::add_function_exported`]. At commit time the
     /// writer extends `.dynsym` / `.dynstr` / `.gnu.version` and
     /// regenerates `.gnu.hash` to expose these for dlopen/dlsym.
     /// Empty when callers only use the unexported `add_function`.
@@ -553,7 +473,7 @@ impl AppendedFunctionsState {
         &mut self,
         new_base: u64,
         container: &mut Container,
-    ) -> Result<Vec<u8>, TextEditorError> {
+    ) -> Result<Vec<u8>, EditError> {
         let old_base = self.segment_vaddr;
 
         // Phase 1: move every appended symbol — functions AND data blobs — to its
@@ -613,7 +533,7 @@ impl AppendedFunctionsState {
                     // still carries relocations references something we cannot
                     // place — fail loudly rather than ship a wrong jump.
                     if !emitted.relocations.is_empty() {
-                        return Err(TextEditorError::AppendNeedsUnsupportedRelocation {
+                        return Err(EditError::AppendNeedsUnsupportedRelocation {
                             name: match item {
                                 RetainedAppend::Function { name, .. } => name.clone(),
                                 RetainedAppend::Data { .. } => String::new(),
@@ -653,7 +573,7 @@ struct WritableState {
     bytes: Vec<u8>,
 }
 /// One symbol slated for promotion to a dynsym export at commit
-/// time. Created by [`TextEditor::add_function_exported`].
+/// time. Created by [`BinaryState::add_function_exported`].
 #[derive(Debug, Clone)]
 struct ExportedSymbol {
     /// Symbol id in the container's static `.symtab`. Reserved
@@ -671,3 +591,44 @@ struct ExportedSymbol {
     /// Function size in bytes.
     size: u64,
 }
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// An instruction set [`BinaryEditor::lift`] lifts into a
+/// [`LiftedTextSection`]: AArch64, Thumb or ARM. (x86 sections are
+/// [`X86LiftedTextSection`]s.) Sealed: implemented only by this crate.
+pub trait LiftedIsa: Isa + sealed::Sealed {
+    #[doc(hidden)]
+    const NAME: &'static str;
+    #[doc(hidden)]
+    fn view(text: &LiftedTextSectionAny) -> Option<&LiftedTextSection<Self>>;
+    #[doc(hidden)]
+    fn view_mut(text: &mut LiftedTextSectionAny) -> Option<&mut LiftedTextSection<Self>>;
+}
+
+macro_rules! lifted_isa {
+    ($isa:ty, $variant:ident, $name:literal) => {
+        impl sealed::Sealed for $isa {}
+        impl LiftedIsa for $isa {
+            const NAME: &'static str = $name;
+            fn view(text: &LiftedTextSectionAny) -> Option<&LiftedTextSection<Self>> {
+                match text {
+                    LiftedTextSectionAny::$variant(s) => Some(s),
+                    _ => None,
+                }
+            }
+            fn view_mut(text: &mut LiftedTextSectionAny) -> Option<&mut LiftedTextSection<Self>> {
+                match text {
+                    LiftedTextSectionAny::$variant(s) => Some(s),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+lifted_isa!(Aarch64Isa, Aarch64, "AArch64");
+lifted_isa!(ThumbIsa, Thumb, "Thumb");
+lifted_isa!(ArmIsa, Arm, "ARM");

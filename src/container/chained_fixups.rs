@@ -69,6 +69,7 @@ const DYLD_CHAINED_PTR_START_NONE: u16 = 0xFFFF;
 /// out of scope — they appear in places (kernel collections,
 /// embedded firmware) that this crate doesn't target.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum PointerFormat {
     /// `DYLD_CHAINED_PTR_64` — 4-byte stride, 12-bit next,
     /// rebase target = absolute 36-bit vmaddr.
@@ -228,6 +229,7 @@ pub struct Fixup {
 
 /// What a [`Fixup`] resolves to.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum FixupTarget {
     /// Rebase: at load time dyld writes `target_vaddr +
     /// load_slide` to this slot.
@@ -252,6 +254,7 @@ pub enum FixupTarget {
 
 /// Why chained fixups couldn't be parsed or serialised.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ChainedFixupsError {
     /// Image has no `LC_DYLD_CHAINED_FIXUPS`.
     Missing,
@@ -596,6 +599,7 @@ impl ChainedFixups {
 /// Convenience target shape — same shape as the legacy
 /// `ChainedFixupTarget` exposed by the ObjC reader.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ResolvedTarget {
     /// An in-image pointer.
     Rebase {

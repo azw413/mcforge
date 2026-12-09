@@ -20,6 +20,7 @@ pub struct Aarch64Isa;
 
 /// AArch64-specific macro-fusion kinds.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum AarchMacroKind {
     /// `adrp Rd, page; add Rd, Rd, #lo12` — compute the
     /// absolute address of `target`.

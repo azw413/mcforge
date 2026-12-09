@@ -67,6 +67,7 @@ pub struct DataRange {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 /// Why a [`DataRange`] isn't code.
+#[non_exhaustive]
 pub enum DataReason {
     /// The 4-byte word at this address didn't decode as an instruction.
     DecodeError,
@@ -96,6 +97,7 @@ impl Disassembly {
 
 #[derive(Debug)]
 /// One item of [`Disassembly::timeline`]: an instruction or a data range.
+#[non_exhaustive]
 pub enum TimelineEntry<'a> {
     /// A decoded instruction.
     Instruction(&'a DecodedInstruction),

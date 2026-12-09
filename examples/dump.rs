@@ -279,6 +279,7 @@ fn print_functions(container: &Container, limit: usize) {
         let provenance = match function.provenance {
             FunctionProvenance::Symbol => "symbol",
             FunctionProvenance::Dwarf => "dwarf",
+            _ => "unknown",
         };
         println!(
             "  {:>16x}  {:>10}  {:<8}  {}",
@@ -443,6 +444,7 @@ fn print_disassembly(container: &Container) {
                 aarch64::TimelineEntry::Data(range) => {
                     print_data_range(range);
                 }
+                _ => {}
             }
         }
         println!();
@@ -521,6 +523,7 @@ fn print_data_range(range: &aarch64::DataRange) {
         aarch64::DataReason::Unreachable => "unreachable",
         aarch64::DataReason::DecodeError => "undecoded",
         aarch64::DataReason::Padding => "padding",
+        _ => "other",
     };
     println!(
         "\n  ; {} bytes of {} data at {:#x}",
@@ -756,6 +759,7 @@ fn render_edges(
                 None => format!("→ external {:#x}", address),
             },
             EdgeTarget::Indirect => "→ indirect (runtime-computed)".to_string(),
+            _ => "→ other".to_string(),
         };
         if matches!(edge.kind, EdgeKind::Call) {
             target.push_str("  [returns to fallthrough]");
@@ -775,6 +779,7 @@ fn terminator_label(terminator: Option<ControlFlow>) -> &'static str {
         Some(ControlFlow::IndirectJump) => "indirect jump",
         Some(ControlFlow::IndirectCall { .. }) => "indirect call",
         Some(ControlFlow::Trap) => "trap",
+        Some(_) => "other terminator",
     }
 }
 
@@ -784,6 +789,7 @@ fn edge_kind_label(kind: EdgeKind) -> &'static str {
         EdgeKind::Jump => "jump",
         EdgeKind::BranchTaken => "taken",
         EdgeKind::Call => "call",
+        _ => "other",
     }
 }
 
@@ -795,6 +801,7 @@ fn edge_kind_order(kind: EdgeKind) -> u8 {
         EdgeKind::Call => 1,
         EdgeKind::BranchTaken => 2,
         EdgeKind::Fallthrough => 3,
+        _ => 99,
     }
 }
 
@@ -835,6 +842,7 @@ fn relocation_kind_label(kind: RelocationKind) -> String {
         RelocationKind::X86Abs32 => "X86Abs32".into(),
         RelocationKind::X86Abs64 => "X86Abs64".into(),
         RelocationKind::Other(code) => format!("Other(0x{code:x})"),
+        _ => format!("{kind:?}"),
     }
 }
 
@@ -845,6 +853,7 @@ fn short_symbol_kind(kind: SymbolKind) -> &'static str {
         SymbolKind::Section => "section",
         SymbolKind::File => "file",
         SymbolKind::Unknown => "unknown",
+        _ => "other",
     }
 }
 
@@ -863,6 +872,7 @@ fn section_kind_label(kind: SectionKind) -> &'static str {
         SectionKind::Bss => "bss",
         SectionKind::Debug => "debug",
         SectionKind::Other => "other",
+        _ => "other",
     }
 }
 

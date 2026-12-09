@@ -17,6 +17,7 @@
 
 /// Mnemonic identifier. Auto-generated from binutils' arm_opcodes.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ArmMnemonicGenerated {
     /// `<unknown>`
     Unknown,

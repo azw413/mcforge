@@ -9,7 +9,7 @@ use crate::container::{
     Symbol, SymbolBinding, SymbolId, SymbolKind,
 };
 use crate::isa::aarch64::{self, Aarch64Mnemonic};
-use crate::rewrite::{BinaryEditor, Target, TextEditorError};
+use crate::rewrite::{BinaryEditor, Target, EditError};
 
 /// Build a tiny ELF ET_REL container with a `.text` section
 /// containing two instructions and one defined function symbol.
@@ -72,7 +72,7 @@ fn fixture_container() -> Container {
 fn for_section_finds_named_text_section_and_lifts_it() {
     let container = fixture_container();
     let editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
-    let text = editor.text.as_ref().expect("text lifted").aarch64().expect("aarch64 section");
+    let text = editor.text::<crate::isa::aarch64::Aarch64Isa>().expect("aarch64 section");
     assert_eq!(text.base_address(), 0x1000);
     assert_eq!(text.instructions().len(), 2);
     assert_eq!(text.instructions()[0].mnemonic, Aarch64Mnemonic::Bl);
@@ -110,10 +110,7 @@ fn overlay_bytes_lands_in_the_committed_section() {
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
     let poke = [0xde, 0xad, 0xbe, 0xef];
     editor
-        .text
-        .as_mut()
-        .and_then(|t| t.aarch64_mut())
-        .expect("aarch64")
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>().expect("aarch64")
         .overlay_bytes(0x1004, poke.to_vec()); // over the second instruction
     let edited = editor.commit().expect("commit");
     let text = edited.sections.iter().find(|s| s.name == ".text").expect(".text");
@@ -125,7 +122,7 @@ fn overlay_bytes_lands_in_the_committed_section() {
 fn for_section_reports_missing_section_cleanly() {
     let container = fixture_container();
     match BinaryEditor::for_section(&container, ".no_such_section") {
-        Err(TextEditorError::SectionNotFound(name)) => {
+        Err(EditError::SectionNotFound(name)) => {
             assert_eq!(name, ".no_such_section");
         }
         other => panic!("expected SectionNotFound, got {other:?}"),
@@ -147,7 +144,7 @@ fn for_section_rejects_non_text_sections() {
         raw_sh_type: None,
     });
     match BinaryEditor::for_section(&container, ".rodata") {
-        Err(TextEditorError::SectionNotText { name }) => assert_eq!(name, ".rodata"),
+        Err(EditError::SectionNotText { name }) => assert_eq!(name, ".rodata"),
         other => panic!("expected SectionNotText, got {other:?}"),
     }
 }
@@ -159,7 +156,7 @@ fn symbol_by_name_resolves_known_symbols() {
     assert_eq!(editor.binary.symbol_by_name("main").unwrap(), SymbolId(0));
     assert_eq!(editor.binary.symbol_by_name("printf").unwrap(), SymbolId(1));
     match editor.binary.symbol_by_name("missing") {
-        Err(TextEditorError::SymbolNotFound(name)) => assert_eq!(name, "missing"),
+        Err(EditError::SymbolNotFound(name)) => assert_eq!(name, "missing"),
         other => panic!("expected SymbolNotFound, got {other:?}"),
     }
 }
@@ -184,7 +181,7 @@ fn function_by_name_filters_to_function_kind() {
     let editor = BinaryEditor::for_section(&container, ".text").unwrap();
     assert_eq!(editor.binary.function_by_name("main").unwrap(), SymbolId(0));
     match editor.binary.function_by_name("data_named_main") {
-        Err(TextEditorError::SymbolNotFound(_)) => {}
+        Err(EditError::SymbolNotFound(_)) => {}
         other => panic!("expected SymbolNotFound for OBJECT symbol, got {other:?}"),
     }
 }
@@ -193,17 +190,20 @@ fn function_by_name_filters_to_function_kind() {
 fn function_address_returns_address_for_defined_function() {
     let container = fixture_container();
     let editor = BinaryEditor::for_section(&container, ".text").unwrap();
-    assert_eq!(editor.binary.function_address("main"), Some(0x1000));
+    assert_eq!(editor.binary.function_address("main"), Ok(0x1000));
     // printf is undefined, so function_address skips it.
-    assert_eq!(editor.binary.function_address("printf"), None);
-    assert_eq!(editor.binary.function_address("nope"), None);
+    assert_eq!(
+        editor.binary.function_address("printf"),
+        Err(EditError::SymbolNotFound("printf".into()))
+    );
+    assert!(editor.binary.function_address("nope").is_err());
 }
 
 #[test]
 fn symbols_in_section_lists_only_defined_symbols_in_target_section() {
     let container = fixture_container();
     let editor = BinaryEditor::for_section(&container, ".text").unwrap();
-    let names: Vec<_> = editor.symbols_in_section().map(|s| s.name.as_str()).collect();
+    let names: Vec<_> = editor.symbols_in_section().unwrap().map(|s| s.name.as_str()).collect();
     // Only `main` is defined in `.text`. `printf` is undefined,
     // so it's excluded.
     assert_eq!(names, vec!["main"]);
@@ -218,11 +218,7 @@ fn redirect_branch_at_proxies_through_to_plan() {
     // The bl at 0x1000 originally targets 0x1004. Redirect it to
     // the printf extern.
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .aarch64_mut()
-        .unwrap()
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
         .redirect_branch_at(0x1000, Target::Symbol(printf))
         .expect("redirect_branch_at");
 
@@ -241,15 +237,11 @@ fn redirect_branch_at_unknown_address_returns_edit_error() {
     let container = fixture_container();
     let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
     match editor
-        .text
-        .as_mut()
-        .unwrap()
-        .aarch64_mut()
-        .unwrap()
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
         .redirect_branch_at(0xdeadbeef, Target::Absolute(0))
     {
-        Err(TextEditorError::Edit(_)) => {}
-        other => panic!("expected Edit error, got {other:?}"),
+        Err(EditError::Plan(_)) => {}
+        other => panic!("expected Plan error, got {other:?}"),
     }
 }
 
@@ -271,7 +263,7 @@ fn plan_mut_exposes_underlying_rewrite_plan_for_advanced_use() {
     let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
     // Touch the plan via the escape hatch; the editor's commit
     // pipeline should still work.
-    let plan = editor.text.as_mut().unwrap().aarch64_mut().unwrap().plan_mut();
+    let plan = editor.text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap().plan_mut();
     assert!(!plan.blocks.is_empty(), "plan should have at least one block");
     let _bytes = editor.commit_to_bytes().expect("commit_to_bytes after plan_mut");
 }
@@ -302,16 +294,16 @@ fn lift_text_section_on_armv7_container_dispatches_to_thumb_variant() {
     // can't handle the full section — but if it succeeds, the
     // variant must be Thumb.
     let mut editor = BinaryEditor::new(&container).expect("editor");
-    let lift_result = editor.lift_text_section(".text");
+    let lift_result = editor.lift(".text", crate::rewrite::LiftOptions::default());
     match lift_result {
-        Ok(()) => {
-            let text = editor.text.as_ref().expect("text section lifted");
+        Ok(_) => {
+            let text = editor.lifted().expect("text section lifted");
             assert!(
-                text.thumb().is_some(),
+                matches!(text, crate::rewrite::LiftedTextSectionAny::Thumb(_)),
                 "ARMv7 default lift should produce the Thumb variant; got {text:?}"
             );
         }
-        Err(TextEditorError::DisassembleArmv7(_)) => {
+        Err(EditError::DisassembleThumb(_)) => {
             // Whole-`.text` sweep failed because the section
             // contains a mix of code, literal pools, and
             // mode-switch boundaries the linear sweep can't
@@ -343,11 +335,15 @@ fn lift_text_section_arm_on_armv7_container_yields_arm_variant() {
 
     let mut editor = BinaryEditor::new(&container).expect("editor");
     editor
-        .lift_text_section_arm(".plt")
+        .lift(".plt", crate::rewrite::LiftOptions::default().mode(crate::rewrite::LiftMode::Arm))
         .expect("lift .plt as ARM mode");
-    let text = editor.text.as_ref().expect("plt lifted");
-    assert!(text.arm().is_some(), "expected ARM variant");
-    assert!(!text.arm().unwrap().instructions().is_empty());
+    let text: &crate::rewrite::arm::LiftedTextSection = editor.text().expect("ARM variant");
+    assert!(!text.instructions().is_empty());
+    // Asking for the wrong instruction set says what was lifted.
+    assert_eq!(
+        editor.text::<crate::isa::armv7::ThumbIsa>().unwrap_err(),
+        EditError::LiftedIsaMismatch { requested: "Thumb", lifted: "ARM" }
+    );
 }
 
 // ------------------------------------------------------------
@@ -581,7 +577,7 @@ fn remove_library_dependency_missing_name_errors_on_elf32() {
         .remove_library_dependency("libnothere.so");
     assert!(matches!(
         result,
-        Err(TextEditorError::LibraryDependencyNotFound(_))
+        Err(EditError::LibraryDependencyNotFound(_))
     ));
 }
 
@@ -819,7 +815,7 @@ fn commit_chained_fixups_rejects_blob_too_large() {
     assert!(
         matches!(
             err,
-            TextEditorError::ChainedFixupsBlobTooLarge { .. }
+            EditError::ChainedFixupsBlobTooLarge { .. }
         ),
         "expected ChainedFixupsBlobTooLarge, got {err:?}",
     );
@@ -913,7 +909,7 @@ fn reserve_free_only_rejects_oversize_without_growth() {
         .reserve_text_region(ReserveRequest::exact(0x1_0000_0000))
         .unwrap_err();
     assert!(
-        matches!(err, TextEditorError::InsufficientTextSpace { .. }),
+        matches!(err, EditError::InsufficientTextSpace { .. }),
         "got {err:?}"
     );
 }
@@ -1047,7 +1043,7 @@ fn region_full_is_a_clean_error() {
         .add_data_in(res.region, "b", &[0u8; 8], 1)
         .unwrap_err();
     assert!(
-        matches!(err, TextEditorError::RegionFull { .. }),
+        matches!(err, EditError::RegionFull { .. }),
         "overflow must be a caught error, got {err:?}"
     );
 }
@@ -1068,11 +1064,11 @@ fn stale_region_handle_is_rejected() {
     let bogus = RegionId(999);
     assert!(matches!(
         editor.binary.add_data_in(bogus, "x", &[0u8; 4], 4),
-        Err(TextEditorError::NoSuchRegion)
+        Err(EditError::NoSuchRegion)
     ));
     assert!(matches!(
         editor.binary.next_address_in(bogus, 4),
-        Err(TextEditorError::NoSuchRegion)
+        Err(EditError::NoSuchRegion)
     ));
     assert_eq!(editor.binary.region_remaining(bogus), None);
 }
@@ -1094,7 +1090,7 @@ fn double_reserve_is_rejected() {
         .reserve_text_region(ReserveRequest::exact(0x10))
         .unwrap_err();
     assert!(
-        matches!(err, TextEditorError::TextRegionAlreadyReserved),
+        matches!(err, EditError::TextRegionAlreadyReserved),
         "got {err:?}"
     );
 }
@@ -1148,7 +1144,7 @@ fn reserve_on_non_macho_is_rejected() {
         .reserve_text_region(ReserveRequest::exact(0x10))
         .unwrap_err();
     assert!(
-        matches!(err, TextEditorError::ReserveUnsupportedFormat(_)),
+        matches!(err, EditError::ReserveUnsupportedFormat(_)),
         "got {err:?}"
     );
 }
@@ -1593,7 +1589,7 @@ fn set_appended_section_names_rejects_overlong_macho_name() {
     names.macho_segment = "__WAY_TOO_LONG_FOR_MACHO".to_string();
     assert!(matches!(
         editor.binary.set_appended_section_names(names),
-        Err(crate::rewrite::TextEditorError::InvalidAppendedName(_)),
+        Err(crate::rewrite::EditError::InvalidAppendedName(_)),
     ));
 }
 
@@ -1607,8 +1603,8 @@ fn add_function_refuses_instructions_for_another_architecture() {
     let container = Container::from_bytes(&bytes).expect("parse");
     assert_eq!(container.architecture, Architecture::Arm);
     let mut editor = BinaryEditor::new(&container).expect("editor");
-    let refused = |r: Result<SymbolId, TextEditorError>, op: &str| match r {
-        Err(TextEditorError::UnsupportedArchitecture { operation, architecture }) => {
+    let refused = |r: Result<SymbolId, EditError>, op: &str| match r {
+        Err(EditError::UnsupportedArchitecture { operation, architecture }) => {
             assert_eq!(operation, op);
             assert_eq!(architecture, Architecture::Arm);
         }
@@ -1628,5 +1624,57 @@ fn add_function_refuses_instructions_for_another_architecture() {
         "add_initialiser",
     );
     // Nothing was appended.
-    assert_eq!(editor.binary.function_address("f"), None);
+    assert!(editor.binary.function_address("f").is_err());
+}
+
+#[test]
+fn edit_error_keeps_its_cause_typed() {
+    use crate::rewrite::PlanError;
+    use std::error::Error as _;
+    let container = fixture_container();
+    let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
+    let err = editor
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
+        .redirect_branch_at(0xdeadbeef, Target::Absolute(0))
+        .unwrap_err();
+    assert_eq!(err, EditError::Plan(PlanError::AddressNotFound(0xdeadbeef)));
+    assert_eq!(err.to_string(), "edit failed: no lifted op at 0xdeadbeef");
+    let source = err.source().expect("plan error is the source");
+    assert_eq!(
+        source.downcast_ref::<PlanError>(),
+        Some(&PlanError::AddressNotFound(0xdeadbeef))
+    );
+}
+
+#[test]
+fn lift_options_and_text_accessors_report_misuse() {
+    use crate::isa::aarch64::Aarch64Isa;
+    use crate::rewrite::{LiftMode, LiftOptions};
+    let container = fixture_container();
+    let mut editor = BinaryEditor::new(&container).unwrap();
+    assert_eq!(editor.text::<Aarch64Isa>().unwrap_err(), EditError::NoTextLifted);
+    assert_eq!(editor.x86_text_mut().unwrap_err(), EditError::NoTextLifted);
+    assert!(matches!(editor.symbols_in_section(), Err(EditError::NoTextLifted)));
+    // Modes for other architectures are refused, and nothing is lifted.
+    for (mode, operation) in [
+        (LiftMode::PatchOnly, "lift (patch-only mode)"),
+        (LiftMode::Arm, "lift (ARM mode)"),
+        (LiftMode::Thumb, "lift (Thumb mode)"),
+    ] {
+        assert_eq!(
+            editor.lift(".text", LiftOptions::default().mode(mode)).unwrap_err(),
+            EditError::UnsupportedArchitecture { operation, architecture: Architecture::Aarch64 }
+        );
+    }
+    assert!(editor.lifted().is_none());
+    // A tolerant lift of clean code reports nothing undecodable.
+    let report = editor.lift(".text", LiftOptions::default().tolerant(true)).unwrap();
+    assert!(report.undecodable.is_empty());
+    let (binary, text) = editor.split_mut::<Aarch64Isa>().unwrap();
+    assert_eq!(text.base_address(), 0x1000);
+    assert_eq!(binary.function_address("main"), Ok(0x1000));
+    assert_eq!(
+        editor.x86_text().unwrap_err(),
+        EditError::LiftedIsaMismatch { requested: "x86", lifted: "AArch64" }
+    );
 }

@@ -7,7 +7,7 @@ impl BinaryState {
     ///
     /// Generic over the instruction set: pass AArch64, ARMv7 (ARM or Thumb)
     /// instructions, or x86 ones, matching the container's architecture
-    /// ([`TextEditorError::UnsupportedArchitecture`] otherwise). For a
+    /// ([`EditError::UnsupportedArchitecture`] otherwise). For a
     /// multi-block body use [`Self::add_function_from_plan`]; for x86-64
     /// functions that need a stack frame and unwind info, see
     /// [`Self::add_x86_function`].
@@ -48,7 +48,7 @@ impl BinaryState {
     /// - Calls to imports work when the input already has a PLT
     ///   entry (ELF) or stub (Mach-O) for them: emit folds the call
     ///   to it. Imports without one are refused
-    ///   ([`TextEditorError::AppendNeedsUnsupportedRelocation`]); reach
+    ///   ([`EditError::AppendNeedsUnsupportedRelocation`]); reach
     ///   them at runtime through `dlsym` instead.
     ///
     /// ## ARMv7
@@ -69,7 +69,7 @@ impl BinaryState {
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<I>("add_function")?;
         self.add_function_impl(name, instructions)
     }
@@ -80,9 +80,9 @@ impl BinaryState {
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if instructions.is_empty() {
-            return Err(TextEditorError::EmptyFunction(name.to_string()));
+            return Err(EditError::EmptyFunction(name.to_string()));
         }
 
         // Make sure the input is an ET_DYN/ET_EXEC ELF — the
@@ -94,7 +94,7 @@ impl BinaryState {
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
 
         // Estimate the body's byte size for the intra-`__TEXT`
@@ -207,25 +207,25 @@ impl BinaryState {
     /// flat instruction list. Intra-function `Target::Block` branches in the
     /// plan are resolved against the function's own layout, so this can relocate
     /// a branching function (e.g. one lifted via
-    /// [`RewritePlan::lift_from_decoded`])
+    /// [`RewritePlan::lift`])
     /// with its control flow intact. Same ET_DYN/ET_EXEC requirement as
     /// `add_function`.
     pub fn add_function_from_plan<I: Isa>(
         &mut self,
         name: &str,
         plan: RewritePlan<I>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<I>("add_function_from_plan")?;
         self.add_function_from_plan_impl(name, plan, false)
     }
 
     /// Refuse instructions of ISA `I` unless they run on the container's
     /// architecture.
-    pub(super) fn check_isa<I: Isa>(&self, operation: &'static str) -> Result<(), TextEditorError> {
+    pub(super) fn check_isa<I: Isa>(&self, operation: &'static str) -> Result<(), EditError> {
         if I::runs_on(self.container.architecture) {
             Ok(())
         } else {
-            Err(TextEditorError::UnsupportedArchitecture {
+            Err(EditError::UnsupportedArchitecture {
                 operation,
                 architecture: self.container.architecture,
             })
@@ -240,16 +240,16 @@ impl BinaryState {
         name: &str,
         plan: RewritePlan<I>,
         own_unwind: bool,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if plan.blocks.iter().all(|b| b.ops.is_empty()) {
-            return Err(TextEditorError::EmptyFunction(name.to_string()));
+            return Err(EditError::EmptyFunction(name.to_string()));
         }
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
 
         // Conservative capacity estimate (a fused macro op can be >1
@@ -317,7 +317,7 @@ impl BinaryState {
         if !output.relocations.is_empty() {
             // Roll back the symbol we provisionally registered above.
             self.container.symbols.pop();
-            return Err(TextEditorError::AppendNeedsUnsupportedRelocation {
+            return Err(EditError::AppendNeedsUnsupportedRelocation {
                 name: name.to_string(),
                 count: output.relocations.len(),
             });
@@ -350,16 +350,16 @@ impl BinaryState {
     /// Overwrite bytes already appended (at absolute `address`), e.g. to
     /// retarget an instruction once the address it refers to is known. The
     /// length can't change.
-    pub(super) fn overwrite_appended(&mut self, address: u64, bytes: &[u8]) -> Result<(), TextEditorError> {
+    pub(super) fn overwrite_appended(&mut self, address: u64, bytes: &[u8]) -> Result<(), EditError> {
         let state = self
             .appended
             .as_mut()
-            .ok_or_else(|| TextEditorError::X86Encode("nothing appended to overwrite".into()))?;
+            .ok_or(EditError::NotAppended(address))?;
         let at = address
             .checked_sub(state.segment_vaddr)
             .map(|o| o as usize)
             .filter(|&o| o + bytes.len() <= state.bytes.len())
-            .ok_or_else(|| TextEditorError::X86Encode(format!("{address:#x} isn't in the appended bytes")))?;
+            .ok_or(EditError::NotAppended(address))?;
         state.bytes[at..at + bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
@@ -458,13 +458,13 @@ impl BinaryState {
         name: &str,
         bytes: &[u8],
         align: u64,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
 
         // Strict mode: bound the cumulative payload to the
@@ -548,16 +548,16 @@ impl BinaryState {
         name: &str,
         bytes: &[u8],
         align: u64,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
         if self.container.format != crate::container::BinaryFormat::Elf {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
 
         let new_size = bytes.len() as u64 + align.saturating_sub(1);

@@ -73,6 +73,7 @@ pub struct DataItem {
 
 /// Either raw bytes or a symbolic pointer.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DataPayload {
     /// Opaque byte content — strings, integer constants, padding,
     /// anything the rewriter doesn't model symbolically.
@@ -109,6 +110,7 @@ impl DataItem {
 
 /// Why a data section couldn't be lifted.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DataLiftError {
     /// The given section id doesn't exist in the container.
     UnknownSection(SectionId),
@@ -159,6 +161,7 @@ impl std::error::Error for DataLiftError {}
 
 /// Why an edit to a [`DataSection`] failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DataEditError {
     /// No item with the requested label.
     LabelNotFound(SymbolId),

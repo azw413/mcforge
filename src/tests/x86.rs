@@ -361,19 +361,15 @@ fn editor_redirects_x86_branch_and_round_trips() {
 
     // Sanity: the jmp at 0x0 targets 0x3 initially.
     let mut editor = BinaryEditor::new(&container).unwrap();
-    editor.lift_text_section(".text").unwrap();
+    editor.lift(".text", crate::rewrite::LiftOptions::default()).unwrap();
     {
-        let x86 = editor.text.as_ref().unwrap().x86().unwrap();
+        let x86 = editor.x86_text().unwrap();
         assert_eq!(x86.instructions()[0].near_branch_target(), 0x3);
     }
 
     // Redirect the jmp to target 0x0 (itself) instead.
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .x86_mut()
-        .unwrap()
+        .x86_text_mut().unwrap()
         .redirect_branch_at(0x0, 0x0)
         .unwrap();
 
@@ -413,7 +409,7 @@ fn raw_op_is_emitted_verbatim_and_shifts_later_branches() {
     let (base, code) = text.for_disassembly().unwrap();
     let insns = disassemble_bytes(base, code, Bitness::Bits64).unwrap();
     let cfg = build_cfg(&insns);
-    let mut plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(&cfg, &insns, &container);
+    let mut plan = RewritePlan::<X86Isa>::lift(&cfg, &insns, Some(&container));
 
     // Inject two `nop`s as a Raw op at the very front of the entry block.
     plan.blocks[0].ops.insert(0, RewriteOp::Raw(vec![0x90, 0x90]));
@@ -469,7 +465,7 @@ fn relocates_x86_function_through_generic_pipeline() {
 
     // Lift → relocate the whole function to a fresh address → emit.
     let cfg = build_cfg(&insns);
-    let plan = RewritePlan::<X86Isa>::lift_from_decoded_with_container(&cfg, &insns, &container);
+    let plan = RewritePlan::<X86Isa>::lift(&cfg, &insns, Some(&container));
     let new_base = base + 0x4_0000;
     let layout = lay_out::<X86Isa>(&plan, new_base, Some(&container)).unwrap();
     let out = emit::<X86Isa>(&plan, &layout, Some(&container)).unwrap();
@@ -570,7 +566,7 @@ fn lift_x86(
     use crate::isa::x86::{disassemble_bytes, Bitness};
     let insns = disassemble_bytes(address, bytes, Bitness::Bits64).unwrap();
     let cfg = crate::mc::build_cfg(&insns);
-    crate::rewrite::plan::RewritePlan::lift_from_decoded(&cfg, &insns)
+    crate::rewrite::plan::RewritePlan::lift(&cfg, &insns, None)
 }
 
 #[test]

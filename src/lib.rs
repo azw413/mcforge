@@ -72,15 +72,10 @@
 //!
 //! let bytes = std::fs::read("libgreet.dll")?;
 //! let container = Container::from_bytes(&bytes)?;
-//! let entry = container
-//!     .pe_image
-//!     .as_ref()
-//!     .and_then(|image| image.exports.iter().find(|e| e.name.as_deref() == Some("greet_double")))
-//!     .map(|export| export.address)
-//!     .expect("exported");
+//! let entry = container.export_address("greet_double").expect("exported");
 //!
 //! let mut editor = BinaryEditor::new(&container)?;
-//! editor.relocate_function(entry, RelocateOptions { scrub_original: true })?;
+//! editor.relocate_function(entry, RelocateOptions::default().scrub_original(true))?;
 //! std::fs::write("libgreet.moved.dll", editor.commit_to_bytes()?)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -95,7 +90,7 @@
 //! use iced_x86::Register;
 //! use mcforge::container::Container;
 //! use mcforge::isa::x86::{call_through, lea_rip};
-//! use mcforge::rewrite::ir::RewriteOp;
+//! use mcforge::rewrite::RewriteOp;
 //! use mcforge::rewrite::BinaryEditor;
 //!
 //! let bytes = std::fs::read("libgreet.dll")?;
@@ -103,7 +98,7 @@
 //! let mut editor = BinaryEditor::new(&container)?;
 //!
 //! // strlen("hello"), through strlen's import-table slot.
-//! let strlen = editor.binary.pe_import_slot("strlen").expect("imported");
+//! let strlen = editor.binary.pe_import_slot("strlen")?;
 //! let text = editor.binary.add_data("text", b"hello\0", 1)?;
 //! let text = editor.binary.symbol_address(text);
 //! let body = vec![
@@ -119,23 +114,16 @@
 //!
 //! ```no_run
 //! use mcforge::container::Container;
-//! use mcforge::isa::aarch64::Aarch64Mnemonic;
-//! use mcforge::rewrite::{aarch64::RewriteInstruction, BinaryEditor};
+//! use mcforge::rewrite::{aarch64, BinaryEditor};
 //!
 //! let bytes = std::fs::read("libgreet.so")?;
 //! let container = Container::from_bytes(&bytes)?;
 //! let mut editor = BinaryEditor::for_section(&container, ".text")?;
 //!
-//! let entry = editor.binary.function_address("greet_double").expect("defined");
-//! let text = editor.text.as_mut().unwrap().aarch64_mut().unwrap();
+//! let entry = editor.binary.function_address("greet_double")?;
+//! let text: &mut aarch64::LiftedTextSection = editor.text_mut()?;
 //! // Replace the instruction at the function's entry with `ret`.
-//! text.replace_instruction_at(entry, RewriteInstruction {
-//!     mnemonic: Aarch64Mnemonic::Ret,
-//!     operands: vec![],
-//!     original_address: Some(entry),
-//!     source_size: None,
-//!     layout_size: None,
-//! })?;
+//! text.replace_instruction_at(entry, aarch64::RewriteInstruction::from_word(0xd65f03c0)?)?;
 //! std::fs::write("libgreet.edited.so", editor.commit_to_bytes()?)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```

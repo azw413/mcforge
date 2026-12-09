@@ -267,7 +267,7 @@ fn rewritten_text_section_still_runs() {
     let (base, code) = text.for_disassembly().expect("text disassembly handle");
     let instructions = aarch64::disassemble_bytes(base, code).expect("decode .text");
     let cfg = build_cfg(&instructions);
-    let plan = RewritePlan::lift_with_container(&cfg, &instructions, &container);
+    let plan = RewritePlan::lift(&cfg, &instructions, Some(&container));
 
     let layout = lay_out(&plan, base, Some(&container)).expect("layout");
     let output = emit(&plan, &layout, Some(&container)).expect("emit");
@@ -429,7 +429,7 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
             --ignored --nocapture"]
 fn et_dyn_inplace_text_edit_changes_observable_output() {
     // Stage 6 acceptance: edit libgreet.so's `.text` through the
-    // high-level [`TextEditor`] API and observe the change at
+    // high-level [`BinaryEditor`] API and observe the change at
     // runtime via the host program.
     //
     // The edit replaces greet_double's `lsl Wd, Wn, #1` (n*2)
@@ -454,7 +454,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let function_address = editor
         .binary.function_address("greet_double")
         .expect("greet_double symbol");
-    let text = editor.text.as_ref().expect("text section lifted").aarch64().expect("aarch64 section");
+    let text = editor.text::<mcforge::isa::aarch64::Aarch64Isa>().expect("aarch64 section");
     let lsl_index = text
         .instructions()
         .iter()
@@ -494,7 +494,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         layout_size: None,
     };
     editor
-        .text.as_mut().unwrap().aarch64_mut().unwrap().replace_instruction_at(lsl_address, new_instruction)
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(lsl_address, new_instruction)
         .expect("replace_instruction_at");
 
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
@@ -505,7 +505,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let stdout = run_in_lib_demo("host");
     assert_eq!(
         stdout, "double=84 offset=107\n",
-        "in-place .text edit through TextEditor should make \
+        "in-place .text edit through BinaryEditor should make \
          greet_double return n*4=84 instead of n*2=42",
     );
 }
@@ -515,7 +515,7 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
             --ignored --nocapture"]
 fn et_dyn_appended_function_changes_observable_output() {
     // Decorator pattern: append a new function to libgreet.so via
-    // TextEditor::add_function (lands in a fresh PT_LOAD R-X
+    // BinaryState::add_function (lands in a fresh PT_LOAD R-X
     // segment past the input's mapped range), then patch
     // greet_double's first instruction to be `b greet_quintuple`
     // so the host's existing call lands in the new code.
@@ -585,7 +585,7 @@ fn et_dyn_appended_function_changes_observable_output() {
         .binary.function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text.as_mut().unwrap().aarch64_mut().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -644,7 +644,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+    use mcforge::isa::aarch64::Aarch64Mnemonic;
     use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
@@ -673,39 +673,17 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
 
     // Helper: lift a known-good encoded word into a
     // RewriteInstruction (skips hand-rolling operand vecs).
-    let template = |word: u32| {
-        let decoded = aarch64::decode_instruction(0, word).expect("decode template");
-        RewriteInstruction {
-            mnemonic: decoded.mnemonic,
-            operands: decoded
-                .operands
-                .into_iter()
-                .map(RewriteOperand::Decoded)
-                .collect(),
-            original_address: None,
-            source_size: None,
-            layout_size: None,
-        }
-    };
+    let template =
+        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     // Helper: build an `adrp Rd, <symbol>` by template + symbolic
     // page operand swap.
     let symbolic_adrp = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::PageTarget(_))))
-            .unwrap() = RewriteOperand::Page(target);
-        t
+        template(word).with_target(target).expect("word has a target operand")
     };
     // Helper: build a `bl <symbol>` by template + symbolic
     // branch operand swap.
     let symbolic_bl = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))))
-            .unwrap() = RewriteOperand::Branch(target);
-        t
+        template(word).with_target(target).expect("word has a target operand")
     };
 
     let body = vec![
@@ -742,7 +720,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
         .binary.function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text.as_mut().unwrap().aarch64_mut().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -772,7 +750,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
             --ignored --nocapture"]
 fn et_dyn_exported_function_resolves_via_dlopen() {
     // Stage 9 acceptance: append a new function and *export* it
-    // via TextEditor::add_function_exported. The export means
+    // via BinaryState::add_function_exported. The export means
     // the writer rebuilds .dynsym, .dynstr, .gnu.version, and
     // regenerates .gnu.hash, then points the .dynamic
     // DT_SYMTAB/DT_STRTAB/DT_GNU_HASH/DT_VERSYM tags at the new
@@ -872,7 +850,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand};
+    use mcforge::isa::aarch64::Aarch64Mnemonic;
     use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
@@ -913,35 +891,13 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
         )
         .expect("add_data format");
 
-    let template = |word: u32| {
-        let decoded = aarch64::decode_instruction(0, word).expect("decode template");
-        RewriteInstruction {
-            mnemonic: decoded.mnemonic,
-            operands: decoded
-                .operands
-                .into_iter()
-                .map(RewriteOperand::Decoded)
-                .collect(),
-            original_address: None,
-            source_size: None,
-            layout_size: None,
-        }
-    };
+    let template =
+        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     let symbolic_adrp = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::PageTarget(_))))
-            .unwrap() = RewriteOperand::Page(target);
-        t
+        template(word).with_target(target).expect("word has a target operand")
     };
     let symbolic_bl = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::BranchTarget(_))))
-            .unwrap() = RewriteOperand::Branch(target);
-        t
+        template(word).with_target(target).expect("word has a target operand")
     };
 
     let body = vec![
@@ -972,7 +928,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
         .binary.function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text.as_mut().unwrap().aarch64_mut().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -1002,29 +958,11 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
 fn build_marker_init_body(
     marker_id: mcforge::rewrite::SymbolId,
 ) -> Vec<mcforge::rewrite::aarch64::RewriteInstruction> {
-    use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, Target};
-    let template = |word: u32| {
-        let decoded = aarch64::decode_instruction(0, word).expect("decode template");
-        RewriteInstruction {
-            mnemonic: decoded.mnemonic,
-            operands: decoded
-                .operands
-                .into_iter()
-                .map(RewriteOperand::Decoded)
-                .collect(),
-            original_address: None,
-            source_size: None,
-            layout_size: None,
-        }
-    };
+    use mcforge::rewrite::{aarch64::RewriteInstruction, Target};
+    let template =
+        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     let symbolic_adrp = |word: u32, target: Target| {
-        let mut t = template(word);
-        *t.operands
-            .iter_mut()
-            .find(|op| matches!(op, RewriteOperand::Decoded(DecodedOperand::PageTarget(_))))
-            .unwrap() = RewriteOperand::Page(target);
-        t
+        template(word).with_target(target).expect("word has a target operand")
     };
     vec![
         symbolic_adrp(0x90000000, Target::Symbol(marker_id)),
@@ -1400,14 +1338,14 @@ fn et_dyn_remove_library_dependency_missing_name_errors() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use mcforge::rewrite::{BinaryEditor, TextEditorError};
+    use mcforge::rewrite::{BinaryEditor, EditError};
 
     let bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&bytes).expect("parse libgreet.so");
     let mut editor = BinaryEditor::new(&container).expect("BinaryEditor::new");
     let result = editor.binary.remove_library_dependency("libnothere.so");
     match result {
-        Err(TextEditorError::LibraryDependencyNotFound(name)) => {
+        Err(EditError::LibraryDependencyNotFound(name)) => {
             assert_eq!(name, "libnothere.so");
         }
         other => panic!(

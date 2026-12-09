@@ -25,6 +25,7 @@ pub struct ArmIsa;
 /// like `movw + movt` (load-immediate-32) will be added in
 /// Stage C as the fuser is built.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ArmMacroKind {
     /// `movw Rd, #lo16 ; movt Rd, #hi16` — synthesise a
     /// 32-bit constant address. Concrete fusion lands in
@@ -330,7 +331,7 @@ mod tests {
     use crate::isa::armv7::arm::sweep::disassemble_bytes;
     use crate::mc::build_cfg;
     use crate::rewrite::ir::{RewriteOp, RewriteOperand, Target};
-    use crate::rewrite::plan::{DecodedRef, RewritePlan};
+    use crate::rewrite::plan::RewritePlan;
 
     fn _assert_isa<T: Isa>() {}
 
@@ -442,19 +443,7 @@ mod tests {
         let base = 0xf84u64;
         let instructions = disassemble_bytes(base, bytes).expect("sweep");
         let cfg = build_cfg(&instructions);
-        // Build DecodedRefs from the sweep result.
-        let refs: Vec<DecodedRef<ArmIsa>> = instructions
-            .iter()
-            .map(|i| DecodedRef {
-                address: i.address,
-                mnemonic: i.mnemonic,
-                operands: &i.operands,
-                // A32 is fixed 4-byte width.
-                size: 4,
-                layout_size: 4,
-            })
-            .collect();
-        let plan = RewritePlan::<ArmIsa>::lift_refs(&cfg, &refs);
+        let plan = RewritePlan::<ArmIsa>::lift(&cfg, &instructions, None);
         // Plan should have at least one block carrying all 4
         // instructions (the PLT stub is straight-line code
         // ending in an indirect jump that has no direct

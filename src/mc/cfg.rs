@@ -70,6 +70,7 @@ pub struct Edge {
 
 /// How control flows along an [`Edge`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum EdgeKind {
     /// Linear continuation past a non-jumping terminator (conditional
     /// not-taken, return-from-call, post-trap).
@@ -85,6 +86,7 @@ pub enum EdgeKind {
 
 /// Where an [`Edge`] leads.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum EdgeTarget {
     /// Address resolves to a block in this CFG.
     Block(BasicBlockId),

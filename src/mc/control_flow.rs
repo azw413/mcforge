@@ -13,6 +13,7 @@
 /// All addresses are absolute; the classifier resolves PC-relative encodings
 /// against the instruction's own address.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ControlFlow {
     /// PC advances to the next instruction. The default for arithmetic,
     /// data-movement, and any instruction with no observable effect on

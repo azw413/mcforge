@@ -102,6 +102,7 @@ impl DynsymEntry {
 /// so a hostile file degrades to a caught error rather than
 /// aborting the process.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DynParseError {
     /// `.dynsym` byte length is not a whole number of 24-byte
     /// `Elf64_Sym` entries.

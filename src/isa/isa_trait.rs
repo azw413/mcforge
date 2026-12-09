@@ -39,6 +39,7 @@ pub struct IsaEncodeOutput {
 
 /// Classification of a PC-relative operand.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum PcRelKind {
     /// Branch destination — direct call/jump operand subject
     /// to layout-pass widening.
@@ -429,6 +430,7 @@ pub struct MacroEmittedRelocation {
 
 /// Error from [`Isa::emit_macro`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum MacroEmitError<E> {
     /// An instruction of the expansion couldn't be encoded.
     Encode(E),

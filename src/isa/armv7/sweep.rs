@@ -90,6 +90,7 @@ impl ThumbDecodedInstruction {
 
 /// Why a Thumb sweep failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ThumbDisassembleError {
     /// A read at `offset` ran past the end of the input.
     Truncated {

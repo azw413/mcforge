@@ -9,7 +9,7 @@ use super::*;
 pub(super) fn commit_lifted_section<I: Isa>(
     section: &LiftedTextSection<I>,
     container: &Container,
-) -> Result<(Container, EmitOutput, SectionId), TextEditorError> {
+) -> Result<(Container, EmitOutput, SectionId), EditError> {
     let layout = lay_out(&section.plan, section.base_address, Some(container))?;
     let mut output: EmitOutput = emit(&section.plan, &layout, Some(container))?;
     // Drop raw overlays (hole-placed code/data) onto the emitted bytes.
@@ -31,7 +31,7 @@ pub(super) fn commit_lifted_section<I: Isa>(
 pub(super) fn commit_lifted_any(
     text: &LiftedTextSectionAny,
     container: &Container,
-) -> Result<(Container, EmitOutput, SectionId), TextEditorError> {
+) -> Result<(Container, EmitOutput, SectionId), EditError> {
     match text {
         LiftedTextSectionAny::Aarch64(s) => commit_lifted_section(s, container),
         LiftedTextSectionAny::Thumb(s) => commit_lifted_section(s, container),
@@ -57,7 +57,7 @@ pub(super) fn emit_lifted_section_shifted<I: Isa>(
     section: &LiftedTextSection<I>,
     container: &Container,
     delta: u64,
-) -> Result<(usize, Vec<u8>), TextEditorError> {
+) -> Result<(usize, Vec<u8>), EditError> {
     let base = section.base_address + delta;
     let layout = lay_out(&section.plan, base, Some(container))?;
     let mut output = emit(&section.plan, &layout, Some(container))?;
@@ -76,12 +76,12 @@ pub(super) fn emit_lifted_any_shifted(
     text: &LiftedTextSectionAny,
     container: &Container,
     delta: u64,
-) -> Result<(usize, Vec<u8>), TextEditorError> {
+) -> Result<(usize, Vec<u8>), EditError> {
     match text {
         LiftedTextSectionAny::Aarch64(s) => emit_lifted_section_shifted(s, container, delta),
         LiftedTextSectionAny::Thumb(s) => emit_lifted_section_shifted(s, container, delta),
         LiftedTextSectionAny::Arm(s) => emit_lifted_section_shifted(s, container, delta),
-        LiftedTextSectionAny::X86(_) => Err(TextEditorError::ContainerWrite(
+        LiftedTextSectionAny::X86(_) => Err(EditError::ContainerWrite(
             ContainerWriteError::ObjectWrite(
                 "text-growth commit is fixed-width-ISA only (x86 lifted section)".into(),
             ),
@@ -183,12 +183,8 @@ impl BinaryEditor {
     /// On any failure (layout, emit, encoding) the editor's state
     /// is consumed and the error is returned; recovering and
     /// retrying requires constructing a fresh editor.
-    pub fn commit(self) -> Result<Container, TextEditorError> {
-        let text = self
-            .text
-            .ok_or_else(|| TextEditorError::SectionNotFound(
-                "<no lifted text section; call lift_text_section before commit>".into(),
-            ))?;
+    pub fn commit(self) -> Result<Container, EditError> {
+        let text = self.text.ok_or(EditError::NoTextLifted)?;
         let (edited, _output, _section_id) =
             commit_lifted_any(&text, &self.binary.container)?;
         Ok(edited)
@@ -212,7 +208,7 @@ impl BinaryEditor {
     ///
     /// Hole-placed copies need no re-emit: they and their targets both shift by
     /// `delta`, so their pre-shift bytes stay correct once placed at `+delta`.
-    pub(super) fn commit_grown(mut self, growth_point: u64, delta: u64, sign: bool) -> Result<Vec<u8>, TextEditorError> {
+    pub(super) fn commit_grown(mut self, growth_point: u64, delta: u64, sign: bool) -> Result<Vec<u8>, EditError> {
         // The vaddr at the insertion point = the reserved gap base = old __text vaddr.
         let insert_vaddr = {
             let image = self
@@ -220,13 +216,13 @@ impl BinaryEditor {
                 .container
                 .macho_image
                 .as_ref()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             let seg = image
                 .layout
                 .segments
                 .iter()
                 .find(|s| s.name == "__TEXT")
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             seg.vmaddr + (growth_point - seg.fileoff)
         };
 
@@ -320,7 +316,7 @@ impl BinaryEditor {
     /// [`BinaryState::add_library_dependency`]) without lifting a
     /// text section can call this directly — the in-section
     /// rewrite phase is skipped when no text section is present.
-    pub fn commit_to_bytes(self) -> Result<Vec<u8>, TextEditorError> {
+    pub fn commit_to_bytes(self) -> Result<Vec<u8>, EditError> {
         self.commit_to_bytes_with_sign(true)
     }
 
@@ -334,11 +330,11 @@ impl BinaryEditor {
     ///
     /// The output won't load on macOS 10.15+ without
     /// post-processing signing.
-    pub fn commit_to_bytes_unsigned(self) -> Result<Vec<u8>, TextEditorError> {
+    pub fn commit_to_bytes_unsigned(self) -> Result<Vec<u8>, EditError> {
         self.commit_to_bytes_with_sign(false)
     }
 
-    pub(super) fn commit_to_bytes_with_sign(mut self, sign: bool) -> Result<Vec<u8>, TextEditorError> {
+    pub(super) fn commit_to_bytes_with_sign(mut self, sign: bool) -> Result<Vec<u8>, EditError> {
         // Dispatch on container format up-front for the
         // appended-segment case. ELF and Mach-O have separate
         // append-segment writers; only ELF uses the
@@ -434,9 +430,9 @@ impl BinaryEditor {
                         chained_fixups_blob: None,
                     };
                     crate::container::macho_writer::write_with_options(&edited, &opts)
-                        .map_err(TextEditorError::from)
+                        .map_err(EditError::from)
                 } else {
-                    edited.to_bytes().map_err(TextEditorError::from)
+                    edited.to_bytes().map_err(EditError::from)
                 }
             }
             Some(mut appended) => {
@@ -586,7 +582,7 @@ impl BinaryEditor {
                     let macho_image = updated
                         .macho_image
                         .as_ref()
-                        .ok_or(TextEditorError::AppendMissingElfImage)?;
+                        .ok_or(EditError::AppendMissingElfImage)?;
                     let intra_text_eligible = appended.exports.is_empty()
                         && binary.pending_library_deps.is_empty()
                         && macho_image
@@ -624,7 +620,7 @@ impl BinaryEditor {
                         return crate::container::macho_writer::write_with_intra_text_append_opts(
                             &updated, intra, &all_overrides, &opts,
                         )
-                        .map_err(TextEditorError::from);
+                        .map_err(EditError::from);
                     }
 
                     // The intra-`__TEXT` placement above didn't fire, so the
@@ -679,13 +675,13 @@ impl BinaryEditor {
                         &binary.pending_library_deps,
                         &opts,
                     )
-                    .map_err(TextEditorError::from);
+                    .map_err(EditError::from);
                 }
 
                 let mut image = updated
                     .elf_image
                     .as_ref()
-                    .ok_or(TextEditorError::AppendMissingElfImage)?
+                    .ok_or(EditError::AppendMissingElfImage)?
                     .clone();
 
                 // Apply any queued whole-section overrides
@@ -826,7 +822,7 @@ impl BinaryEditor {
                 crate::container::elf_writer::write_with_appended_segment_inner(
                     &updated, &image, segment, overrides, writable_seg,
                 )
-                .map_err(TextEditorError::from)
+                .map_err(EditError::from)
             }
         }
     }
@@ -834,7 +830,7 @@ impl BinaryEditor {
 
 /// Append `payload` to `segment_bytes` at the next `align`-aligned
 /// offset and return the virtual address it lands at. Used by
-/// [`TextEditor::extend_segment_for_exports`] to pack the four
+/// `BinaryState::extend_segment_for_exports` to pack the four
 /// rebuilt sections after the function bodies.
 pub(super) fn pack(segment_bytes: &mut Vec<u8>, segment_vaddr: u64, payload: &[u8], align: u64) -> u64 {
     if align > 1 {

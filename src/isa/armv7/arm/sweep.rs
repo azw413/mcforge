@@ -51,6 +51,7 @@ impl ArmDecodedInstruction {
 
 /// Why an ARM-mode sweep failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ArmDisassembleError {
     /// The input isn't a whole number of 4-byte words.
     UnalignedLength {

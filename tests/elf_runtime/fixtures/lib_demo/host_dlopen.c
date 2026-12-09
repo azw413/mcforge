@@ -1,6 +1,6 @@
 // Host program that resolves a function in libgreet.so by name
 // at runtime via dlopen + dlsym. Used by the runtime-harness
-// test that exercises TextEditor::add_function_exported: we
+// test that exercises BinaryState::add_function_exported: we
 // rewrite libgreet.so to add a new dynsym export, then run this
 // host to confirm the dynamic linker can find the new symbol
 // through the regenerated .gnu.hash.

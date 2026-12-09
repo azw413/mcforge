@@ -42,6 +42,7 @@ pub struct ThumbIsa;
 
 /// Thumb-mode macro-fusion kinds.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum ThumbMacroKind {
     /// `movw Rd, #lo16 ; movt Rd, #hi16` (Thumb-2 form).
     /// Mirrors the ARM-mode `MovwMovt` shape.
@@ -433,7 +434,7 @@ mod tests {
     use crate::isa::armv7::sweep::disassemble_bytes;
     use crate::mc::build_cfg;
     use crate::rewrite::ir::RewriteOp;
-    use crate::rewrite::plan::{DecodedRef, RewritePlan};
+    use crate::rewrite::plan::RewritePlan;
 
     /// Compile-time check that ThumbIsa satisfies the Isa
     /// trait — caught here at link time, more legible than a
@@ -468,17 +469,7 @@ mod tests {
         let base = 0x1000u64;
         let instructions = disassemble_bytes(base, bytes).expect("sweep");
         let cfg = build_cfg(&instructions);
-        let refs: Vec<DecodedRef<ThumbIsa>> = instructions
-            .iter()
-            .map(|i| DecodedRef {
-                address: i.address,
-                mnemonic: i.mnemonic,
-                operands: &i.operands,
-                size: i.size_bytes(),
-                layout_size: i.size_bytes(),
-            })
-            .collect();
-        let plan = RewritePlan::<ThumbIsa>::lift_refs(&cfg, &refs);
+        let plan = RewritePlan::<ThumbIsa>::lift(&cfg, &instructions, None);
         let total_ops: usize = plan.blocks.iter().map(|b| b.ops.len()).sum();
         assert_eq!(total_ops, instructions.len());
     }

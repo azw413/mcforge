@@ -84,6 +84,7 @@ pub struct DataRange {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 /// Why a [`DataRange`] isn't code.
+#[non_exhaustive]
 pub enum DataReason {
     /// The bytes at this address didn't decode as a Thumb
     /// instruction.
@@ -113,6 +114,7 @@ impl ThumbDisassembly {
 
 #[derive(Debug)]
 /// One item of a disassembly's address-ordered timeline.
+#[non_exhaustive]
 pub enum TimelineEntry<'a> {
     /// A decoded instruction.
     Instruction(&'a ThumbDecodedInstruction),

@@ -19,7 +19,7 @@
 #   host_dlopen     Executable that uses dlopen + dlsym to look up a
 #                   function in libgreet.so by name at runtime. Used
 #                   by the harness test that exercises
-#                   TextEditor::add_function_exported (Stage 9): we
+#                   BinaryState::add_function_exported (Stage 9): we
 #                   rewrite libgreet.so to add a new dynamic export,
 #                   then run host_dlopen to confirm the dynamic
 #                   linker resolves the new symbol via the

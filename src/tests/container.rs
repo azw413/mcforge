@@ -677,7 +677,7 @@ mod writer {
         let (base, code) = text_section.for_disassembly().unwrap();
         let instructions = aarch64::disassemble_bytes(base, code).unwrap();
         let cfg = build_cfg(&instructions);
-        let mut plan = RewritePlan::lift(&cfg, &instructions);
+        let mut plan = RewritePlan::lift(&cfg, &instructions, None);
 
         // Redirect the leading `b +4` to point to the `ret` (offset 8)
         // instead — non-trivial change to the encoded word.
@@ -1136,4 +1136,46 @@ mod elf_faithful {
             "section-relative relocation must survive (initial={initial_count})",
         );
     }
+}
+
+#[test]
+fn export_address_follows_binding_and_elf_visibility() {
+    use crate::container::{ContainerKind, SectionId, Symbol, SymbolBinding, SymbolExtraFlags, SymbolId};
+    let symbol = |id: usize, name: &str, binding, st_other: u8, is_undefined| Symbol {
+        id: SymbolId(id),
+        name: name.into(),
+        address: 0x1000 + id as u64 * 0x10,
+        size: 4,
+        kind: SymbolKind::Function,
+        binding,
+        section: Some(SectionId(0)),
+        is_undefined,
+        flags: Some(SymbolExtraFlags::Elf { st_info: 0x12, st_other }),
+    };
+    let container = Container {
+        format: BinaryFormat::Elf,
+        architecture: Architecture::Aarch64,
+        kind: ContainerKind::SharedObject,
+        sections: Vec::new(),
+        symbols: vec![
+            symbol(0, "exported", SymbolBinding::Global, 0, false),
+            symbol(1, "weak", SymbolBinding::Weak, 0, false),
+            symbol(2, "protected", SymbolBinding::Global, 3, false),
+            symbol(3, "hidden", SymbolBinding::Global, 2, false),
+            symbol(4, "local", SymbolBinding::Local, 0, false),
+            symbol(5, "imported", SymbolBinding::Global, 0, true),
+        ],
+        relocations: Vec::new(),
+        file_flags: None,
+        elf_image: None,
+        macho_image: None,
+        pe_image: None,
+        dwarf: None,
+    };
+    assert_eq!(container.export_address("exported"), Some(0x1000));
+    assert_eq!(container.export_address("weak"), Some(0x1010));
+    assert_eq!(container.export_address("protected"), Some(0x1020));
+    assert_eq!(container.export_address("hidden"), None);
+    assert_eq!(container.export_address("local"), None);
+    assert_eq!(container.export_address("imported"), None);
 }

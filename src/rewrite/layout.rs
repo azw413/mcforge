@@ -11,6 +11,7 @@ const MAX_LAYOUT_ITERATIONS: usize = 16;
 
 /// Layout decision for a single instruction at emit time.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum EmitStrategy {
     /// Encode normally.
     Normal,
@@ -61,6 +62,7 @@ pub struct Layout {
 
 /// Why [`lay_out`] failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LayoutError {
     /// A branch or address operand can't reach its target, even widened.
     DisplacementTooLarge {
@@ -87,6 +89,28 @@ pub enum LayoutError {
     /// Branch relaxation/widening didn't settle within its iteration limit.
     DidNotConverge,
 }
+
+impl std::fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DisplacementTooLarge { instruction_address, target_address, displacement } => {
+                write!(
+                    f,
+                    "{target_address:#x} is out of reach of the instruction at \
+                     {instruction_address:#x} ({displacement:+#x} bytes)",
+                )
+            }
+            Self::UnresolvableTarget { kind } => write!(f, "can't resolve a {kind} target"),
+            Self::UndefinedSymbol { symbol_id } => {
+                write!(f, "symbol #{symbol_id} has no address (an import with no stub?)")
+            }
+            Self::SymbolWithoutContainer => write!(f, "symbol target with no container to resolve it"),
+            Self::DidNotConverge => write!(f, "branch relaxation didn't converge"),
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
 
 /// Lay out `plan` starting at `base_address`.
 pub fn lay_out<I: Isa>(

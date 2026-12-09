@@ -26,7 +26,7 @@ impl BinaryState {
     ///
     /// - Each new dependency consumes one trailing `DT_NULL`
     ///   slot in `.dynamic`. If there aren't enough,
-    ///   [`TextEditorError::DynamicTooFull`] is returned.
+    ///   [`EditError::DynamicTooFull`] is returned.
     ///   Growing `.dynamic` itself is future work.
     /// - The library is added unconditionally to
     ///   `DT_NEEDED`; there's no way to express weak deps,
@@ -35,7 +35,7 @@ impl BinaryState {
     ///
     /// ## API note
     ///
-    /// This method lives on `TextEditor` for continuity with
+    /// This method lives on the editor for continuity with
     /// the other `add_*` editor methods, even though it
     /// doesn't touch the text section. The editor has
     /// outgrown its name; treat it as a binary-level editor
@@ -43,13 +43,13 @@ impl BinaryState {
     pub fn add_library_dependency(
         &mut self,
         library_name: &str,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
                 | crate::container::ContainerKind::Executable,
         ) {
-            return Err(TextEditorError::AppendUnsupportedKind(self.container.kind));
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
         }
         // Strict mode: LC_LOAD_DYLIB injection on Mach-O
         // routes through the `__APPENDED`-segment writer
@@ -58,7 +58,7 @@ impl BinaryState {
         if self.no_new_segments
             && matches!(self.container.format, crate::container::BinaryFormat::Macho)
         {
-            return Err(TextEditorError::WouldCreateNewSegment {
+            return Err(EditError::WouldCreateNewSegment {
                 reason: format!(
                     "add_library_dependency({library_name:?}) requires the \
                      __APPENDED-segment writer for LC_LOAD_DYLIB injection — \
@@ -76,12 +76,12 @@ impl BinaryState {
             crate::container::BinaryFormat::Elf
                 if self.container.elf_image.is_none() =>
             {
-                return Err(TextEditorError::AppendMissingElfImage);
+                return Err(EditError::AppendMissingElfImage);
             }
             crate::container::BinaryFormat::Macho
                 if self.container.macho_image.is_none() =>
             {
-                return Err(TextEditorError::AppendMissingElfImage);
+                return Err(EditError::AppendMissingElfImage);
             }
             _ => {}
         }
@@ -123,7 +123,7 @@ impl BinaryState {
     /// segment is created.
     ///
     /// Returns
-    /// [`TextEditorError::LibraryDependencyNotFound`] if no
+    /// [`EditError::LibraryDependencyNotFound`] if no
     /// matching entry is present.
     ///
     /// ## Caveat: bind-info references
@@ -146,7 +146,7 @@ impl BinaryState {
     pub fn remove_library_dependency(
         &mut self,
         library_name: &str,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         match self.container.format {
             crate::container::BinaryFormat::Elf => {
                 self.remove_library_dependency_elf(library_name)
@@ -156,7 +156,7 @@ impl BinaryState {
             }
             // PE import-table editing is not implemented yet.
             crate::container::BinaryFormat::Pe => {
-                Err(TextEditorError::AppendUnsupportedKind(self.container.kind))
+                Err(EditError::AppendUnsupportedKind(self.container.kind))
             }
         }
     }
@@ -164,7 +164,7 @@ impl BinaryState {
     pub(super) fn remove_library_dependency_elf(
         &mut self,
         library_name: &str,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         use crate::container::dynsym_extension as dx;
         use object::elf::DT_NEEDED;
 
@@ -172,11 +172,11 @@ impl BinaryState {
             .container
             .elf_image
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let dynstr = image
             .dynstr
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?
+            .ok_or(EditError::AppendMissingElfImage)?
             .bytes
             .clone();
 
@@ -191,7 +191,7 @@ impl BinaryState {
             },
         );
         if removed == 0 {
-            return Err(TextEditorError::LibraryDependencyNotFound(
+            return Err(EditError::LibraryDependencyNotFound(
                 library_name.to_string(),
             ));
         }
@@ -205,7 +205,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".dynamic")
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         // Preserve the section's existing byte length — the
         // writer's reserve phase assumes section offsets are
         // stable. `remove_dynamic_entries` pads with DT_NULL to
@@ -228,18 +228,18 @@ impl BinaryState {
     pub(super) fn remove_library_dependency_macho(
         &mut self,
         library_name: &str,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         let image = self
             .container
             .macho_image
             .as_mut()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let removed = crate::container::macho_writer::strip_lc_load_dylib(
             &mut image.raw_bytes,
             library_name,
         )?;
         if removed.is_none() {
-            return Err(TextEditorError::LibraryDependencyNotFound(
+            return Err(EditError::LibraryDependencyNotFound(
                 library_name.to_string(),
             ));
         }
@@ -274,7 +274,7 @@ impl BinaryState {
         image: &mut crate::container::ElfImage,
         container: &Container,
         overrides: &mut std::collections::HashMap<usize, Vec<u8>>,
-    ) -> Result<Vec<u8>, TextEditorError> {
+    ) -> Result<Vec<u8>, EditError> {
         use crate::container::dynsym_extension as dx;
         use object::elf;
 
@@ -383,7 +383,7 @@ impl BinaryState {
             .program_headers
             .iter_mut()
             .find(|p| p.p_type == elf::PT_DYNAMIC)
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         pt_dynamic.p_vaddr = new_dynamic_vaddr;
         pt_dynamic.p_paddr = new_dynamic_vaddr;
         pt_dynamic.p_memsz = new_dynamic_filesz;

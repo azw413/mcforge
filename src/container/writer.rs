@@ -35,6 +35,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Eq, PartialEq)]
 /// Why [`Container::to_bytes`](super::Container::to_bytes) (or a format
 /// writer) couldn't produce a file.
+#[non_exhaustive]
 pub enum ContainerWriteError {
     /// `architecture` is not one we know how to emit.
     UnsupportedArchitecture,

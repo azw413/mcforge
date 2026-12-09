@@ -48,6 +48,7 @@ pub struct EmitOutput {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 /// Why [`emit`] failed.
+#[non_exhaustive]
 pub enum EmitError {
     /// An instruction couldn't be encoded.
     Encode(String),
@@ -75,6 +76,34 @@ pub enum EmitError {
         /// Bytes it emitted.
         emitted: u64,
     },
+}
+
+impl std::fmt::Display for EmitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Encode(message) => write!(f, "can't encode instruction: {message}"),
+            Self::Layout(_) => write!(f, "can't resolve a target"),
+            Self::InvalidWidening => write!(f, "widening requested for a branch with no inverse"),
+            Self::MissingWideningTarget => write!(f, "widened branch has no target operand"),
+            Self::NoRelocationForMnemonic => {
+                write!(f, "undefined-symbol reference with no relocation for its instruction")
+            }
+            Self::MalformedMacro => write!(f, "malformed macro op"),
+            Self::SizeMismatch { address, reserved, emitted } => write!(
+                f,
+                "op at {address:#x} emitted {emitted} bytes, but layout reserved {reserved}",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EmitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Layout(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl<E: std::fmt::Debug> From<MacroEmitError<E>> for EmitError {

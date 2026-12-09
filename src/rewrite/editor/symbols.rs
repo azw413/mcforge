@@ -6,17 +6,16 @@ impl BinaryEditor {
     /// Iterate over symbols defined in the lifted text section.
     /// Useful for "edit every function in `.text`" workflows.
     /// Panics if no text section has been lifted.
-    pub fn symbols_in_section(&self) -> impl Iterator<Item = &Symbol> + '_ {
-        let id = self
-            .text
-            .as_ref()
-            .expect("lift_text_section before symbols_in_section")
-            .section_id();
-        self.binary
+    /// The symbols defined in the lifted section ([`EditError::NoTextLifted`]
+    /// if nothing is lifted).
+    pub fn symbols_in_section(&self) -> Result<impl Iterator<Item = &Symbol> + '_, EditError> {
+        let id = self.text.as_ref().ok_or(EditError::NoTextLifted)?.section_id();
+        Ok(self
+            .binary
             .container
             .symbols
             .iter()
-            .filter(move |s| s.section == Some(id) && !s.is_undefined)
+            .filter(move |s| s.section == Some(id) && !s.is_undefined))
     }
 }
 
@@ -59,13 +58,15 @@ impl BinaryState {
     /// prefix C symbols (e.g., Mach-O underscoring); the lookup
     /// is exact-match — pass the symbol name as it appears in the
     /// container's symbol table.
-    pub fn symbol_by_name(&self, name: &str) -> Result<SymbolId, TextEditorError> {
+    /// The symbol called `name`, defined or imported, including symbols this
+    /// editor has added. [`EditError::SymbolNotFound`] if there is none.
+    pub fn symbol_by_name(&self, name: &str) -> Result<SymbolId, EditError> {
         self.container
             .symbols
             .iter()
             .find(|s| s.name == name)
             .map(|s| s.id)
-            .ok_or_else(|| TextEditorError::SymbolNotFound(name.to_string()))
+            .ok_or_else(|| EditError::SymbolNotFound(name.to_string()))
     }
 
     /// Address of `id`'s symbol after any layout the editor
@@ -73,6 +74,7 @@ impl BinaryState {
     /// `add_function` / `add_initialiser` and need to know
     /// where the new code landed (e.g. to record a runtime
     /// trap address derived from the body's vaddr).
+    /// The address of a symbol (0 for an import).
     pub fn symbol_address(&self, id: SymbolId) -> u64 {
         self.container.symbol(id).address
     }
@@ -82,13 +84,15 @@ impl BinaryState {
     /// symbols. Useful when redirecting calls to disambiguate
     /// from same-named data symbols (rare but possible on some
     /// platforms).
-    pub fn function_by_name(&self, name: &str) -> Result<SymbolId, TextEditorError> {
+    /// The function symbol called `name`, defined or imported.
+    /// [`EditError::SymbolNotFound`] if there is none.
+    pub fn function_by_name(&self, name: &str) -> Result<SymbolId, EditError> {
         self.container
             .symbols
             .iter()
             .find(|s| s.name == name && s.kind == SymbolKind::Function)
             .map(|s| s.id)
-            .ok_or_else(|| TextEditorError::SymbolNotFound(name.to_string()))
+            .ok_or_else(|| EditError::SymbolNotFound(name.to_string()))
     }
 
     /// Address of the *defined* function symbol with this name,
@@ -96,13 +100,14 @@ impl BinaryState {
     /// address in this binary). For binaries with at most one
     /// defined `STT_FUNC` per name (the common case) this is the
     /// natural "where does foo live?" lookup.
-    pub fn function_address(&self, name: &str) -> Option<u64> {
+    /// The address of the function defined as `name` (not an import).
+    /// [`EditError::SymbolNotFound`] if there is none.
+    pub fn function_address(&self, name: &str) -> Result<u64, EditError> {
         self.container
             .symbols
             .iter()
-            .find(|s| {
-                s.name == name && s.kind == SymbolKind::Function && !s.is_undefined
-            })
+            .find(|s| s.name == name && s.kind == SymbolKind::Function && !s.is_undefined)
             .map(|s| s.address)
+            .ok_or_else(|| EditError::SymbolNotFound(name.to_string()))
     }
 }

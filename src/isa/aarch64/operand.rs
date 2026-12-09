@@ -12,6 +12,18 @@ pub struct Register {
     pub index: u8,
 }
 
+impl Register {
+    /// The 64-bit general-purpose register `x<index>`; index 31 is `xzr`.
+    pub fn x(index: u8) -> Self {
+        Self { class: RegisterClass::X, index }
+    }
+
+    /// The 32-bit general-purpose register `w<index>`; index 31 is `wzr`.
+    pub fn w(index: u8) -> Self {
+        Self { class: RegisterClass::W, index }
+    }
+}
+
 /// A whole SIMD vector register with an arrangement, e.g. `v1.4s`.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VectorRegister {
@@ -72,6 +84,7 @@ pub enum VectorElementSize {
 
 /// Register bank and width.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RegisterClass {
     /// 8-bit FP/SIMD scalar (`b0`).
     B,
@@ -171,6 +184,7 @@ pub struct MemoryOperand {
 
 /// The offset part of a [`MemoryOperand`].
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum MemoryOffset {
     /// No offset: `[x0]`.
     None,
@@ -187,6 +201,7 @@ pub enum MemoryOffset {
 
 /// When a memory access updates its base register.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum AddressingMode {
     /// Base unchanged: `[x0, #16]`.
     Offset,
@@ -201,6 +216,7 @@ pub enum AddressingMode {
 /// encoder through
 /// [`InstructionTemplate`](super::InstructionTemplate).
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DecodedOperand {
     /// A general-purpose or scalar FP/SIMD register.
     Register(Register),
@@ -242,6 +258,7 @@ pub enum DecodedOperand {
 
 /// Why an instruction word couldn't be decoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DecodeError {
     /// No row in the opcode table matched the raw instruction word.
     NoMatchingOpcode {
@@ -255,8 +272,20 @@ pub enum DecodeError {
     },
 }
 
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoMatchingOpcode { word } => write!(f, "no AArch64 opcode matches {word:#010x}"),
+            Self::InvalidOperand { kind } => write!(f, "invalid {kind} operand encoding"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
 /// Why an instruction couldn't be encoded.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum EncodeError {
     /// The mnemonic isn't in the opcode table.
     UnknownMnemonic {
@@ -279,6 +308,21 @@ pub enum EncodeError {
         kind: &'static str,
     },
 }
+
+impl std::fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownMnemonic { mnemonic } => write!(f, "unknown AArch64 mnemonic {mnemonic}"),
+            Self::NoMatchingForm { mnemonic } => {
+                write!(f, "no form of {mnemonic} accepts these operands")
+            }
+            Self::InvalidOperand { kind } => write!(f, "{kind} operand value doesn't fit its field"),
+            Self::Unimplemented { kind } => write!(f, "no encoder for {kind} operands yet"),
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
 
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct DecodeContext<'a> {

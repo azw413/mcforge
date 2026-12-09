@@ -7,7 +7,7 @@ impl BinaryEditor {
     /// text section. Use this when the only edits are
     /// whole-binary (e.g. [`BinaryState::add_library_dependency`],
     /// [`BinaryState::add_function`]).
-    pub fn new(container: &Container) -> Result<Self, TextEditorError> {
+    pub fn new(container: &Container) -> Result<Self, EditError> {
         Ok(Self {
             binary: BinaryState {
                 container: container.clone(),
@@ -27,82 +27,72 @@ impl BinaryEditor {
         })
     }
 
-    /// Lift the named text section into the [`Self::text`] field
-    /// so its instructions are editable. Replaces any
-    /// previously-lifted section.
+    /// Lift the named text section so its code can be edited, replacing any
+    /// section lifted before. Get at it afterwards with [`Self::text_mut`]
+    /// (AArch64, Thumb, ARM) or [`Self::x86_text_mut`].
     ///
-    /// `name` is matched literally against
-    /// `container.sections[i].name`. The section must be a
-    /// [`SectionKind::Text`](crate::container::SectionKind::Text);
-    /// non-text sections return [`TextEditorError::SectionNotText`].
-    pub fn lift_text_section(&mut self, name: &str) -> Result<(), TextEditorError> {
+    /// `name` is matched literally against the container's section names
+    /// (`.text`, `__text`, …); the section must hold code
+    /// ([`EditError::SectionNotText`] otherwise). `options` picks the
+    /// instruction set and how strict decoding is:
+    ///
+    /// ```no_run
+    /// # use mcforge::container::Container;
+    /// # use mcforge::rewrite::{BinaryEditor, LiftMode, LiftOptions};
+    /// # let container: Container = unimplemented!();
+    /// let mut editor = BinaryEditor::new(&container)?;
+    /// // The PLT of an ARMv7 binary is ARM-mode code.
+    /// editor.lift(".plt", LiftOptions::default().mode(LiftMode::Arm))?;
+    /// # Ok::<(), mcforge::rewrite::EditError>(())
+    /// ```
+    pub fn lift(&mut self, name: &str, options: LiftOptions) -> Result<LiftReport, EditError> {
+        let architecture = self.binary.container.architecture;
         let section = self
             .binary
             .container
             .sections
             .iter()
             .find(|s| s.name == name)
-            .ok_or_else(|| TextEditorError::SectionNotFound(name.to_string()))?;
-
+            .ok_or_else(|| EditError::SectionNotFound(name.to_string()))?;
         let (base, code) = section
             .for_disassembly()
-            .ok_or_else(|| TextEditorError::SectionNotText {
-                name: name.to_string(),
-            })?;
+            .ok_or_else(|| EditError::SectionNotText { name: name.to_string() })?;
         let section_id = section.id;
+        let container = &self.binary.container;
+        let unsupported = |operation| EditError::UnsupportedArchitecture { operation, architecture };
+        let mut report = LiftReport::default();
 
-        // Dispatch on container architecture. The IR is generic
-        // over `Isa`; per-ISA disassembly + CFG construction
-        // happens here, then the wrapped section is stored in
-        // the enum variant matching the architecture.
-        let lifted = match self.binary.container.architecture {
-            Architecture::Aarch64 => {
-                let instructions = aarch64::disassemble_bytes(base, code)?;
-                let cfg = build_cfg(&instructions);
-                let plan =
-                    RewritePlan::<Aarch64Isa>::lift_from_decoded_with_container(
-                        &cfg,
-                        &instructions,
-                        &self.binary.container,
-                    );
-                LiftedTextSectionAny::Aarch64(LiftedTextSection {
-                    section_id,
-                    base_address: base,
-                    instructions,
-                    cfg,
-                    plan,
-                    overlays: Vec::new(),
-                })
+        let lifted = match (architecture, options.mode) {
+            (Architecture::Aarch64, LiftMode::Auto) => {
+                let instructions = if options.tolerant {
+                    let (instructions, undecodable) =
+                        aarch64::disassemble_bytes_tolerant(base, code)?;
+                    report.undecodable = undecodable;
+                    instructions
+                } else {
+                    aarch64::disassemble_bytes(base, code)?
+                };
+                LiftedTextSectionAny::Aarch64(lift_decoded(section_id, base, instructions, container))
             }
-            Architecture::Arm => {
-                // ARMv7 container — Thumb-2 is the more common
-                // case for production code; default to Thumb
-                // sweep. Callers needing ARM-mode (A32) text
-                // lift should use [`Self::lift_text_section_arm`].
-                let instructions =
-                    crate::isa::armv7::sweep::disassemble_bytes(base, code)
-                        .map_err(thumb_disassemble_error_to_text_editor)?;
-                let cfg = build_cfg(&instructions);
-                let plan = RewritePlan::<ThumbIsa>::lift_from_decoded_with_container(
-                    &cfg,
-                    &instructions,
-                    &self.binary.container,
-                );
-                LiftedTextSectionAny::Thumb(LiftedTextSection {
-                    section_id,
-                    base_address: base,
-                    instructions,
-                    cfg,
-                    plan,
-                    overlays: Vec::new(),
-                })
+            (Architecture::Arm, LiftMode::Auto | LiftMode::Thumb) => {
+                let instructions = crate::isa::armv7::sweep::disassemble_bytes(base, code)?;
+                LiftedTextSectionAny::Thumb(lift_decoded(section_id, base, instructions, container))
             }
-            Architecture::X86_64 | Architecture::X86 => {
-                let bitness = x86::bitness_for_architecture(self.binary.container.architecture)
+            (Architecture::Arm, LiftMode::Arm) => {
+                let instructions = crate::isa::armv7::arm::sweep::disassemble_bytes(base, code)?;
+                LiftedTextSectionAny::Arm(lift_decoded(section_id, base, instructions, container))
+            }
+            (Architecture::X86_64 | Architecture::X86, LiftMode::Auto | LiftMode::PatchOnly) => {
+                let bitness = x86::bitness_for_architecture(architecture)
                     .expect("x86 architecture maps to a bitness");
-                let decoded = x86::disassemble_bytes(base, code, bitness)
-                    .map_err(|e| TextEditorError::DisassembleX86(e.to_string()))?;
-                let instructions = decoded.into_iter().map(|d| d.instr).collect();
+                let instructions = if options.mode == LiftMode::PatchOnly {
+                    Vec::new()
+                } else {
+                    x86::disassemble_bytes(base, code, bitness)?
+                        .into_iter()
+                        .map(|d| d.instr)
+                        .collect()
+                };
                 LiftedTextSectionAny::X86(X86LiftedTextSection {
                     section_id,
                     base_address: base,
@@ -111,132 +101,182 @@ impl BinaryEditor {
                     patches: Vec::new(),
                 })
             }
-            Architecture::Other => {
-                return Err(TextEditorError::SectionNotText {
-                    name: format!(
-                        "{name} (container architecture is unsupported)"
-                    ),
-                });
-            }
+            (_, LiftMode::Thumb) => return Err(unsupported("lift (Thumb mode)")),
+            (_, LiftMode::Arm) => return Err(unsupported("lift (ARM mode)")),
+            (_, LiftMode::PatchOnly) => return Err(unsupported("lift (patch-only mode)")),
+            (_, LiftMode::Auto) => return Err(unsupported("lift")),
         };
         self.text = Some(lifted);
-        Ok(())
+        Ok(report)
     }
 
-    /// AArch64 tolerant lift: like [`Self::lift_text_section`], but words the
-    /// decoder doesn't recognise become placeholder `NOP`s (the lift never fails
-    /// on an unsupported encoding), and their addresses are returned. The caller
-    /// MUST NOT rewrite any function overlapping a returned address — the
-    /// placeholders don't round-trip, so those functions must be left verbatim.
-    /// Non-AArch64 containers fall back to the strict [`Self::lift_text_section`]
-    /// and return an empty list (other ISAs have no tolerant sweep yet).
-    pub fn lift_text_section_tolerant(
-        &mut self,
-        name: &str,
-    ) -> Result<Vec<(u64, u32)>, TextEditorError> {
-        if !matches!(self.binary.container.architecture, Architecture::Aarch64) {
-            self.lift_text_section(name)?;
-            return Ok(Vec::new());
-        }
-        let section = self
-            .binary
-            .container
-            .sections
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| TextEditorError::SectionNotFound(name.to_string()))?;
-        let (base, code) = section
-            .for_disassembly()
-            .ok_or_else(|| TextEditorError::SectionNotText { name: name.to_string() })?;
-        let section_id = section.id;
-
-        let (instructions, undecodable) = aarch64::disassemble_bytes_tolerant(base, code)?;
-        let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::<Aarch64Isa>::lift_from_decoded_with_container(
-            &cfg,
-            &instructions,
-            &self.binary.container,
-        );
-        self.text = Some(LiftedTextSectionAny::Aarch64(LiftedTextSection {
-            section_id,
-            base_address: base,
-            instructions,
-            cfg,
-            plan,
-            overlays: Vec::new(),
-        }));
-        Ok(undecodable)
-    }
-
-    /// Lift the named text section as ARM-mode (A32) rather
-    /// than Thumb-2. Use this for sections (most commonly the
-    /// PLT) that the linker emits as A32 even in an
-    /// otherwise-Thumb binary. Errors if the container's
-    /// architecture isn't ARMv7.
-    pub fn lift_text_section_arm(&mut self, name: &str) -> Result<(), TextEditorError> {
-        if !matches!(self.binary.container.architecture, Architecture::Arm) {
-            return Err(TextEditorError::SectionNotText {
-                name: format!("{name} (lift_text_section_arm requires ARMv7 container)"),
-            });
-        }
-        let section = self
-            .binary
-            .container
-            .sections
-            .iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| TextEditorError::SectionNotFound(name.to_string()))?;
-        let (base, code) = section
-            .for_disassembly()
-            .ok_or_else(|| TextEditorError::SectionNotText {
-                name: name.to_string(),
-            })?;
-        let section_id = section.id;
-        let instructions =
-            crate::isa::armv7::arm::sweep::disassemble_bytes(base, code)
-                .map_err(arm_disassemble_error_to_text_editor)?;
-        let cfg = build_cfg(&instructions);
-        let plan = RewritePlan::<ArmIsa>::lift_from_decoded_with_container(
-            &cfg,
-            &instructions,
-            &self.binary.container,
-        );
-        self.text = Some(LiftedTextSectionAny::Arm(LiftedTextSection {
-            section_id,
-            base_address: base,
-            instructions,
-            cfg,
-            plan,
-            overlays: Vec::new(),
-        }));
-        Ok(())
-    }
-
-    /// Convenience constructor: build a new [`BinaryEditor`] and
-    /// lift the named text section in one step. Equivalent to
-    /// `BinaryEditor::new(container)?.lift_text_section(name)?`.
-    /// Preserved for callers migrating from the old `TextEditor::for_section`.
-    pub fn for_section(container: &Container, name: &str) -> Result<Self, TextEditorError> {
+    /// Build an editor and lift the named text section with the default
+    /// [`LiftOptions`]: `BinaryEditor::new(container)?` then
+    /// [`lift(name, LiftOptions::default())`](Self::lift).
+    pub fn for_section(container: &Container, name: &str) -> Result<Self, EditError> {
         let mut editor = Self::new(container)?;
-        editor.lift_text_section(name)?;
+        editor.lift(name, LiftOptions::default())?;
         Ok(editor)
     }
 
-    /// Like [`Self::for_section`], but tolerant of undecodable instructions
-    /// (AArch64 only): words the decoder doesn't recognise are lifted as
-    /// placeholder `NOP`s and their `(address, word)` returned, instead of failing
-    /// the whole lift. The caller MUST avoid rewriting any function that overlaps a
-    /// returned address — those placeholders don't round-trip, so the function's
-    /// original bytes must be left verbatim. For non-AArch64 containers this is
-    /// identical to [`Self::for_section`] and always returns an empty list.
-    pub fn for_section_tolerant(
-        container: &Container,
-        name: &str,
-    ) -> Result<(Self, Vec<(u64, u32)>), TextEditorError> {
-        let mut editor = Self::new(container)?;
-        let undecodable = editor.lift_text_section_tolerant(name)?;
-        Ok((editor, undecodable))
+    /// The lifted AArch64, Thumb or ARM section, or an error if nothing is
+    /// lifted ([`EditError::NoTextLifted`]) or it's another instruction set
+    /// ([`EditError::LiftedIsaMismatch`]). Name the instruction set with a
+    /// type annotation or turbofish:
+    ///
+    /// ```no_run
+    /// # use mcforge::rewrite::{aarch64, BinaryEditor};
+    /// # let editor: BinaryEditor = unimplemented!();
+    /// let text: &aarch64::LiftedTextSection = editor.text()?;
+    /// # Ok::<(), mcforge::rewrite::EditError>(())
+    /// ```
+    pub fn text<I: LiftedIsa>(&self) -> Result<&LiftedTextSection<I>, EditError> {
+        let any = self.text.as_ref().ok_or(EditError::NoTextLifted)?;
+        I::view(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted: any.isa_name() })
     }
+
+    /// Mutable [`Self::text`].
+    pub fn text_mut<I: LiftedIsa>(&mut self) -> Result<&mut LiftedTextSection<I>, EditError> {
+        let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
+        let lifted = any.isa_name();
+        I::view_mut(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted })
+    }
+
+    /// The whole-binary state and the lifted section at once, for code that
+    /// edits both (e.g. appends a function, then redirects a call to it):
+    ///
+    /// ```no_run
+    /// # use mcforge::rewrite::{aarch64, BinaryEditor, Target};
+    /// # let mut editor: BinaryEditor = unimplemented!();
+    /// # let body: Vec<aarch64::RewriteInstruction> = vec![];
+    /// let (binary, text) = editor.split_mut::<mcforge::isa::aarch64::Aarch64Isa>()?;
+    /// let hook = binary.add_function("hook", body)?;
+    /// text.redirect_branch_at(0x1234, Target::Symbol(hook))?;
+    /// # Ok::<(), mcforge::rewrite::EditError>(())
+    /// ```
+    pub fn split_mut<I: LiftedIsa>(
+        &mut self,
+    ) -> Result<(&mut BinaryState, &mut LiftedTextSection<I>), EditError> {
+        let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
+        let lifted = any.isa_name();
+        let text =
+            I::view_mut(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted })?;
+        Ok((&mut self.binary, text))
+    }
+
+    /// The lifted x86 section; errors as [`Self::text`].
+    pub fn x86_text(&self) -> Result<&X86LiftedTextSection, EditError> {
+        let any = self.text.as_ref().ok_or(EditError::NoTextLifted)?;
+        any.x86().ok_or(EditError::LiftedIsaMismatch { requested: "x86", lifted: any.isa_name() })
+    }
+
+    /// Mutable [`Self::x86_text`].
+    pub fn x86_text_mut(&mut self) -> Result<&mut X86LiftedTextSection, EditError> {
+        self.split_x86_mut().map(|(_, text)| text)
+    }
+
+    /// [`Self::split_mut`] for x86.
+    pub fn split_x86_mut(
+        &mut self,
+    ) -> Result<(&mut BinaryState, &mut X86LiftedTextSection), EditError> {
+        let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
+        let lifted = any.isa_name();
+        let text = any.x86_mut().ok_or(EditError::LiftedIsaMismatch { requested: "x86", lifted })?;
+        Ok((&mut self.binary, text))
+    }
+
+    /// The lifted section whatever its instruction set, or `None` if nothing
+    /// is lifted.
+    pub fn lifted(&self) -> Option<&LiftedTextSectionAny> {
+        self.text.as_ref()
+    }
+
+    /// Mutable [`Self::lifted`].
+    pub fn lifted_mut(&mut self) -> Option<&mut LiftedTextSectionAny> {
+        self.text.as_mut()
+    }
+}
+
+/// Build the CFG and plan for a freshly decoded section.
+fn lift_decoded<I: Isa>(
+    section_id: SectionId,
+    base_address: u64,
+    instructions: Vec<I::DecodedInstruction>,
+    container: &Container,
+) -> LiftedTextSection<I>
+where
+    I::DecodedInstruction: crate::mc::InstructionInfo,
+{
+    let cfg = build_cfg(&instructions);
+    let plan = RewritePlan::<I>::lift(&cfg, &instructions, Some(container));
+    LiftedTextSection {
+        section_id,
+        base_address,
+        instructions,
+        cfg,
+        plan,
+        overlays: Vec::new(),
+    }
+}
+
+/// How [`BinaryEditor::lift`] decodes a section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LiftMode {
+    /// The container's natural instruction set: AArch64, Thumb for ARMv7,
+    /// or x86 / x86-64.
+    #[default]
+    Auto,
+    /// ARMv7 Thumb (T32). The same as `Auto` on an ARMv7 binary.
+    Thumb,
+    /// ARMv7 ARM mode (A32): for sections such as the PLT that the linker
+    /// emits as A32 even in an otherwise-Thumb binary.
+    Arm,
+    /// x86 only: don't decode, just prepare the section for byte patches and
+    /// trampolines ([`X86LiftedTextSection::add_patch`],
+    /// [`X86LiftedTextSection::add_trampoline`]). The rest of the section is
+    /// written back byte for byte, so its RIP-relative references stay valid.
+    /// This is the mode [`BinaryEditor::relocate_function`] works in.
+    PatchOnly,
+}
+
+/// Options for [`BinaryEditor::lift`]. Build with the setters:
+/// `LiftOptions::default().tolerant(true)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LiftOptions {
+    /// How to decode the section.
+    pub mode: LiftMode,
+    /// AArch64 only: lift words the decoder doesn't recognise as placeholder
+    /// `NOP`s instead of failing, and report them in
+    /// [`LiftReport::undecodable`]. Other instruction sets ignore it and fail
+    /// on the first undecodable instruction.
+    pub tolerant: bool,
+}
+
+impl LiftOptions {
+    /// Set [`Self::mode`].
+    pub fn mode(mut self, mode: LiftMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Set [`Self::tolerant`].
+    pub fn tolerant(mut self, tolerant: bool) -> Self {
+        self.tolerant = tolerant;
+        self
+    }
+}
+
+/// What [`BinaryEditor::lift`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LiftReport {
+    /// With [`LiftOptions::tolerant`]: the `(address, word)` of each
+    /// instruction lifted as a placeholder. Don't rewrite any function that
+    /// overlaps one of these addresses: the placeholders don't round-trip, so
+    /// those functions must be left as they are.
+    pub undecodable: Vec<(u64, u32)>,
 }
 
 impl<I: Isa> LiftedTextSection<I> {
@@ -298,7 +338,7 @@ impl<I: Isa> LiftedTextSection<I> {
         &mut self,
         address: u64,
         new_target: Target,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         self.plan.redirect_branch(address, new_target)?;
         Ok(())
     }
@@ -309,19 +349,22 @@ impl<I: Isa> LiftedTextSection<I> {
         &mut self,
         address: u64,
         new_target: Target,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         self.plan.redirect_macro_target(address, new_target)?;
         Ok(())
     }
 
     /// Replace the instruction at `address` with a new one. The
     /// new instruction is provided as a [`RewriteInstruction`] so
-    /// callers can express symbolic operands directly.
+    /// callers can express symbolic operands directly. A replacement with
+    /// no `original_address` takes the slot's, so later edits can still
+    /// find it at `address`.
     pub fn replace_instruction_at(
         &mut self,
         address: u64,
-        new_instruction: RewriteInstruction<I>,
-    ) -> Result<(), TextEditorError> {
+        mut new_instruction: RewriteInstruction<I>,
+    ) -> Result<(), EditError> {
+        new_instruction.original_address.get_or_insert(address);
         // A function whose entry instruction fused into a macro (e.g. adrp+add)
         // would otherwise be un-editable at its entry: split it so the entry is a
         // plain instruction the trampoline can replace.
@@ -329,7 +372,7 @@ impl<I: Isa> LiftedTextSection<I> {
         let target = self
             .plan
             .instruction_at_mut(address)
-            .ok_or(EditError::AddressNotFound(address))?;
+            .ok_or(PlanError::AddressNotFound(address))?;
         *target = new_instruction;
         Ok(())
     }
@@ -340,7 +383,7 @@ impl<I: Isa> LiftedTextSection<I> {
         &mut self,
         address: u64,
         new_instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         self.plan.insert_after_address(address, new_instructions)?;
         Ok(())
     }
@@ -348,7 +391,7 @@ impl<I: Isa> LiftedTextSection<I> {
     /// Remove the op at `address`. Proxy for
     /// [`RewritePlan::remove_at_address`]. The removed op is
     /// dropped; callers who need it should hold a clone first.
-    pub fn remove_at_address(&mut self, address: u64) -> Result<(), TextEditorError> {
+    pub fn remove_at_address(&mut self, address: u64) -> Result<(), EditError> {
         self.plan.remove_at_address(address)?;
         Ok(())
     }

@@ -38,7 +38,7 @@ impl BinaryState {
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<I>("add_function_exported")?;
         // Strict mode: `add_function_exported` always needs
         // the `__APPENDED`-segment writer (rebuild export
@@ -47,7 +47,7 @@ impl BinaryState {
         if self.no_new_segments
             && matches!(self.container.format, crate::container::BinaryFormat::Macho)
         {
-            return Err(TextEditorError::WouldCreateNewSegment {
+            return Err(EditError::WouldCreateNewSegment {
                 reason: format!(
                     "add_function_exported({name:?}) requires the \
                      __APPENDED-segment writer to rebuild the export \
@@ -139,7 +139,7 @@ impl BinaryState {
         image: &crate::container::ElfImage,
         container: &Container,
         overrides: &mut std::collections::HashMap<usize, Vec<u8>>,
-    ) -> Result<Vec<u8>, TextEditorError> {
+    ) -> Result<Vec<u8>, EditError> {
         use crate::container::dynsym_extension as dx;
         use crate::container::gnu_hash;
 
@@ -148,15 +148,15 @@ impl BinaryState {
         let source_dynsym = image
             .dynsym
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let source_dynstr = image
             .dynstr
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let source_versym = image
             .gnu_versym
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
 
         // Walk source dynsym; we'll append one entry per export.
         let mut dynsym_entries = dx::parse_dynsym(&source_dynsym.bytes)?;
@@ -220,9 +220,9 @@ impl BinaryState {
             let source_gnu_hash = image
                 .gnu_hash
                 .as_ref()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             if source_gnu_hash.bytes.len() < 16 {
-                return Err(TextEditorError::AppendMissingElfImage);
+                return Err(EditError::AppendMissingElfImage);
             }
             let symbol_base = u32::from_le_bytes(
                 source_gnu_hash.bytes[4..8].try_into().unwrap(),
@@ -299,7 +299,7 @@ impl BinaryState {
             .sections
             .iter()
             .position(|s| s.name == ".dynamic")
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         overrides.insert(dynamic_index, new_dynamic_bytes);
 
         Ok(segment_bytes)

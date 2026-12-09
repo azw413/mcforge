@@ -29,6 +29,7 @@
 /// caller so it can observe whether a reservation stayed free or forced
 /// a segment grow, and enforce policies like "never touch header pad".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpaceSource {
     /// Alignment padding between two sections in the segment.
     InterSectionHole,
@@ -122,6 +123,7 @@ impl ReserveRequest {
 
 /// What to do when free space is insufficient for a reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Exhaustion {
     /// Extend the segment at its tail (shifts following segments).
     Grow,
@@ -160,6 +162,7 @@ impl PlannedReservation {
 
 /// Why a reservation could not be planned from free space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReserveError {
     /// `align` was zero.
     ZeroAlign,
@@ -306,6 +309,7 @@ pub struct Carve {
 
 /// Why a carve failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CarveError {
     /// `align` was zero.
     ZeroAlign,

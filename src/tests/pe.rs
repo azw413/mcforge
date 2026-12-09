@@ -544,3 +544,23 @@ fn pe_append_adds_exception_table_entries() {
     assert!(entries[0].begin == text);
     assert_checksum_valid(&out.bytes);
 }
+
+#[test]
+fn export_address_reads_the_pe_export_table() {
+    use crate::container::pe_image::PeExport;
+    let mut container = fake_pe(vec![0xc3]);
+    container.pe_image.as_mut().unwrap().exports = vec![
+        PeExport { name: Some("greet".into()), ordinal: 1, address: 0x1_4000_1000, forward: None },
+        PeExport {
+            name: Some("forwarded".into()),
+            ordinal: 2,
+            address: 0,
+            forward: Some("KERNEL32.HeapAlloc".into()),
+        },
+        PeExport { name: None, ordinal: 3, address: 0x1_4000_1010, forward: None },
+    ];
+    assert_eq!(container.export_address("greet"), Some(0x1_4000_1000));
+    // A forwarder has no address in this image.
+    assert_eq!(container.export_address("forwarded"), None);
+    assert_eq!(container.export_address("missing"), None);
+}

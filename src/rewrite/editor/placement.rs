@@ -130,7 +130,7 @@ impl BinaryEditor {
         name: &str,
         plan: &RewritePlan<I>,
         holes: &mut Vec<(u64, u64)>,
-    ) -> Result<Option<SymbolId>, TextEditorError> {
+    ) -> Result<Option<SymbolId>, EditError> {
         // Size the blob from a layout alone (no base-0 emit): `lay_out_for_size`
         // tolerates out-of-range unconditional branches, so a `bl`/`b` to a distant
         // callee doesn't spuriously fail the sizing (that branch might well be in
@@ -169,13 +169,13 @@ impl BinaryEditor {
             }
             Err(other) => {
                 release_hole(holes, reservation);
-                return Err(TextEditorError::Emit(other));
+                return Err(EditError::Emit(other));
             }
         };
         let text = self
             .text
             .as_mut()
-            .ok_or_else(|| TextEditorError::SectionNotFound("<no lifted .text>".into()))?;
+            .ok_or_else(|| EditError::SectionNotFound("<no lifted .text>".into()))?;
         let section = text.section_id();
         text.overlay_bytes(va, output.bytes);
         Ok(Some(self.binary.define_text_symbol(name, va, size, true, section)))
@@ -202,7 +202,7 @@ impl BinaryEditor {
         name: &str,
         plan: &RewritePlan<I>,
         holes: &mut Vec<(u64, u64)>,
-    ) -> Result<Option<ScatterPlacement>, TextEditorError> {
+    ) -> Result<Option<ScatterPlacement>, EditError> {
         if plan.blocks.is_empty() {
             return Ok(None);
         }
@@ -243,7 +243,7 @@ impl BinaryEditor {
         let text = self
             .text
             .as_mut()
-            .ok_or_else(|| TextEditorError::SectionNotFound("<no lifted .text>".into()))?;
+            .ok_or_else(|| EditError::SectionNotFound("<no lifted .text>".into()))?;
         let section = text.section_id();
         // emit() produces block bytes in block order, contiguous per block.
         let mut off = 0usize;
@@ -264,7 +264,7 @@ impl BinaryState {
     /// a new segment. Once set, any call that would require
     /// adding (or expanding into) a fresh `__APPENDED`-style
     /// segment fails immediately with
-    /// [`TextEditorError::WouldCreateNewSegment`].
+    /// [`EditError::WouldCreateNewSegment`].
     ///
     /// Required for iOS / App Store submissions: dylibs with
     /// more than one R-X segment are rejected during review.
@@ -300,8 +300,8 @@ impl BinaryState {
     pub fn set_appended_section_names(
         &mut self,
         names: AppendedSectionNames,
-    ) -> Result<(), TextEditorError> {
-        names.validate().map_err(TextEditorError::InvalidAppendedName)?;
+    ) -> Result<(), EditError> {
+        names.validate().map_err(EditError::InvalidAppendedName)?;
         self.appended_names = names;
         Ok(())
     }
@@ -326,7 +326,7 @@ impl BinaryState {
         &self,
         additional_bytes: u64,
         op_name: &str,
-    ) -> Result<(), TextEditorError> {
+    ) -> Result<(), EditError> {
         if !self.no_new_segments {
             return Ok(());
         }
@@ -356,7 +356,7 @@ impl BinaryState {
         };
         let used = appended.segment_vaddr - region.vaddr + appended.bytes.len() as u64;
         if used + additional_bytes > region.size {
-            return Err(TextEditorError::WouldCreateNewSegment {
+            return Err(EditError::WouldCreateNewSegment {
                 reason: format!(
                     "{op_name} ({additional_bytes} bytes) exceeds the \
                      available __TEXT free region (used {used} of {} \
@@ -374,14 +374,14 @@ impl BinaryState {
     /// Format-aware: ELF reads PT_LOAD entries from the
     /// captured `elf_image`; Mach-O reads `LC_SEGMENT_64`
     /// entries from `macho_image.layout`.
-    pub(super) fn pick_append_vaddr(&self) -> Result<u64, TextEditorError> {
+    pub(super) fn pick_append_vaddr(&self) -> Result<u64, EditError> {
         match self.container.format {
             crate::container::BinaryFormat::Elf => {
                 let image = self
                     .container
                     .elf_image
                     .as_ref()
-                    .ok_or(TextEditorError::AppendMissingElfImage)?;
+                    .ok_or(EditError::AppendMissingElfImage)?;
                 let mut floor = image
                     .program_headers
                     .iter()
@@ -407,7 +407,7 @@ impl BinaryState {
                     .container
                     .macho_image
                     .as_ref()
-                    .ok_or(TextEditorError::AppendMissingElfImage)?;
+                    .ok_or(EditError::AppendMissingElfImage)?;
                 // Prefer placing into a free region inside the
                 // existing `__TEXT` segment so the output
                 // doesn't grow a new R-X segment (App Store
@@ -438,7 +438,7 @@ impl BinaryState {
                 // to the segment fallback, which would create
                 // an `__APPENDED` segment.
                 if self.no_new_segments {
-                    return Err(TextEditorError::WouldCreateNewSegment {
+                    return Err(EditError::WouldCreateNewSegment {
                         reason: "Mach-O `__TEXT` has no free region big \
                                  enough for the requested append, and \
                                  prohibit_new_segments() forbids creating \
@@ -463,9 +463,9 @@ impl BinaryState {
                     .container
                     .pe_image
                     .as_ref()
-                    .ok_or(TextEditorError::AppendUnsupportedKind(self.container.kind))?;
+                    .ok_or(EditError::AppendUnsupportedKind(self.container.kind))?;
                 if self.appended_writable.is_some() {
-                    return Err(TextEditorError::PeUnsupported(
+                    return Err(EditError::PeUnsupported(
                         "writable appended data".into(),
                     ));
                 }
@@ -492,7 +492,7 @@ impl BinaryState {
     /// span via [`space::plan_reservation`](crate::rewrite::space::plan_reservation), and returns a
     /// [`Reservation`] you can carve out of. Fails (rather than moving
     /// anything) unless `req.on_exhaustion` is [`Exhaustion::Grow`](crate::rewrite::space::Exhaustion::Grow), in
-    /// which case it reports [`TextEditorError::WouldRequireTextGrowth`]
+    /// which case it reports [`EditError::WouldRequireTextGrowth`]
     /// (the grow path is a later increment).
     ///
     /// Mach-O only for now. Must run before front/load-command edits
@@ -501,15 +501,15 @@ impl BinaryState {
     pub fn reserve_text_region(
         &mut self,
         req: crate::rewrite::space::ReserveRequest,
-    ) -> Result<Reservation, TextEditorError> {
+    ) -> Result<Reservation, EditError> {
         if !matches!(self.container.format, crate::container::BinaryFormat::Macho) {
-            return Err(TextEditorError::ReserveUnsupportedFormat(self.container.format));
+            return Err(EditError::ReserveUnsupportedFormat(self.container.format));
         }
         if !self.pending_library_deps.is_empty() || self.force_segment_placement {
-            return Err(TextEditorError::ReserveNeedsFrontEditsFirst);
+            return Err(EditError::ReserveNeedsFrontEditsFirst);
         }
         if self.reserved_text_region.is_some() || self.appended.is_some() {
-            return Err(TextEditorError::TextRegionAlreadyReserved);
+            return Err(EditError::TextRegionAlreadyReserved);
         }
         let extents = self.macho_text_free_extents()?;
         let plan = match crate::rewrite::space::plan_reservation(&extents, &req) {
@@ -558,28 +558,28 @@ impl BinaryState {
     /// mode: the caller places what it can in freed holes and lets everything else
     /// append here, without knowing the total up front. Mach-O only; must run
     /// before any append / front edit (it seeds the append state).
-    pub fn reserve_text_grow(&mut self) -> Result<(), TextEditorError> {
+    pub fn reserve_text_grow(&mut self) -> Result<(), EditError> {
         if !matches!(self.container.format, crate::container::BinaryFormat::Macho) {
-            return Err(TextEditorError::ReserveUnsupportedFormat(self.container.format));
+            return Err(EditError::ReserveUnsupportedFormat(self.container.format));
         }
         if !self.pending_library_deps.is_empty() || self.force_segment_placement {
-            return Err(TextEditorError::ReserveNeedsFrontEditsFirst);
+            return Err(EditError::ReserveNeedsFrontEditsFirst);
         }
         if self.reserved_text_region.is_some() || self.appended.is_some() {
-            return Err(TextEditorError::TextRegionAlreadyReserved);
+            return Err(EditError::TextRegionAlreadyReserved);
         }
         let (growth_point, base_address) = {
             let image = self
                 .container
                 .macho_image
                 .as_ref()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             let text = image
                 .layout
                 .segments
                 .iter()
                 .find(|s| s.name == "__TEXT")
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             let growth_point = image
                 .layout
                 .sections
@@ -587,7 +587,7 @@ impl BinaryState {
                 .filter(|s| s.segname == "__TEXT" && s.file_offset > 0)
                 .map(|s| s.file_offset)
                 .min()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             (growth_point, text.vmaddr + (growth_point - text.fileoff))
         };
         // delta == 0 marks "size at commit from the appended payload".
@@ -621,7 +621,7 @@ impl BinaryState {
     /// rather than from free space. The reserved region is the inserted
     /// gap just before `__text`; the pending grow geometry is recorded so
     /// commit routes through [`Self::build_grown_macho`].
-    pub(super) fn setup_grow_reservation(&mut self, needed: u64) -> Result<Reservation, TextEditorError> {
+    pub(super) fn setup_grow_reservation(&mut self, needed: u64) -> Result<Reservation, EditError> {
         use crate::rewrite::space::{Region, SpaceSource};
         const PAGE: u64 = 0x4000;
         let (growth_point, base_address) = {
@@ -629,13 +629,13 @@ impl BinaryState {
                 .container
                 .macho_image
                 .as_ref()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             let text = image
                 .layout
                 .segments
                 .iter()
                 .find(|s| s.name == "__TEXT")
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             let growth_point = image
                 .layout
                 .sections
@@ -643,7 +643,7 @@ impl BinaryState {
                 .filter(|s| s.segname == "__TEXT" && s.file_offset > 0)
                 .map(|s| s.file_offset)
                 .min()
-                .ok_or(TextEditorError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingElfImage)?;
             (growth_point, text.vmaddr + (growth_point - text.fileoff))
         };
         let pages = ((needed + PAGE - 1) / PAGE).max(1);
@@ -675,27 +675,27 @@ impl BinaryState {
     /// land at, without consuming anything. Lets a caller that encodes
     /// its own machine code target a stable address before placing it
     /// with [`Self::add_raw_code_in`].
-    pub fn next_address_in(&self, region: RegionId, align: u64) -> Result<u64, TextEditorError> {
+    pub fn next_address_in(&self, region: RegionId, align: u64) -> Result<u64, EditError> {
         if align == 0 {
-            return Err(TextEditorError::InvalidAlignment);
+            return Err(EditError::InvalidAlignment);
         }
         let (id, r) = self
             .reserved_text_region
             .as_ref()
-            .ok_or(TextEditorError::NoSuchRegion)?;
+            .ok_or(EditError::NoSuchRegion)?;
         if *id != region {
-            return Err(TextEditorError::NoSuchRegion);
+            return Err(EditError::NoSuchRegion);
         }
         let cur = r
             .base_address()
             .checked_add(r.used())
-            .ok_or(TextEditorError::RegionFull { requested: 0, available: r.remaining() })?;
+            .ok_or(EditError::RegionFull { requested: 0, available: r.remaining() })?;
         let rem = cur % align;
         if rem == 0 {
             Ok(cur)
         } else {
             cur.checked_add(align - rem)
-                .ok_or(TextEditorError::RegionFull { requested: 0, available: r.remaining() })
+                .ok_or(EditError::RegionFull { requested: 0, available: r.remaining() })
         }
     }
 
@@ -720,10 +720,10 @@ impl BinaryState {
         region: RegionId,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<I>("add_function_in")?;
         if instructions.is_empty() {
-            return Err(TextEditorError::EmptyFunction(name.to_string()));
+            return Err(EditError::EmptyFunction(name.to_string()));
         }
         let target_addr = self.next_address_in(region, 4)?;
         // Lay out + emit at the target address (pure — no state change,
@@ -738,7 +738,7 @@ impl BinaryState {
         };
         debug_assert_eq!(carve.address, target_addr);
         {
-            let state = self.appended.as_mut().ok_or(TextEditorError::NoSuchRegion)?;
+            let state = self.appended.as_mut().ok_or(EditError::NoSuchRegion)?;
             state.bytes.resize(carve.offset_in_region as usize, 0);
             state.bytes.extend_from_slice(&output.bytes);
             state.items.push(RetainedAppend::Function {
@@ -777,10 +777,10 @@ impl BinaryState {
         region: RegionId,
         name: &str,
         plan: RewritePlan<I>,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.check_isa::<I>("add_function_from_plan_in")?;
         if plan.blocks.iter().all(|b| b.ops.is_empty()) {
-            return Err(TextEditorError::EmptyFunction(name.to_string()));
+            return Err(EditError::EmptyFunction(name.to_string()));
         }
         let target_addr = self.next_address_in(region, 4)?;
         // Pure lay out + emit at the target address (no state change, so a
@@ -792,7 +792,7 @@ impl BinaryState {
         // can leave the function native (mirrors `add_function_from_plan` and the
         // hole-placement paths).
         if !output.relocations.is_empty() {
-            return Err(TextEditorError::AppendNeedsUnsupportedRelocation {
+            return Err(EditError::AppendNeedsUnsupportedRelocation {
                 name: name.to_string(),
                 count: output.relocations.len(),
             });
@@ -803,7 +803,7 @@ impl BinaryState {
         };
         debug_assert_eq!(carve.address, target_addr);
         {
-            let state = self.appended.as_mut().ok_or(TextEditorError::NoSuchRegion)?;
+            let state = self.appended.as_mut().ok_or(EditError::NoSuchRegion)?;
             state.bytes.resize(carve.offset_in_region as usize, 0);
             state.bytes.extend_from_slice(&output.bytes);
             state.items.push(RetainedAppend::Function {
@@ -835,7 +835,7 @@ impl BinaryState {
         name: &str,
         bytes: &[u8],
         align: u64,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.place_raw_in_region(region, name, bytes, align, SymbolKind::Object)
     }
 
@@ -851,7 +851,7 @@ impl BinaryState {
         name: &str,
         bytes: &[u8],
         align: u64,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         self.place_raw_in_region(region, name, bytes, align, SymbolKind::Function)
     }
 
@@ -865,16 +865,16 @@ impl BinaryState {
         bytes: &[u8],
         align: u64,
         kind: SymbolKind,
-    ) -> Result<SymbolId, TextEditorError> {
+    ) -> Result<SymbolId, EditError> {
         if align == 0 {
-            return Err(TextEditorError::InvalidAlignment);
+            return Err(EditError::InvalidAlignment);
         }
         let carve = {
             let r = self.active_region_mut(region)?;
             r.carve(bytes.len() as u64, align)?
         };
         {
-            let state = self.appended.as_mut().ok_or(TextEditorError::NoSuchRegion)?;
+            let state = self.appended.as_mut().ok_or(EditError::NoSuchRegion)?;
             state.bytes.resize(carve.offset_in_region as usize, 0);
             state.bytes.extend_from_slice(bytes);
             state.items.push(RetainedAppend::Data {
@@ -902,10 +902,10 @@ impl BinaryState {
     pub(super) fn active_region_mut(
         &mut self,
         region: RegionId,
-    ) -> Result<&mut crate::rewrite::space::Region, TextEditorError> {
+    ) -> Result<&mut crate::rewrite::space::Region, EditError> {
         match &mut self.reserved_text_region {
             Some((id, r)) if *id == region => Ok(r),
-            _ => Err(TextEditorError::NoSuchRegion),
+            _ => Err(EditError::NoSuchRegion),
         }
     }
 
@@ -916,13 +916,13 @@ impl BinaryState {
     /// yet — that's a later increment.)
     pub(super) fn macho_text_free_extents(
         &self,
-    ) -> Result<Vec<crate::rewrite::space::FreeExtent>, TextEditorError> {
+    ) -> Result<Vec<crate::rewrite::space::FreeExtent>, EditError> {
         use crate::rewrite::space::{FreeExtent, SpaceSource};
         let image = self
             .container
             .macho_image
             .as_ref()
-            .ok_or(TextEditorError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingElfImage)?;
         let mut regions: Vec<_> = image
             .layout
             .text_free_regions()
@@ -951,7 +951,7 @@ impl BinaryState {
     /// appending anything. Lets a caller build position-dependent appended content
     /// (e.g. a blob that must reference other sections by a fixed delta) before
     /// committing it. Pure: mirrors `add_data`'s placement exactly.
-    pub fn pending_append_vaddr(&self, align: u64) -> Result<u64, TextEditorError> {
+    pub fn pending_append_vaddr(&self, align: u64) -> Result<u64, EditError> {
         let segment_vaddr = match &self.appended {
             Some(state) => state.segment_vaddr,
             None => self.pick_append_vaddr()?,

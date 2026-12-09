@@ -18,6 +18,7 @@ pub type Aarch64Flags = u32;
 /// [`Self::Other`].
 #[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum Aarch64Mnemonic {
     Adc,
     Add,
@@ -280,6 +281,7 @@ enum Aarch64OperandClass {
 /// assembly order (`Op2(Rd, Rn)` is two operands, and so on).
 #[allow(missing_docs)]
 #[derive(Debug, Copy, Clone)]
+#[non_exhaustive]
 pub enum Operands {
     Op0,
     Op1(Aarch64Opnd),
@@ -332,6 +334,7 @@ const F_LSE_SZ: Aarch64Flags = (1 << 27);
 /// see [`operand_bit_ranges`] for where.
 #[allow(missing_docs)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Aarch64Opnd {
     /// no operand---MUST BE FIRST!
     Nil,

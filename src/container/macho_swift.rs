@@ -67,6 +67,7 @@ pub struct SwiftType {
 
 /// Which kind of nominal type a [`SwiftType`] is.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub enum SwiftTypeKind {
     /// A class.
     Class,
@@ -125,6 +126,7 @@ pub struct SwiftConformance {
 /// In-image or external symbol reference, paralleling the ObjC
 /// reader's class-name / class-vaddr split.
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum SwiftRef {
     /// Defined in this image.
     InImage {
@@ -140,6 +142,7 @@ pub enum SwiftRef {
 
 /// Why [`read_swift_metadata`] failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SwiftReadError {
     /// The input isn't a 64-bit Mach-O.
     NotMachO,

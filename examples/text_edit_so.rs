@@ -1,5 +1,5 @@
 //! End-to-end demonstration of editing a `.text` section in an
-//! aarch64 ELF shared library via the [`TextEditor`] high-level
+//! aarch64 ELF shared library via the [`BinaryEditor`] high-level
 //! API.
 //!
 //! This example reads the runtime-harness fixture
@@ -28,13 +28,13 @@
 //! ## What this illustrates
 //!
 //! - Loading an ET_DYN aarch64 library through [`Container`].
-//! - Constructing a [`TextEditor`] for the `.text` section.
-//! - Finding a function by name via [`TextEditor::function_address`].
+//! - Constructing a [`BinaryEditor`] for the `.text` section.
+//! - Finding a function by name via [`BinaryState::function_address`].
 //! - Inspecting the lifted instructions to find the one to edit.
 //! - Building a [`RewriteInstruction`] template by hand.
 //! - Installing the new instruction with
-//!   [`TextEditor::replace_instruction_at`].
-//! - Committing through to bytes via [`TextEditor::commit_to_bytes`].
+//!   [`LiftedTextSection::replace_instruction_at`].
+//! - Committing through to bytes via [`BinaryEditor::commit_to_bytes`].
 //!
 //! ## What this *doesn't* illustrate
 //!
@@ -84,15 +84,11 @@ fn main() -> ExitCode {
     );
 
     // ---------------------------------------------------------------
-    // Step 2: open a TextEditor over the .text section.
+    // Step 2: open a BinaryEditor over the .text section.
     // ---------------------------------------------------------------
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let text = editor
-        .text
-        .as_ref()
-        .expect("text section lifted")
-        .aarch64()
-        .expect("aarch64 text section");
+        .text::<mcforge::isa::aarch64::Aarch64Isa>().expect("aarch64 text section");
     println!(
         "editor opened: base=0x{:x}, {} instructions",
         text.base_address(),
@@ -173,11 +169,7 @@ fn main() -> ExitCode {
     // Step 5: install the new instruction.
     // ---------------------------------------------------------------
     editor
-        .text
-        .as_mut()
-        .unwrap()
-        .aarch64_mut()
-        .unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
         .replace_instruction_at(lsl_address, new_instruction)
         .expect("replace_instruction_at");
     println!("installed `lsl {wd}, {wn}, #2` (n*4) at 0x{:x}", lsl_address,
@@ -192,7 +184,7 @@ fn main() -> ExitCode {
     // Note: commit_to_bytes consumes the editor. Capture any state
     // we'll need afterwards (here, the base address) first.
     // ---------------------------------------------------------------
-    let base_address = editor.text.as_ref().unwrap().base_address();
+    let base_address = editor.text::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().base_address();
     let rewritten = editor.commit_to_bytes().expect("commit_to_bytes");
     let out_path = PathBuf::from("/tmp/libgreet_text_edit_example.so");
     std::fs::write(&out_path, &rewritten).expect("write rewritten .so");

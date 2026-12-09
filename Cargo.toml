@@ -1,6 +1,6 @@
 [package]
 name = "mcforge"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Binary rewriter for ELF, Mach-O and PE: decode, relocate, patch and add code for AArch64, ARMv7 and x86/x64"
 license = "GPL-3.0-only"

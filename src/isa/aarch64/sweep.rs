@@ -78,9 +78,9 @@ pub fn disassemble_bytes(
     let count = bytes.len() / INSTRUCTION_BYTES;
     let mut out = Vec::with_capacity(count);
 
-    for (index, chunk) in bytes.chunks_exact(INSTRUCTION_BYTES).enumerate() {
+    for (index, chunk) in bytes.as_chunks::<INSTRUCTION_BYTES>().0.iter().enumerate() {
         let address = base_address.wrapping_add((index as u64) * INSTRUCTION_BYTES as u64);
-        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let word = u32::from_le_bytes(*chunk);
         match decode_instruction(address, word) {
             Ok(instruction) => out.push(instruction),
             Err(source) => {
@@ -129,9 +129,9 @@ pub fn disassemble_bytes_tolerant(
     let mut out = Vec::with_capacity(count);
     let mut undecodable = Vec::new();
 
-    for (index, chunk) in bytes.chunks_exact(INSTRUCTION_BYTES).enumerate() {
+    for (index, chunk) in bytes.as_chunks::<INSTRUCTION_BYTES>().0.iter().enumerate() {
         let address = base_address.wrapping_add((index as u64) * INSTRUCTION_BYTES as u64);
-        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let word = u32::from_le_bytes(*chunk);
         match decode_instruction(address, word) {
             Ok(instruction) => out.push(instruction),
             Err(_) => {

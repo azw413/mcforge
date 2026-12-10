@@ -95,9 +95,9 @@ pub fn disassemble_bytes(
         });
     }
     let mut out = Vec::with_capacity(bytes.len() / INSTRUCTION_BYTES);
-    for (idx, chunk) in bytes.chunks_exact(INSTRUCTION_BYTES).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<INSTRUCTION_BYTES>().0.iter().enumerate() {
         let address = base_address.wrapping_add((idx * INSTRUCTION_BYTES) as u64);
-        let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let word = u32::from_le_bytes(*chunk);
         // Try NEON / coprocessor first (binutils dispatch
         // order — these tables are denser for instructions
         // that overlap with main rows).

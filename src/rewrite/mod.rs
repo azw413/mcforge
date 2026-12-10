@@ -105,11 +105,15 @@ isa_aliases!(
 );
 isa_aliases!(
     /// The rewrite types for ARMv7 in ARM (A32) mode.
-    arm, crate::isa::armv7::arm::ArmIsa, "ARMv7 ARM mode"
+    arm,
+    crate::isa::armv7::arm::ArmIsa,
+    "ARMv7 ARM mode"
 );
 isa_aliases!(
     /// The rewrite types for ARMv7 in Thumb (T32) mode.
-    thumb, crate::isa::armv7::ThumbIsa, "ARMv7 Thumb mode"
+    thumb,
+    crate::isa::armv7::ThumbIsa,
+    "ARMv7 Thumb mode"
 );
 isa_aliases!(
     /// The rewrite types for x86-64, and helpers for building instructions

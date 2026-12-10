@@ -70,9 +70,8 @@ pub fn parse_symtab(bytes: &[u8]) -> Result<Vec<Nlist64>, ContainerWriteError> {
         )));
     }
     let mut out = Vec::with_capacity(bytes.len() / 16);
-    for chunk in bytes.chunks_exact(16) {
-        let arr: [u8; 16] = chunk.try_into().unwrap();
-        out.push(Nlist64::from_le_bytes(&arr));
+    for chunk in bytes.as_chunks::<16>().0 {
+        out.push(Nlist64::from_le_bytes(chunk));
     }
     Ok(out)
 }

@@ -1170,7 +1170,7 @@ fn build_original_extent_stub_aarch64(
     container: &Container,
 ) -> Result<Vec<u8>, ContainerWriteError> {
     let mut bytes = vec![0u8; original_extent as usize];
-    for chunk in bytes.chunks_exact_mut(4) {
+    for chunk in bytes.as_chunks_mut::<4>().0 {
         chunk.copy_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
     }
 
@@ -1237,7 +1237,7 @@ fn build_original_extent_stub_arm(
     // ARM-mode (decodes as a harmless data word at worst,
     // but section is Thumb-dominant on Android `.so`) and
     // gaps between Thumb functions.
-    for chunk in bytes.chunks_exact_mut(2) {
+    for chunk in bytes.as_chunks_mut::<2>().0 {
         chunk.copy_from_slice(&[0x00, 0xbf]);
     }
 

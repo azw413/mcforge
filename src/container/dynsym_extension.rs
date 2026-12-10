@@ -146,9 +146,8 @@ pub fn parse_dynsym(bytes: &[u8]) -> Result<Vec<DynsymEntry>, DynParseError> {
         return Err(DynParseError::MisalignedDynsym { len: bytes.len() });
     }
     let mut out = Vec::with_capacity(bytes.len() / 24);
-    for chunk in bytes.chunks_exact(24) {
-        let arr: [u8; 24] = chunk.try_into().unwrap();
-        out.push(DynsymEntry::from_le_bytes(&arr));
+    for chunk in bytes.as_chunks::<24>().0 {
+        out.push(DynsymEntry::from_le_bytes(chunk));
     }
     Ok(out)
 }

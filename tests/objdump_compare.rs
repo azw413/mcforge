@@ -341,7 +341,7 @@ fn report_binary_comparison(binary: &Path) {
         *tally.entry(key).or_insert(0) += 1;
     }
     let mut tally_vec: Vec<_> = tally.into_iter().collect();
-    tally_vec.sort_by(|a, b| b.1.cmp(&a.1));
+    tally_vec.sort_by_key(|a| std::cmp::Reverse(a.1));
     eprintln!("--- mismatch tally (top 30 (objdump → ours) pairs) ---");
     for ((obj, ours), count) in tally_vec.iter().take(30) {
         eprintln!("  {count:5}  {obj:24} → {ours}");

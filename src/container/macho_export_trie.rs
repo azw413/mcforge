@@ -190,8 +190,8 @@ pub fn build(exports: &[MachOExport]) -> Vec<u8> {
 
     // Final encode using the converged offsets.
     let mut out = Vec::new();
-    for i in 0..n {
-        encode_node(&tree.nodes[i], &offsets, &mut out);
+    for node in &tree.nodes[..n] {
+        encode_node(node, &offsets, &mut out);
     }
     out
 }

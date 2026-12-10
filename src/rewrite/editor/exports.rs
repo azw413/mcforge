@@ -34,7 +34,7 @@ impl BinaryState {
     ///   sorting dynsym by hash bucket and remapping indices in
     ///   `.rela.plt` / `.rela.dyn` / `.gnu.version` — out of
     ///   scope today.
-    pub fn add_function_exported<I: Isa>(
+    pub fn add_function_exported<I: RewriteBackend>(
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
@@ -224,9 +224,7 @@ impl BinaryState {
             if source_gnu_hash.bytes.len() < 16 {
                 return Err(EditError::AppendMissingElfImage);
             }
-            let symbol_base = u32::from_le_bytes(
-                source_gnu_hash.bytes[4..8].try_into().unwrap(),
-            );
+            let symbol_base = u32::from_le_bytes(source_gnu_hash.bytes[4..8].try_into().unwrap());
 
             let hashable: Vec<gnu_hash::HashableSymbol<'_>> = dynsym_entries
                 .iter()
@@ -245,8 +243,7 @@ impl BinaryState {
             // regardless of where new exports land. bloom_size=1
             // (one 64-bit word) is fine for small export sets;
             // bloom_shift=6 matches what GNU emits for ELF64.
-            let new_gnu_hash_bytes =
-                gnu_hash::build_gnu_hash(&hashable, symbol_base, 1, 1, 6);
+            let new_gnu_hash_bytes = gnu_hash::build_gnu_hash(&hashable, symbol_base, 1, 1, 6);
             let new_dynsym_bytes = dx::encode_dynsym(&dynsym_entries);
 
             // Order: existing segment content → dynsym →
@@ -254,8 +251,7 @@ impl BinaryState {
             let dynsym_vaddr = pack(&mut segment_bytes, segment_vaddr, &new_dynsym_bytes, 8);
             let dynstr_vaddr = pack(&mut segment_bytes, segment_vaddr, &dynstr_bytes, 1);
             let versym_vaddr = pack(&mut segment_bytes, segment_vaddr, &versym_bytes, 2);
-            let gnu_hash_vaddr =
-                pack(&mut segment_bytes, segment_vaddr, &new_gnu_hash_bytes, 8);
+            let gnu_hash_vaddr = pack(&mut segment_bytes, segment_vaddr, &new_gnu_hash_bytes, 8);
 
             tag_updates.extend_from_slice(&[
                 (DT_SYMTAB as u64, dynsym_vaddr),
@@ -286,10 +282,7 @@ impl BinaryState {
             // patch PT_DYNAMIC. Either way, the in-place
             // override stays valid for the relocation finalizer
             // to find.
-            new_dynamic_entries = dx::insert_dynamic_tags_growing(
-                &new_dynamic_entries,
-                &additions,
-            );
+            new_dynamic_entries = dx::insert_dynamic_tags_growing(&new_dynamic_entries, &additions);
         }
         let new_dynamic_bytes = dx::encode_dynamic(&new_dynamic_entries, container.is_64());
 

@@ -3,7 +3,7 @@
 //! Generic over [`Isa`].
 
 use crate::container::Container;
-use crate::isa::Isa;
+use crate::isa::RewriteBackend;
 use crate::rewrite::ir::{RewriteInstruction, RewriteOp, Target};
 use crate::rewrite::plan::RewritePlan;
 
@@ -93,7 +93,11 @@ pub enum LayoutError {
 impl std::fmt::Display for LayoutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DisplacementTooLarge { instruction_address, target_address, displacement } => {
+            Self::DisplacementTooLarge {
+                instruction_address,
+                target_address,
+                displacement,
+            } => {
                 write!(
                     f,
                     "{target_address:#x} is out of reach of the instruction at \
@@ -102,9 +106,14 @@ impl std::fmt::Display for LayoutError {
             }
             Self::UnresolvableTarget { kind } => write!(f, "can't resolve a {kind} target"),
             Self::UndefinedSymbol { symbol_id } => {
-                write!(f, "symbol #{symbol_id} has no address (an import with no stub?)")
+                write!(
+                    f,
+                    "symbol #{symbol_id} has no address (an import with no stub?)"
+                )
             }
-            Self::SymbolWithoutContainer => write!(f, "symbol target with no container to resolve it"),
+            Self::SymbolWithoutContainer => {
+                write!(f, "symbol target with no container to resolve it")
+            }
             Self::DidNotConverge => write!(f, "branch relaxation didn't converge"),
         }
     }
@@ -113,7 +122,7 @@ impl std::fmt::Display for LayoutError {
 impl std::error::Error for LayoutError {}
 
 /// Lay out `plan` starting at `base_address`.
-pub fn lay_out<I: Isa>(
+pub fn lay_out<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     base_address: u64,
     container: Option<&Container>,
@@ -131,7 +140,7 @@ pub fn lay_out<I: Isa>(
 /// branches still widen (they DO change size), so the size stays accurate. The
 /// real placement (via [`lay_out`] at the chosen VA) performs the authoritative
 /// range check.
-pub fn lay_out_for_size<I: Isa>(
+pub fn lay_out_for_size<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     base_address: u64,
     container: Option<&Container>,
@@ -139,7 +148,7 @@ pub fn lay_out_for_size<I: Isa>(
     lay_out_inner(plan, base_address, container, true)
 }
 
-fn lay_out_inner<I: Isa>(
+fn lay_out_inner<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     base_address: u64,
     container: Option<&Container>,
@@ -192,7 +201,7 @@ fn lay_out_inner<I: Isa>(
 /// gaps). Returns `Err(DidNotConverge)` if any PC-relative branch ends up out of
 /// range (the caller should fall back to a contiguous placement), since widening
 /// would change sizes and break the fixed hole assignment.
-pub fn lay_out_scattered<I: Isa>(
+pub fn lay_out_scattered<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     block_addresses: &[u64],
     container: Option<&Container>,
@@ -214,18 +223,23 @@ pub fn lay_out_scattered<I: Isa>(
         .collect();
 
     let mut total_size = 0u64;
-    for (bi, block) in plan.blocks.iter().enumerate() {
+    for (bi, layouts) in instruction_layouts.iter_mut().enumerate() {
         let mut current = block_addresses[bi];
-        for oi in 0..block.ops.len() {
-            instruction_layouts[bi][oi].address = current;
-            current = current.wrapping_add(instruction_layouts[bi][oi].size);
-            total_size += instruction_layouts[bi][oi].size;
+        for layout in layouts {
+            layout.address = current;
+            current = current.wrapping_add(layout.size);
+            total_size += layout.size;
         }
     }
 
     // No widening for a fixed placement — if anything is out of range, bail.
-    let grew =
-        widen_out_of_range::<I>(plan, &mut instruction_layouts, block_addresses, container, false)?;
+    let grew = widen_out_of_range::<I>(
+        plan,
+        &mut instruction_layouts,
+        block_addresses,
+        container,
+        false,
+    )?;
     if grew {
         return Err(LayoutError::DidNotConverge);
     }
@@ -238,7 +252,7 @@ pub fn lay_out_scattered<I: Isa>(
     })
 }
 
-fn assign_addresses<I: Isa>(
+fn assign_addresses<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     instruction_layouts: &mut [Vec<InstructionLayout>],
     base_address: u64,
@@ -246,18 +260,18 @@ fn assign_addresses<I: Isa>(
     let mut current = base_address;
     let mut block_addresses = Vec::with_capacity(plan.blocks.len());
 
-    for (block_index, block) in plan.blocks.iter().enumerate() {
+    for layouts in instruction_layouts.iter_mut() {
         block_addresses.push(current);
-        for op_index in 0..block.ops.len() {
-            instruction_layouts[block_index][op_index].address = current;
-            current = current.wrapping_add(instruction_layouts[block_index][op_index].size);
+        for layout in layouts {
+            layout.address = current;
+            current = current.wrapping_add(layout.size);
         }
     }
 
     (block_addresses, current.wrapping_sub(base_address))
 }
 
-fn widen_out_of_range<I: Isa>(
+fn widen_out_of_range<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     instruction_layouts: &mut [Vec<InstructionLayout>],
     block_addresses: &[u64],
@@ -344,7 +358,7 @@ fn widen_out_of_range<I: Isa>(
     Ok(grew)
 }
 
-pub(crate) fn effective_range<I: Isa>(
+pub(crate) fn effective_range<I: RewriteBackend>(
     mnemonic: I::Mnemonic,
     strategy: EmitStrategy,
     size: u64,
@@ -356,7 +370,7 @@ pub(crate) fn effective_range<I: Isa>(
     }
 }
 
-fn pc_relative_branch_target<I: Isa>(instr: &RewriteInstruction<I>) -> Option<Target> {
+fn pc_relative_branch_target<I: RewriteBackend>(instr: &RewriteInstruction<I>) -> Option<Target> {
     use crate::rewrite::ir::RewriteOperand;
     instr.operands.iter().find_map(|operand| match operand {
         RewriteOperand::Branch(target) => Some(*target),

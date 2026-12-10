@@ -65,7 +65,13 @@ fn require_macos_arm64() {
 }
 
 /// Source files copied into each test's private build directory.
-const LIB_DEMO_SOURCES: &[&str] = &["build.sh", "libgreet.c", "libdep.c", "host.c", "host_dlopen.c"];
+const LIB_DEMO_SOURCES: &[&str] = &[
+    "build.sh",
+    "libgreet.c",
+    "libdep.c",
+    "host.c",
+    "host_dlopen.c",
+];
 
 /// A fresh, test-private directory to build lib_demo into.
 ///
@@ -89,8 +95,7 @@ fn private_lib_demo_dir() -> PathBuf {
         .join("macho_runtime")
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)
-        .unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
 
     let src = harness_dir().join("fixtures/lib_demo");
     for file in LIB_DEMO_SOURCES {
@@ -131,11 +136,13 @@ fn run_in_lib_demo(lib_path: &Path, binary_name: &str) -> String {
 }
 
 fn run_in_lib_demo_with_args(lib_path: &Path, binary_name: &str, args: &[&str]) -> String {
-    let dir = lib_path.parent().expect("lib_demo library has a parent directory");
+    let dir = lib_path
+        .parent()
+        .expect("lib_demo library has a parent directory");
     let bin = dir.join(binary_name);
     let run: Output = Command::new(&bin)
         .args(args)
-        .current_dir(&dir)
+        .current_dir(dir)
         .output()
         .unwrap_or_else(|err| panic!("run {} failed to spawn: {err}", bin.display()));
     assert!(
@@ -241,7 +248,10 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -255,21 +265,19 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         .binary
         .function_address("_greet_double")
         .expect("_greet_double symbol present in __text");
-    let text = editor.text::<mcforge::isa::aarch64::Aarch64Isa>().expect("aarch64 section");
+    let text = editor
+        .text::<mcforge::isa::aarch64::Aarch64Isa>()
+        .expect("aarch64 section");
     let lsl_index = text
         .instructions()
         .iter()
-        .position(|insn| {
-            insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl
-        })
+        .position(|insn| insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl)
         .expect("greet_double should contain an lsl");
     let lsl_address = text.instructions()[lsl_index].address;
     let original_lsl = &text.instructions()[lsl_index];
 
     let (rd, rn) = match (&original_lsl.operands[0], &original_lsl.operands[1]) {
-        (DecodedOperand::Register(rd), DecodedOperand::Register(rn)) => {
-            (rd.clone(), rn.clone())
-        }
+        (DecodedOperand::Register(rd), DecodedOperand::Register(rn)) => (rd.clone(), rn.clone()),
         other => panic!("unexpected lsl operand shape: {other:?}"),
     };
     let original_shift = match &original_lsl.operands[2] {
@@ -293,7 +301,8 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         layout_size: None,
     };
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .replace_instruction_at(lsl_address, new_instruction)
         .expect("replace_instruction_at");
 
@@ -332,10 +341,12 @@ fn et_dyn_appended_function_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
-        ShiftedRegister,
+        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
     };
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -343,9 +354,18 @@ fn et_dyn_appended_function_changes_observable_output() {
         BinaryEditor::for_section(&container, "__text").expect("open editor on __text");
 
     // greet_quintuple(n) = n * 5: lsl w8,w0,#2; add w0,w8,w0; ret.
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let new_function = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -365,7 +385,10 @@ fn et_dyn_appended_function_changes_observable_output() {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -393,7 +416,8 @@ fn et_dyn_appended_function_changes_observable_output() {
         .function_address("_greet_double")
         .expect("_greet_double symbol");
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
@@ -453,11 +477,13 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
-        ShiftedRegister,
+        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
     };
     use mcforge::rewrite::ReserveRequest;
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -473,9 +499,18 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
         .expect("reserve __TEXT region");
 
     // greet_quintuple(n) = n * 5: lsl w8,w0,#2; add w0,w8,w0; ret.
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let new_function = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -495,7 +530,10 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -521,7 +559,8 @@ fn reserve_text_region_add_function_in_runs_under_dyld() {
         .function_address("_greet_double")
         .expect("_greet_double symbol");
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
@@ -577,8 +616,8 @@ fn grow_text_is_behavior_preserving_under_dyld() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use mcforge::rewrite::{Exhaustion, ReserveRequest};
     use mcforge::rewrite::BinaryEditor;
+    use mcforge::rewrite::{Exhaustion, ReserveRequest};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -733,10 +772,12 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
-        ShiftedRegister,
+        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
     };
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -744,9 +785,18 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
         BinaryEditor::for_section(&container, "__text").expect("open editor on __text");
 
     // _greet_quintuple(n) = n * 5: lsl w8, w0, #2; add w0, w8, w0; ret.
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let body = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -766,7 +816,10 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -849,16 +902,14 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     // Regular host still works.
     let stdout_default = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after add_library_dependency",
     );
 
     // Acceptance: marker = 171 proves libdep was loaded.
     let stdout_libdep = run_in_lib_demo_with_args(&lib_path, "host", &["libdep"]);
     assert_eq!(
-        stdout_libdep,
-        "libdep_marker=171\n",
+        stdout_libdep, "libdep_marker=171\n",
         "expected libdep_marker=171 (0xab) after libdep was \
          force-loaded via LC_LOAD_DYLIB; got {stdout_libdep:?}",
     );
@@ -886,14 +937,15 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
     let original_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
 
     // Step 1: add the dep.
-    let container =
-        Container::from_bytes(&original_bytes).expect("parse libgreet.dylib");
+    let container = Container::from_bytes(&original_bytes).expect("parse libgreet.dylib");
     let mut editor = BinaryEditor::new(&container).expect("BinaryEditor::new");
     editor
         .binary
         .add_library_dependency("@rpath/libdep.dylib")
         .expect("add_library_dependency");
-    let with_dep = editor.commit_to_bytes().expect("commit add_library_dependency");
+    let with_dep = editor
+        .commit_to_bytes()
+        .expect("commit add_library_dependency");
     std::fs::write(&lib_path, &with_dep).expect("install libgreet+libdep");
     let baseline = run_in_lib_demo_with_args(&lib_path, "host", &["libdep"]);
     assert_eq!(
@@ -904,19 +956,18 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
     );
 
     // Step 2: remove the dep.
-    let with_dep_container =
-        Container::from_bytes(&with_dep).expect("re-parse libgreet+libdep");
+    let with_dep_container = Container::from_bytes(&with_dep).expect("re-parse libgreet+libdep");
     let mut editor = BinaryEditor::new(&with_dep_container).expect("BinaryEditor::new");
     editor
         .binary
         .remove_library_dependency("@rpath/libdep.dylib")
         .expect("remove_library_dependency");
-    let without_dep =
-        editor.commit_to_bytes().expect("commit remove_library_dependency");
+    let without_dep = editor
+        .commit_to_bytes()
+        .expect("commit remove_library_dependency");
 
     // Static: no LC_LOAD_DYLIB resolves to "@rpath/libdep.dylib".
-    let rewritten =
-        Container::from_bytes(&without_dep).expect("re-parse libgreet (dep removed)");
+    let rewritten = Container::from_bytes(&without_dep).expect("re-parse libgreet (dep removed)");
     // Walk the raw load commands directly; we don't yet have a
     // typed view of LC_LOAD_DYLIB on the container.
     let raw = &rewritten
@@ -939,8 +990,7 @@ fn et_dyn_remove_library_dependency_drops_lc_load_dylib() {
     );
     let stdout_default = run_in_lib_demo(&lib_path, "host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          remove_library_dependency",
     );
@@ -969,9 +1019,7 @@ fn et_dyn_remove_library_dependency_missing_name_errors() {
         Err(EditError::LibraryDependencyNotFound(name)) => {
             assert_eq!(name, "@rpath/libnothere.dylib");
         }
-        other => panic!(
-            "expected LibraryDependencyNotFound; got {other:?}",
-        ),
+        other => panic!("expected LibraryDependencyNotFound; got {other:?}",),
     }
 }
 
@@ -1003,14 +1051,11 @@ fn find_load_dylib_path(bytes: &[u8], target: &str) -> bool {
         ) && cmdsize >= 24
         {
             let name_off =
-                u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap())
-                    as usize;
+                u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap()) as usize;
             if name_off < cmdsize {
                 let path_start = cursor + name_off;
                 let path_end_max = cursor + cmdsize;
-                let nul = bytes[path_start..path_end_max]
-                    .iter()
-                    .position(|&b| b == 0);
+                let nul = bytes[path_start..path_end_max].iter().position(|&b| b == 0);
                 let path_end = nul.map_or(path_end_max, |n| path_start + n);
                 if let Ok(p) = std::str::from_utf8(&bytes[path_start..path_end]) {
                     if p == target {
@@ -1049,7 +1094,10 @@ fn et_dyn_add_initialiser_hijacks_init_offsets_slot() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, InitialiserPosition, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1159,10 +1207,11 @@ fn prohibit_new_segments_rejects_add_function_exported() {
     require_macos_arm64();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass,
+    use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand, Register, RegisterClass};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, EditError,
     };
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, EditError};
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1170,8 +1219,14 @@ fn prohibit_new_segments_rejects_add_function_exported() {
         BinaryEditor::for_section(&container, "__text").expect("open editor on __text");
     editor.binary.prohibit_new_segments();
 
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let body = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -1221,9 +1276,7 @@ fn prohibit_new_segments_rejects_add_library_dependency() {
     let mut editor = BinaryEditor::new(&container).expect("BinaryEditor::new");
     editor.binary.prohibit_new_segments();
 
-    let result = editor
-        .binary
-        .add_library_dependency("@rpath/libdep.dylib");
+    let result = editor.binary.add_library_dependency("@rpath/libdep.dylib");
     match result {
         Err(EditError::WouldCreateNewSegment { reason }) => {
             assert!(
@@ -1250,7 +1303,10 @@ fn prohibit_new_segments_allows_initialiser_that_fits() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{self, DecodedOperand};
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, InitialiserPosition, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, InitialiserPosition, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.dylib");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.dylib");
@@ -1342,7 +1398,9 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
         "Mach-O dylib should populate container.macho_image",
     );
 
-    let rewritten = container.to_bytes().expect("Container::to_bytes round-trip");
+    let rewritten = container
+        .to_bytes()
+        .expect("Container::to_bytes round-trip");
     // Phase 1 should preserve total file length: no length-
     // changing edits, codesign overwrites the signature in
     // place. (If the LC_CODE_SIGNATURE blob's encoded length

@@ -34,7 +34,9 @@ pub fn commit_to_container(
         .retain(|relocation| relocation.section != section);
 
     for emitted in output.relocations {
-        edited.relocations.push(into_relocation(section, emitted, &edited));
+        edited
+            .relocations
+            .push(into_relocation(section, emitted, &edited));
     }
 
     edited
@@ -68,9 +70,7 @@ fn relocation_size_bits(kind: RelocationKind) -> u8 {
         RelocationKind::LoadStorePageOffset12 { .. } => 12,
         RelocationKind::Absolute => 64,
         // ARMv7 relocation widths (bits the linker patches).
-        RelocationKind::ArmCall
-        | RelocationKind::ArmJump24
-        | RelocationKind::ArmPc24 => 24,
+        RelocationKind::ArmCall | RelocationKind::ArmJump24 | RelocationKind::ArmPc24 => 24,
         RelocationKind::ArmRelative
         | RelocationKind::ArmGlobData
         | RelocationKind::ArmJumpSlot

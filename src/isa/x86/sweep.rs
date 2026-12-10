@@ -11,6 +11,15 @@
 //! (jump tables, padding) is the job of a future recursive-descent pass
 //! with section + relocation context.
 
+#![allow(clippy::items_after_test_module)]
+
+use std::borrow::Cow;
+
+use crate::mc::{
+    AccessMode, DecodedInstructionView, EncodedBytes, ExplicitRegisterRole, ExplicitRegisterUse,
+    ImmediateOperand, InstructionEncoding, MachineRegister, MachineRegisterClass, RegisterAccess,
+    RenderDialect, RenderOptions, Signedness,
+};
 use iced_x86::{
     Decoder, DecoderOptions, Instruction, InstructionInfoFactory, OpAccess, OpKind, Register,
     RflagsBits,
@@ -20,22 +29,24 @@ use iced_x86::{
 /// PC-relative branch/call target the layer must introspect to relocate. All
 /// other operands ride inside the iced `Instruction` and are reproduced by
 /// verbatim copy ([`crate::isa::Isa::decode`]). (RIP-relative *data* refs — x86's
-/// `adrp+add` analogue — are not surfaced yet; see docs/x86-backend.md.)
+/// `adrp+add` analogue — are not surfaced as operands; relocating an unmodified
+/// instruction re-encodes their displacement instead.)
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum X86Operand {
     /// Direct near branch/call target (absolute address).
     Branch(u64),
-    /// A complete synthesized instruction (see [`super::synthesized`]),
-    /// encoded as-is at its final address. Its RIP-relative memory operand
-    /// and branch target, if any, are absolute addresses; iced computes the
-    /// displacements for wherever it lands. Never produced by decoding.
-    Synthesized(Instruction),
+    /// A complete synthesized instruction (built with the `rewrite::x86`
+    /// helpers), encoded as-is at its final address. Its RIP-relative memory
+    /// operand and branch target, if any, are absolute addresses; the encoder
+    /// computes the displacements for wherever it lands. Never produced by
+    /// decoding.
+    Synthesized(super::SynthesizedInstruction),
 }
 
 /// Project the relocatable operands out of an iced instruction: a single
 /// [`X86Operand::Branch`] for a near branch/call, else none.
-pub fn project_operands(instr: &Instruction) -> Vec<X86Operand> {
+pub(crate) fn project_operands(instr: &Instruction) -> Vec<X86Operand> {
     for i in 0..instr.op_count() {
         if matches!(
             instr.op_kind(i),
@@ -111,7 +122,7 @@ impl Width {
     /// Width of a general-purpose register (`al`→`B`, `ax`→`W`, `eax`→`D`,
     /// `rax`→`Q`). `None` for a legacy high-byte register (`ah`/`ch`/`dh`/`bh`,
     /// which sit at a different bit position) or a non-GPR.
-    pub fn of_gpr(reg: Register) -> Option<Self> {
+    pub(crate) fn of_gpr(reg: Register) -> Option<Self> {
         gpr_size_log2(reg).map(|log2| match log2 {
             0 => Width::B,
             1 => Width::W,
@@ -164,8 +175,12 @@ macro_rules! op_kind {
         }
 
         impl $name {
-            /// The operation for an iced mnemonic, if it is one of these.
-            pub fn of(mnemonic: iced_x86::Mnemonic) -> Option<Self> {
+            /// The operation for a mnemonic, if it is one of these.
+            pub fn of(mnemonic: super::X86Mnemonic) -> Option<Self> {
+                Self::of_iced(mnemonic.0)
+            }
+
+            pub(crate) fn of_iced(mnemonic: iced_x86::Mnemonic) -> Option<Self> {
                 match mnemonic {
                     $(iced_x86::Mnemonic::$variant => Some(Self::$variant),)*
                     _ => None,
@@ -235,23 +250,34 @@ op_kind! {
     }
 }
 
-/// A decoded x86 instruction: the raw `iced-x86` instruction plus the
-/// crate-level absolute address it was decoded at.
+/// A decoded x86 instruction at a crate-level absolute address.
 ///
-/// The full `iced_x86::Instruction` is retained (it is `Copy` and
-/// self-contained) so the encode / rewrite path can re-emit or mutate
-/// the instruction without re-deriving operands from a lossy model.
+/// Inspect it through the architecture-neutral
+/// [`DecodedInstructionView`] trait (bytes, mnemonic, immediates, explicit
+/// registers, rendering) and the inherent analysis methods; none of those
+/// require naming `iced-x86` types. The underlying `iced_x86::Instruction` is
+/// retained internally so the encode / rewrite path can re-emit or mutate the
+/// instruction without re-deriving operands from a lossy model. Expert code
+/// that needs it can opt in through [`super::iced::X86IcedExt`].
+///
+/// Values are produced by the decoder only; the fields that tie the iced
+/// instruction to its original bytes are private so they cannot drift apart.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct X86DecodedInstruction {
     /// Absolute address of the instruction.
     pub address: u64,
     /// The underlying `iced-x86` instruction. Its `ip()` matches
     /// `address` and its `len()` is the encoded byte length.
-    pub instr: Instruction,
+    pub(crate) instr: Instruction,
     /// Relocatable operands projected from `instr` (branch/call targets) so the
     /// rewrite layer can see them without depending on iced. Empty for
     /// instructions with no relocatable operand.
     pub operands: Vec<X86Operand>,
+    /// Exact bytes consumed by the decoder. Retained because re-encoding an
+    /// instruction is not guaranteed to reproduce its original byte sequence.
+    pub(crate) encoded: EncodedBytes,
+    /// Decode mode the instruction stream was interpreted in.
+    pub(crate) bitness: Bitness,
 }
 
 impl X86DecodedInstruction {
@@ -260,14 +286,42 @@ impl X86DecodedInstruction {
         self.instr.len() as u64
     }
 
-    /// iced mnemonic (e.g. `Jmp`, `Mov`). Coarser than `code()`.
-    pub fn mnemonic(&self) -> iced_x86::Mnemonic {
-        self.instr.mnemonic()
+    /// Decode mode the instruction stream was interpreted in.
+    pub fn bitness(&self) -> Bitness {
+        self.bitness
     }
 
-    /// iced `Code` — the exact encoding form. Re-encoding uses this.
-    pub fn code(&self) -> iced_x86::Code {
-        self.instr.code()
+    /// Exact encoded bytes consumed by the decoder.
+    ///
+    /// This is the original input encoding, not a re-encoding. x86 often has
+    /// several valid encodings of the same instruction, so clients that need
+    /// byte identity must use this rather than encode/decode round trips.
+    pub fn encoded_bytes(&self) -> EncodedBytes {
+        self.encoded
+    }
+
+    /// Render this instruction in Intel syntax using the same formatter
+    /// configuration as mcforge's x86 disassembly output.
+    pub fn format_intel(&self) -> String {
+        use iced_x86::{Formatter, IntelFormatter};
+        let mut formatter = IntelFormatter::new();
+        let mut text = String::new();
+        formatter.format(&self.instr, &mut text);
+        text
+    }
+
+    /// First immediate-like explicit operand, excluding branch targets,
+    /// PC-relative references, and memory displacements. See
+    /// [`ImmediateOperand`] for the exact width/sign/shift semantics.
+    pub fn first_immediate(&self) -> Option<ImmediateOperand> {
+        x86_first_immediate(&self.instr)
+    }
+
+    /// Explicitly spelled register uses with exact x86 operand-access
+    /// semantics. Implicit architectural register effects are not included;
+    /// use [`Self::register_effects`] for the GPR liveness projection.
+    pub fn explicit_register_uses(&self) -> Vec<ExplicitRegisterUse> {
+        x86_explicit_register_uses(&self.instr)
     }
 
     /// Per-GPR read/write effects for liveness analysis, projected from iced's
@@ -289,7 +343,9 @@ impl X86DecodedInstruction {
         let mut out = Vec::new();
         for ur in info.used_registers() {
             let reg = ur.register();
-            let Some(gpr) = gpr64_index(reg) else { continue };
+            let Some(gpr) = gpr64_index(reg) else {
+                continue;
+            };
             let access = ur.access();
             let definite_write = matches!(access, OpAccess::Write | OpAccess::ReadWrite);
             let read_access = matches!(
@@ -412,7 +468,15 @@ impl X86DecodedInstruction {
             _ => return None,
         };
         let disp = self.instr.memory_displacement64() as u32;
-        Some((rd, MemOperand { base, index, scale_log2, disp }))
+        Some((
+            rd,
+            MemOperand {
+                base,
+                index,
+                scale_log2,
+                disp,
+            },
+        ))
     }
 
     /// If this is a register-to-register `op r32, r32` (both operands 32-bit GPRs),
@@ -535,7 +599,12 @@ impl X86DecodedInstruction {
             8 => 3,
             _ => return None,
         };
-        Some(MemOperand { base, index, scale_log2, disp: disp as u32 })
+        Some(MemOperand {
+            base,
+            index,
+            scale_log2,
+            disp: disp as u32,
+        })
     }
 
     /// Like [`Self::mem_addr`] but for an `fs:`/`gs:`-overridden operand: returns
@@ -577,10 +646,7 @@ impl X86DecodedInstruction {
     /// xor — e.g. the canary check `xor rax, fs:0x28` → `(kind, is_gs, is64, rd, mem)`, kind as in [`Self::arith_rm`]. For the VM SEG_ARITH op.
     pub fn seg_arith(&self) -> Option<(AluOp, bool, bool, u8, MemOperand)> {
         use iced_x86::OpKind;
-        let kind = match AluOp::of(self.instr.mnemonic()) {
-            Some(kind) => kind,
-            None => return None,
-        };
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2
             || self.instr.op0_kind() != OpKind::Register
             || self.instr.op1_kind() != OpKind::Memory
@@ -777,8 +843,11 @@ impl X86DecodedInstruction {
         }
         if !matches!(
             self.instr.op1_kind(),
-            OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate8to64
-                | OpKind::Immediate32 | OpKind::Immediate32to64
+            OpKind::Immediate8
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32
+                | OpKind::Immediate32to64
         ) {
             return None;
         }
@@ -806,8 +875,11 @@ impl X86DecodedInstruction {
         }
         if !matches!(
             self.instr.op1_kind(),
-            OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate8to64
-                | OpKind::Immediate32 | OpKind::Immediate32to64
+            OpKind::Immediate8
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32
+                | OpKind::Immediate32to64
         ) {
             return None;
         }
@@ -819,10 +891,7 @@ impl X86DecodedInstruction {
     /// right. 32/64-bit. For the VM ARITH_RM op.
     pub fn arith_rm(&self) -> Option<(AluOp, bool, u8, MemOperand)> {
         use iced_x86::OpKind;
-        let kind = match AluOp::of(self.instr.mnemonic()) {
-            Some(kind) => kind,
-            None => return None,
-        };
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2
             || self.instr.op0_kind() != OpKind::Register
             || self.instr.op1_kind() != OpKind::Memory
@@ -875,10 +944,7 @@ impl X86DecodedInstruction {
 
     /// `<mnemonic> [mem], reg` with a low GPR of any width →
     /// `(width, mem, reg)`.
-    fn mem_reg_of(
-        &self,
-        mnemonic: iced_x86::Mnemonic,
-    ) -> Option<(Width, MemOperand, u8)> {
+    fn mem_reg_of(&self, mnemonic: iced_x86::Mnemonic) -> Option<(Width, MemOperand, u8)> {
         if self.instr.mnemonic() != mnemonic
             || self.instr.op_count() != 2
             || self.instr.op0_kind() != OpKind::Memory
@@ -937,7 +1003,7 @@ impl X86DecodedInstruction {
     /// Shared body of [`Self::arith_mr_reg`] / [`Self::atomic_arith_reg`]; ignores
     /// the lock prefix.
     fn rmw_mr_reg(&self) -> Option<(AluOp, Width, MemOperand, u8)> {
-        let kind = AluOp::of(self.instr.mnemonic())?;
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2
             || self.instr.op0_kind() != OpKind::Memory
             || self.instr.op1_kind() != OpKind::Register
@@ -953,7 +1019,7 @@ impl X86DecodedInstruction {
     /// Shared body of [`Self::arith_mr_imm`] / [`Self::atomic_arith_imm`]; ignores
     /// the lock prefix.
     fn rmw_mr_imm(&self) -> Option<(AluOp, Width, MemOperand, u32)> {
-        let kind = AluOp::of(self.instr.mnemonic())?;
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2 || self.instr.op0_kind() != OpKind::Memory {
             return None;
         }
@@ -1038,12 +1104,20 @@ impl X86DecodedInstruction {
         }
         if !matches!(
             self.instr.op2_kind(),
-            OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate8to64
-                | OpKind::Immediate32 | OpKind::Immediate32to64
+            OpKind::Immediate8
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32
+                | OpKind::Immediate32to64
         ) {
             return None;
         }
-        Some((is64, gpr64_index(rd)?, gpr64_index(rs)?, self.instr.immediate(2) as u32))
+        Some((
+            is64,
+            gpr64_index(rd)?,
+            gpr64_index(rs)?,
+            self.instr.immediate(2) as u32,
+        ))
     }
 
     // --- SSE Phase A: bulk 128-bit moves + the zero/all-ones idioms (SIMD used as a
@@ -1062,7 +1136,10 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// `movaps`/`movups`/`movdqa`/`movdqu xmm, [mem]` (a 128-bit load) →
@@ -1171,7 +1248,11 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((kind, xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            kind,
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// `punpcklqdq`/`punpckldq xmm, [mem]` → `(kind, xd, mem)`.
@@ -1270,7 +1351,11 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((is_double, xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            is_double,
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// Scalar-FP arithmetic `op xmm, xmm` (add/sub/mul/div/min/max/sqrt, ss/sd) →
@@ -1284,7 +1369,12 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((kind, is_double, xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            kind,
+            is_double,
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// Scalar-FP arithmetic `op xmm, [mem]` → `(kind, is_double, xd, mem)`. For VM SSE_FP_ARITH (mem form).
@@ -1313,7 +1403,12 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((un, is_double, xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            un,
+            is_double,
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// Scalar-FP compare vs memory → `(is_unordered, is_double, lhs, mem)`. For VM SSE_FP_CMP (mem).
@@ -1351,7 +1446,12 @@ impl X86DecodedInstruction {
         if !gpr.is_gpr32() && !is64 {
             return None;
         }
-        Some((is_double, is64, xmm_index(self.instr.op0_register())?, gpr64_index(gpr)?))
+        Some((
+            is_double,
+            is64,
+            xmm_index(self.instr.op0_register())?,
+            gpr64_index(gpr)?,
+        ))
     }
 
     /// `cvtsi2sd`/`cvtsi2ss xmm, [mem]` (int→float) → `(is_double, mem_is64, xmm, mem)`. For VM SSE_CVT_I2F (mem form).
@@ -1400,7 +1500,13 @@ impl X86DecodedInstruction {
         if !gpr.is_gpr32() && !is64 {
             return None;
         }
-        Some((is_double, is64, truncate, gpr64_index(gpr)?, xmm_index(self.instr.op1_register())?))
+        Some((
+            is_double,
+            is64,
+            truncate,
+            gpr64_index(gpr)?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// `cvtsd2ss`/`cvtss2sd xmm, xmm` (double↔float) → `(sd2ss, xd, xs)` (`sd2ss` =
@@ -1418,7 +1524,11 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((sd2ss, xmm_index(self.instr.op0_register())?, xmm_index(self.instr.op1_register())?))
+        Some((
+            sd2ss,
+            xmm_index(self.instr.op0_register())?,
+            xmm_index(self.instr.op1_register())?,
+        ))
     }
 
     /// RIP-relative SSE 128-bit load `movaps`/`movups`/`movdqa`/`movdqu xmm, [rip+disp]`
@@ -1435,7 +1545,10 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((xmm_index(self.instr.op0_register())?, self.instr.memory_displacement64()))
+        Some((
+            xmm_index(self.instr.op0_register())?,
+            self.instr.memory_displacement64(),
+        ))
     }
 
     /// RIP-relative `movq`/`movd`/`movsd`/`movss xmm, [rip]` / `[rip], xmm` (8/4-byte FP
@@ -1455,7 +1568,12 @@ impl X86DecodedInstruction {
             (OpKind::Memory, OpKind::Register) => (false, self.instr.op1_register()),
             _ => return None,
         };
-        Some((is_q, to_xmm, xmm_index(xmm_reg)?, self.instr.memory_displacement64()))
+        Some((
+            is_q,
+            to_xmm,
+            xmm_index(xmm_reg)?,
+            self.instr.memory_displacement64(),
+        ))
     }
 
     /// RIP-relative scalar-FP arith `op xmm, [rip]` (op against an FP constant) →
@@ -1470,7 +1588,12 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((kind, is_double, xmm_index(self.instr.op0_register())?, self.instr.memory_displacement64()))
+        Some((
+            kind,
+            is_double,
+            xmm_index(self.instr.op0_register())?,
+            self.instr.memory_displacement64(),
+        ))
     }
 
     /// RIP-relative scalar-FP compare `comi/ucomi xmm, [rip]` → `(is_unordered,
@@ -1485,7 +1608,12 @@ impl X86DecodedInstruction {
         {
             return None;
         }
-        Some((un, is_double, xmm_index(self.instr.op0_register())?, self.instr.memory_displacement64()))
+        Some((
+            un,
+            is_double,
+            xmm_index(self.instr.op0_register())?,
+            self.instr.memory_displacement64(),
+        ))
     }
 
     /// 8-bit `op r8, r8` for mov/add/sub/and/or/xor/cmp/test → `(kind, rd, rs)`,
@@ -1646,7 +1774,10 @@ impl X86DecodedInstruction {
             return None;
         }
         let src = self.instr.op1_register();
-        if matches!(src, Register::AH | Register::CH | Register::DH | Register::BH) {
+        if matches!(
+            src,
+            Register::AH | Register::CH | Register::DH | Register::BH
+        ) {
             return None;
         }
         let size_log2 = match fixed {
@@ -1660,7 +1791,13 @@ impl X86DecodedInstruction {
             None if src.is_gpr16() => 1,
             None => return None,
         };
-        Some((signed, size_log2, dst.is_gpr64(), gpr64_index(dst)?, gpr64_index(src)?))
+        Some((
+            signed,
+            size_log2,
+            dst.is_gpr64(),
+            gpr64_index(dst)?,
+            gpr64_index(src)?,
+        ))
     }
 
     /// `movzx`/`movsx`/`movsxd r, [mem]` (width-changing load) → `(signed,
@@ -1719,7 +1856,13 @@ impl X86DecodedInstruction {
             4 => 2,
             _ => return None,
         };
-        Some((signed, size_log2, dst.is_gpr64(), gpr64_index(dst)?, self.instr.memory_displacement64()))
+        Some((
+            signed,
+            size_log2,
+            dst.is_gpr64(),
+            gpr64_index(dst)?,
+            self.instr.memory_displacement64(),
+        ))
     }
 
     /// `mov [mem], imm` (non-RIP) → `(width, mem, imm)`
@@ -1844,7 +1987,13 @@ impl X86DecodedInstruction {
     pub fn rip_cmp_reg(&self) -> Option<(bool, Width, bool, u64, u8)> {
         let (is_test, mem_left, reg) = self.cmp_test_mem_reg()?;
         let width = Width::of_gpr(reg)?;
-        Some((is_test, width, mem_left, self.rip_mem_target()?, gpr64_index(reg)?))
+        Some((
+            is_test,
+            width,
+            mem_left,
+            self.rip_mem_target()?,
+            gpr64_index(reg)?,
+        ))
     }
 
     /// RIP-relative arithmetic RMW `op [rip+disp], reg` for add/sub/and/or/xor,
@@ -1855,7 +2004,7 @@ impl X86DecodedInstruction {
     /// (see [`Self::arith_mr_reg`]) or another mnemonic. For VM RIP_ARITH_MR
     /// (reg form).
     pub fn rip_arith_mr_reg(&self) -> Option<(AluOp, Width, u64, u8, bool)> {
-        let kind = AluOp::of(self.instr.mnemonic())?;
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2
             || self.instr.op0_kind() != OpKind::Memory
             || self.instr.op1_kind() != OpKind::Register
@@ -1878,7 +2027,7 @@ impl X86DecodedInstruction {
     /// imm, locked)`; `imm` as in [`Self::arith_mr_imm`], `locked` as in
     /// [`Self::rip_arith_mr_reg`]. For VM RIP_ARITH_MR (imm form).
     pub fn rip_arith_mr_imm(&self) -> Option<(AluOp, Width, u64, u32, bool)> {
-        let kind = AluOp::of(self.instr.mnemonic())?;
+        let kind = AluOp::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 2 || self.instr.op0_kind() != OpKind::Memory {
             return None;
         }
@@ -2098,7 +2247,11 @@ impl X86DecodedInstruction {
             return None;
         }
         let rd = self.instr.op0_register();
-        if matches!(rd, Register::AH | Register::CH | Register::DH | Register::BH) || !rd.is_gpr8() {
+        if matches!(
+            rd,
+            Register::AH | Register::CH | Register::DH | Register::BH
+        ) || !rd.is_gpr8()
+        {
             return None;
         }
         gpr64_index(rd).map(|i| (cc, i))
@@ -2226,7 +2379,7 @@ impl X86DecodedInstruction {
     /// `inc`/`dec r32`/`r64` → `(kind, is64, rd)`. Both set
     /// every arithmetic flag except CF, which they leave unchanged. For VM INC_DEC.
     pub fn inc_dec_rr(&self) -> Option<(IncDec, bool, u8)> {
-        let kind = IncDec::of(self.instr.mnemonic())?;
+        let kind = IncDec::of_iced(self.instr.mnemonic())?;
         if self.instr.op_count() != 1 || self.instr.op0_kind() != OpKind::Register {
             return None;
         }
@@ -2246,7 +2399,7 @@ impl X86DecodedInstruction {
         if self.instr.has_lock_prefix() {
             return None;
         }
-        let kind = IncDec::of(self.instr.mnemonic())?;
+        let kind = IncDec::of_iced(self.instr.mnemonic())?;
         self.one_mem_operand().map(|(w, mem)| (kind, w, mem))
     }
 
@@ -2258,7 +2411,7 @@ impl X86DecodedInstruction {
         if !self.instr.has_lock_prefix() {
             return None;
         }
-        let kind = IncDec::of(self.instr.mnemonic())?;
+        let kind = IncDec::of_iced(self.instr.mnemonic())?;
         self.one_mem_operand().map(|(w, mem)| (kind, w, mem))
     }
 
@@ -2314,8 +2467,11 @@ impl X86DecodedInstruction {
         }
         if !matches!(
             self.instr.op1_kind(),
-            OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate8to64
-                | OpKind::Immediate32 | OpKind::Immediate32to64
+            OpKind::Immediate8
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32
+                | OpKind::Immediate32to64
         ) {
             return None;
         }
@@ -2330,7 +2486,10 @@ impl X86DecodedInstruction {
         }
         matches!(
             self.instr.op0_kind(),
-            OpKind::Immediate8 | OpKind::Immediate8to64 | OpKind::Immediate32 | OpKind::Immediate32to64
+            OpKind::Immediate8
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32
+                | OpKind::Immediate32to64
         )
         .then(|| self.instr.immediate(0) as u32)
     }
@@ -2637,6 +2796,181 @@ impl X86DecodedInstruction {
     }
 }
 
+fn x86_first_immediate(instr: &Instruction) -> Option<ImmediateOperand> {
+    for operand_index in 0..instr.op_count() {
+        let (encoded_width, signedness) = match instr.op_kind(operand_index) {
+            OpKind::Immediate8 | OpKind::Immediate8_2nd => (8, Signedness::Unknown),
+            OpKind::Immediate16 => (16, Signedness::Unknown),
+            OpKind::Immediate32 => (32, Signedness::Unknown),
+            OpKind::Immediate64 => (64, Signedness::Unknown),
+            OpKind::Immediate8to16 | OpKind::Immediate8to32 | OpKind::Immediate8to64 => {
+                (8, Signedness::Signed)
+            }
+            OpKind::Immediate32to64 => (32, Signedness::Signed),
+            _ => continue,
+        };
+        let raw = instr.immediate(operand_index);
+        let value = match signedness {
+            Signedness::Signed => raw as i64 as i128,
+            _ => raw as i128,
+        };
+        return Some(ImmediateOperand {
+            operand_index: operand_index as usize,
+            value,
+            encoded_width: Some(encoded_width),
+            signedness,
+            shift: 0,
+        });
+    }
+    None
+}
+
+fn access_mode_pair(access: OpAccess) -> RegisterAccess {
+    let mode = |read, write| RegisterAccess { read, write };
+    match access {
+        OpAccess::None | OpAccess::NoMemAccess => RegisterAccess::NONE,
+        OpAccess::Read => RegisterAccess::READ,
+        OpAccess::CondRead => mode(AccessMode::Conditional, AccessMode::None),
+        OpAccess::Write => RegisterAccess::WRITE,
+        OpAccess::CondWrite => mode(AccessMode::None, AccessMode::Conditional),
+        OpAccess::ReadWrite => RegisterAccess::READ_WRITE,
+        OpAccess::ReadCondWrite => mode(AccessMode::Definite, AccessMode::Conditional),
+    }
+}
+
+fn machine_register(register: Register) -> MachineRegister {
+    let class = if register.is_gpr() {
+        MachineRegisterClass::GeneralPurpose
+    } else if register.is_vector_register() {
+        MachineRegisterClass::Vector
+    } else if register.is_k() {
+        MachineRegisterClass::Mask
+    } else if register.is_segment_register() {
+        MachineRegisterClass::Segment
+    } else if register.is_cr() {
+        MachineRegisterClass::Control
+    } else if register.is_dr() {
+        MachineRegisterClass::Debug
+    } else if register.is_tr() {
+        MachineRegisterClass::Test
+    } else if register.is_st() {
+        MachineRegisterClass::X87
+    } else if register.is_mm() {
+        MachineRegisterClass::Mmx
+    } else if register.is_bnd() {
+        MachineRegisterClass::Bound
+    } else if register.is_tmm() {
+        MachineRegisterClass::Tile
+    } else if register.is_ip() {
+        MachineRegisterClass::System
+    } else {
+        MachineRegisterClass::Other
+    };
+    MachineRegister {
+        class,
+        index: register.number() as u8,
+        width_bits: (register.size() * 8) as u16,
+        name: format!("{register:?}").to_ascii_lowercase(),
+    }
+}
+
+fn explicit_use(
+    register: Register,
+    operand_index: usize,
+    role: ExplicitRegisterRole,
+    access: RegisterAccess,
+) -> ExplicitRegisterUse {
+    ExplicitRegisterUse {
+        register: machine_register(register),
+        operand_index,
+        role,
+        access,
+    }
+}
+
+fn x86_explicit_register_uses(instr: &Instruction) -> Vec<ExplicitRegisterUse> {
+    let mut factory = InstructionInfoFactory::new();
+    let info = factory.info(instr);
+    let mut out = Vec::new();
+
+    for operand in 0..instr.op_count() {
+        let operand_index = operand as usize;
+        match instr.op_kind(operand) {
+            OpKind::Register => out.push(explicit_use(
+                instr.op_register(operand),
+                operand_index,
+                ExplicitRegisterRole::Operand,
+                access_mode_pair(info.op_access(operand)),
+            )),
+            OpKind::Memory => {
+                // Base and index registers are always read to form the effective
+                // address, including for LEA/prefetch forms whose memory access
+                // itself is NoMemAccess.
+                for (register, role) in [
+                    (instr.memory_base(), ExplicitRegisterRole::MemoryBase),
+                    (instr.memory_index(), ExplicitRegisterRole::MemoryIndex),
+                ] {
+                    if register != Register::None {
+                        out.push(explicit_use(
+                            register,
+                            operand_index,
+                            role,
+                            RegisterAccess::READ,
+                        ));
+                    }
+                }
+                // Only an encoded override is explicit. The default ds/ss segment
+                // is architectural context, not a spelled register operand.
+                let segment = instr.segment_prefix();
+                if segment != Register::None {
+                    out.push(explicit_use(
+                        segment,
+                        operand_index,
+                        ExplicitRegisterRole::Segment,
+                        RegisterAccess::READ,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+impl DecodedInstructionView for X86DecodedInstruction {
+    fn encoding(&self) -> InstructionEncoding {
+        match self.bitness {
+            Bitness::Bits32 => InstructionEncoding::X86_32,
+            Bitness::Bits64 => InstructionEncoding::X86_64,
+        }
+    }
+
+    fn encoded_bytes(&self) -> EncodedBytes {
+        self.encoded_bytes()
+    }
+
+    fn mnemonic(&self) -> Cow<'static, str> {
+        // iced's `Mnemonic` Debug spelling is the mnemonic in CamelCase
+        // (`Mov`, `Cmovne`, `Movsb`); lower-casing gives the Intel spelling
+        // without prefixes such as `rep`/`lock`.
+        Cow::Owned(format!("{:?}", self.instr.mnemonic()).to_ascii_lowercase())
+    }
+
+    fn first_immediate(&self) -> Option<ImmediateOperand> {
+        self.first_immediate()
+    }
+
+    fn explicit_register_uses(&self) -> Vec<ExplicitRegisterUse> {
+        self.explicit_register_uses()
+    }
+
+    fn render(&self, options: RenderOptions) -> Option<String> {
+        match options.dialect {
+            RenderDialect::Canonical | RenderDialect::Intel => Some(self.format_intel()),
+        }
+    }
+}
+
 /// A register-to-register binary operation recognized by
 /// [`X86DecodedInstruction::binary_rr`]. `Mov` writes `rd = rs`; the rest are
 /// read-modify-write `rd = rd op rs`. Variants are the mnemonics.
@@ -2728,13 +3062,20 @@ fn xmm_index(reg: Register) -> Option<u8> {
 fn fp_arith_kind(m: iced_x86::Mnemonic) -> Option<(u8, bool)> {
     use iced_x86::Mnemonic::*;
     Some(match m {
-        Addsd => (0, true), Addss => (0, false),
-        Subsd => (1, true), Subss => (1, false),
-        Mulsd => (2, true), Mulss => (2, false),
-        Divsd => (3, true), Divss => (3, false),
-        Minsd => (4, true), Minss => (4, false),
-        Maxsd => (5, true), Maxss => (5, false),
-        Sqrtsd => (6, true), Sqrtss => (6, false),
+        Addsd => (0, true),
+        Addss => (0, false),
+        Subsd => (1, true),
+        Subss => (1, false),
+        Mulsd => (2, true),
+        Mulss => (2, false),
+        Divsd => (3, true),
+        Divss => (3, false),
+        Minsd => (4, true),
+        Minss => (4, false),
+        Maxsd => (5, true),
+        Maxss => (5, false),
+        Sqrtsd => (6, true),
+        Sqrtss => (6, false),
         _ => return None,
     })
 }
@@ -2743,8 +3084,10 @@ fn fp_arith_kind(m: iced_x86::Mnemonic) -> Option<(u8, bool)> {
 fn fp_cmp_kind(m: iced_x86::Mnemonic) -> Option<(bool, bool)> {
     use iced_x86::Mnemonic::*;
     Some(match m {
-        Comisd => (false, true), Ucomisd => (true, true),
-        Comiss => (false, false), Ucomiss => (true, false),
+        Comisd => (false, true),
+        Ucomisd => (true, true),
+        Comiss => (false, false),
+        Ucomiss => (true, false),
         _ => return None,
     })
 }
@@ -2770,7 +3113,10 @@ fn byte_alu_kind(m: iced_x86::Mnemonic) -> Option<u8> {
 /// `None` for a legacy high-byte reg (ah/ch/dh/bh) or a non-GPR. Shared by the
 /// width-aware cmp/test-vs-memory projections.
 fn gpr_size_log2(reg: Register) -> Option<u8> {
-    if matches!(reg, Register::AH | Register::CH | Register::DH | Register::BH) {
+    if matches!(
+        reg,
+        Register::AH | Register::CH | Register::DH | Register::BH
+    ) {
         return None;
     }
     if reg.is_gpr8() {
@@ -2789,7 +3135,11 @@ fn gpr_size_log2(reg: Register) -> Option<u8> {
 /// A LOW-byte GPR (al/bl/.../sil/dil/r8b..r15b) → its 0..15 index; `None` for a
 /// legacy high-byte reg (ah/ch/dh/bh — different bit position) or a non-gpr8.
 fn low_gpr8(reg: Register) -> Option<u8> {
-    if matches!(reg, Register::AH | Register::CH | Register::DH | Register::BH) || !reg.is_gpr8() {
+    if matches!(
+        reg,
+        Register::AH | Register::CH | Register::DH | Register::BH
+    ) || !reg.is_gpr8()
+    {
         return None;
     }
     gpr64_index(reg)
@@ -2852,15 +3202,24 @@ mod effects_tests {
     use super::*;
 
     fn mem(base: Option<u8>, index: Option<u8>, scale_log2: u8, disp: u32) -> MemOperand {
-        MemOperand { base, index, scale_log2, disp }
+        MemOperand {
+            base,
+            index,
+            scale_log2,
+            disp,
+        }
     }
 
     fn decode(bytes: &[u8]) -> X86DecodedInstruction {
-        disassemble_bytes(0x1000, bytes, Bitness::Bits64).unwrap().remove(0)
+        disassemble_bytes(0x1000, bytes, Bitness::Bits64)
+            .unwrap()
+            .remove(0)
     }
 
     fn decode32(bytes: &[u8]) -> X86DecodedInstruction {
-        disassemble_bytes(0x1000, bytes, Bitness::Bits32).unwrap().remove(0)
+        disassemble_bytes(0x1000, bytes, Bitness::Bits32)
+            .unwrap()
+            .remove(0)
     }
 
     #[test]
@@ -2897,7 +3256,10 @@ mod effects_tests {
         );
 
         // Rejections. sub [rip+0x10], ah: high-byte register.
-        assert_eq!(decode(&[0x28, 0x25, 0x10, 0, 0, 0]).rip_arith_mr_reg(), None);
+        assert_eq!(
+            decode(&[0x28, 0x25, 0x10, 0, 0, 0]).rip_arith_mr_reg(),
+            None
+        );
         // add [rcx+8], eax / add dword [rcx+8], 1: not RIP-relative.
         assert_eq!(decode(&[0x01, 0x41, 0x08]).rip_arith_mr_reg(), None);
         assert_eq!(decode(&[0x83, 0x41, 0x08, 0x01]).rip_arith_mr_imm(), None);
@@ -2906,11 +3268,23 @@ mod effects_tests {
         assert_eq!(load.rip_arith_mr_reg(), None);
         assert_eq!(load.rip_arith_mr_imm(), None);
         // adc / cmp against [rip+0x10]: not one of the five ALU ops.
-        assert_eq!(decode(&[0x11, 0x05, 0x10, 0, 0, 0]).rip_arith_mr_reg(), None);
-        assert_eq!(decode(&[0x39, 0x05, 0x10, 0, 0, 0]).rip_arith_mr_reg(), None);
+        assert_eq!(
+            decode(&[0x11, 0x05, 0x10, 0, 0, 0]).rip_arith_mr_reg(),
+            None
+        );
+        assert_eq!(
+            decode(&[0x39, 0x05, 0x10, 0, 0, 0]).rip_arith_mr_reg(),
+            None
+        );
         // The register form doesn't claim an immediate form and vice versa.
-        assert_eq!(decode(&[0x01, 0x0d, 0x10, 0, 0, 0]).rip_arith_mr_imm(), None);
-        assert_eq!(decode(&[0x80, 0x05, 0x10, 0, 0, 0, 0x05]).rip_arith_mr_reg(), None);
+        assert_eq!(
+            decode(&[0x01, 0x0d, 0x10, 0, 0, 0]).rip_arith_mr_imm(),
+            None
+        );
+        assert_eq!(
+            decode(&[0x80, 0x05, 0x10, 0, 0, 0, 0x05]).rip_arith_mr_reg(),
+            None
+        );
     }
 
     // The shapes reported missing on a real MSVC binary, one assertion each.
@@ -2922,11 +3296,20 @@ mod effects_tests {
             Some((true, Width::B, 0x1017, 4))
         );
         // mov byte [rip+0x10], al (88 05 ..) len 6.
-        assert_eq!(decode(&[0x88, 0x05, 0x10, 0, 0, 0]).rip_store(), Some((0x1016, 0, Width::B)));
+        assert_eq!(
+            decode(&[0x88, 0x05, 0x10, 0, 0, 0]).rip_store(),
+            Some((0x1016, 0, Width::B))
+        );
         // mov word [rip+0x10], ax (66 89 05 ..) len 7.
-        assert_eq!(decode(&[0x66, 0x89, 0x05, 0x10, 0, 0, 0]).rip_store(), Some((0x1017, 0, Width::W)));
+        assert_eq!(
+            decode(&[0x66, 0x89, 0x05, 0x10, 0, 0, 0]).rip_store(),
+            Some((0x1017, 0, Width::W))
+        );
         // mov byte [rip+0x10], 1 (c6 05 .. 01) len 7.
-        assert_eq!(decode(&[0xc6, 0x05, 0x10, 0, 0, 0, 0x01]).rip_store_imm(), Some((Width::B, 0x1017, 1)));
+        assert_eq!(
+            decode(&[0xc6, 0x05, 0x10, 0, 0, 0, 0x01]).rip_store_imm(),
+            Some((Width::B, 0x1017, 1))
+        );
         // mov word [rip+0x10], 0x1234 (66 c7 05 .. 34 12) len 9.
         assert_eq!(
             decode(&[0x66, 0xc7, 0x05, 0x10, 0, 0, 0, 0x34, 0x12]).rip_store_imm(),
@@ -2953,7 +3336,10 @@ mod effects_tests {
             Some((AluOp::Add, Width::W, mem(Some(1), None, 0, 0), 0x100))
         );
         // xor [rcx], dl (30 11) -> byte reg form.
-        assert_eq!(decode(&[0x30, 0x11]).arith_mr_reg(), Some((AluOp::Xor, Width::B, mem(Some(1), None, 0, 0), 2)));
+        assert_eq!(
+            decode(&[0x30, 0x11]).arith_mr_reg(),
+            Some((AluOp::Xor, Width::B, mem(Some(1), None, 0, 0), 2))
+        );
         // xor [rcx], dh (30 31) -> high-byte register rejected.
         assert_eq!(decode(&[0x30, 0x31]).arith_mr_reg(), None);
         // lock or byte [rcx], 1 (f0 80 09 01) -> atomic only.
@@ -2965,19 +3351,32 @@ mod effects_tests {
         // neg dword [rbp-8] (f7 5d f8) -> disp is sign-extended.
         assert_eq!(
             decode(&[0xf7, 0x5d, 0xf8]).unary_mem(),
-            Some((UnaryOp::Neg, Width::D, mem(Some(5), None, 0, (-8i32) as u32)))
+            Some((
+                UnaryOp::Neg,
+                Width::D,
+                mem(Some(5), None, 0, (-8i32) as u32)
+            ))
         );
         // not qword [rax] (48 f7 10).
-        assert_eq!(decode(&[0x48, 0xf7, 0x10]).unary_mem(), Some((UnaryOp::Not, Width::Q, mem(Some(0), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x48, 0xf7, 0x10]).unary_mem(),
+            Some((UnaryOp::Not, Width::Q, mem(Some(0), None, 0, 0)))
+        );
         // lock not byte [rax] (f0 f6 10) must stay atomic.
         assert_eq!(decode(&[0xf0, 0xf6, 0x10]).unary_mem(), None);
         // neg eax is the register matcher's.
         assert_eq!(decode(&[0xf7, 0xd8]).unary_mem(), None);
         // inc dword [rcx] (ff 01).
-        assert_eq!(decode(&[0xff, 0x01]).inc_dec_mem(), Some((IncDec::Inc, Width::D, mem(Some(1), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xff, 0x01]).inc_dec_mem(),
+            Some((IncDec::Inc, Width::D, mem(Some(1), None, 0, 0)))
+        );
         assert_eq!(decode(&[0xff, 0x01]).atomic_inc_dec_mem(), None);
         // lock dec dword [rcx] (f0 ff 09).
-        assert_eq!(decode(&[0xf0, 0xff, 0x09]).atomic_inc_dec_mem(), Some((IncDec::Dec, Width::D, mem(Some(1), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xf0, 0xff, 0x09]).atomic_inc_dec_mem(),
+            Some((IncDec::Dec, Width::D, mem(Some(1), None, 0, 0)))
+        );
         assert_eq!(decode(&[0xf0, 0xff, 0x09]).inc_dec_mem(), None);
         // inc word [rcx+rdx*2+4] (66 ff 44 51 04).
         assert_eq!(
@@ -2985,13 +3384,25 @@ mod effects_tests {
             Some((IncDec::Inc, Width::W, mem(Some(1), Some(2), 1, 4)))
         );
         // inc/dec register forms.
-        assert_eq!(decode(&[0xff, 0xc1]).inc_dec_rr(), Some((IncDec::Inc, false, 1))); // inc ecx
-        assert_eq!(decode(&[0x49, 0xff, 0xc8]).inc_dec_rr(), Some((IncDec::Dec, true, 8))); // dec r8
+        assert_eq!(
+            decode(&[0xff, 0xc1]).inc_dec_rr(),
+            Some((IncDec::Inc, false, 1))
+        ); // inc ecx
+        assert_eq!(
+            decode(&[0x49, 0xff, 0xc8]).inc_dec_rr(),
+            Some((IncDec::Dec, true, 8))
+        ); // dec r8
         assert_eq!(decode(&[0xfe, 0xc1]).inc_dec_rr(), None); // inc cl
         assert_eq!(decode(&[0xff, 0x01]).inc_dec_rr(), None); // memory form
-        // movnti [rcx], eax (0f c3 01) / movnti [rcx], rax (48 0f c3 01).
-        assert_eq!(decode(&[0x0f, 0xc3, 0x01]).store_parts(), Some((mem(Some(1), None, 0, 0), 0)));
-        assert_eq!(decode(&[0x48, 0x0f, 0xc3, 0x01]).store_parts64(), Some((mem(Some(1), None, 0, 0), 0)));
+                                                              // movnti [rcx], eax (0f c3 01) / movnti [rcx], rax (48 0f c3 01).
+        assert_eq!(
+            decode(&[0x0f, 0xc3, 0x01]).store_parts(),
+            Some((mem(Some(1), None, 0, 0), 0))
+        );
+        assert_eq!(
+            decode(&[0x48, 0x0f, 0xc3, 0x01]).store_parts64(),
+            Some((mem(Some(1), None, 0, 0), 0))
+        );
         assert_eq!(decode(&[0x0f, 0xc3, 0x01]).store_parts64(), None);
     }
 
@@ -2999,10 +3410,16 @@ mod effects_tests {
     fn mem_addr_rejects_non_linear_addresses() {
         // mov [rcx+rdx*8-0x10], eax (89 44 d1 f0) -> the plain case.
         let plain = decode(&[0x89, 0x44, 0xd1, 0xf0]);
-        assert_eq!(plain.mem_addr(), Some(mem(Some(1), Some(2), 3, (-0x10i32) as u32)));
+        assert_eq!(
+            plain.mem_addr(),
+            Some(mem(Some(1), Some(2), 3, (-0x10i32) as u32))
+        );
         assert_eq!(plain.rip_mem_target(), None);
         // mov eax, [0x28] absolute disp32 via SIB (8b 04 25 28 00 00 00).
-        assert_eq!(decode(&[0x8b, 0x04, 0x25, 0x28, 0, 0, 0]).mem_addr(), Some(mem(None, None, 0, 0x28)));
+        assert_eq!(
+            decode(&[0x8b, 0x04, 0x25, 0x28, 0, 0, 0]).mem_addr(),
+            Some(mem(None, None, 0, 0x28))
+        );
         // mov ecx, [rip+0] (8b 0d ..) -> RIP form only.
         let rip = decode(&[0x8b, 0x0d, 0, 0, 0, 0]);
         assert_eq!(rip.mem_addr(), None);
@@ -3012,15 +3429,24 @@ mod effects_tests {
         assert_eq!(decode(&[0x67, 0x89, 0x48, 0x04]).mem_addr(), None);
         assert_eq!(decode(&[0x67, 0x89, 0x48, 0x04]).store_parts(), None);
         // mov eax, [eip+0] (67 8b 05 ..) -> not a RIP target either.
-        assert_eq!(decode(&[0x67, 0x8b, 0x05, 0, 0, 0, 0]).rip_mem_target(), None);
+        assert_eq!(
+            decode(&[0x67, 0x8b, 0x05, 0, 0, 0, 0]).rip_mem_target(),
+            None
+        );
         // mov eax, [moffs64 0x1122334455667788] (a1 ..): doesn't fit a 32-bit disp.
         let moffs = decode(&[0xa1, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
         assert_eq!(moffs.mem_addr(), None);
         assert_eq!(moffs.load_parts(), None);
         // mov eax, fs:[0x28] (64 8b 04 25 28..) -> segment, not plain.
-        assert_eq!(decode(&[0x64, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0]).mem_addr(), None);
+        assert_eq!(
+            decode(&[0x64, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0]).mem_addr(),
+            None
+        );
         // vpgatherdd xmm0, [rax+xmm1*4], xmm2 (c4 e2 69 90 04 88): VSIB index.
-        assert_eq!(decode(&[0xc4, 0xe2, 0x69, 0x90, 0x04, 0x88]).mem_addr(), None);
+        assert_eq!(
+            decode(&[0xc4, 0xe2, 0x69, 0x90, 0x04, 0x88]).mem_addr(),
+            None
+        );
         // add eax, ecx has no memory operand.
         assert_eq!(decode(&[0x01, 0xc8]).mem_addr(), None);
         // 32-bit code: mov [ecx+eax*4+0x80000000], edx (89 94 81 00 00 00 80) keeps
@@ -3041,11 +3467,14 @@ mod effects_tests {
         );
         assert_eq!([UnaryOp::Neg as u8, UnaryOp::Not as u8], [0, 1]);
         assert_eq!([IncDec::Inc as u8, IncDec::Dec as u8], [0, 1]);
-        assert_eq!([ShiftOp::Shl as u8, ShiftOp::Shr as u8, ShiftOp::Sar as u8], [0, 1, 2]);
+        assert_eq!(
+            [ShiftOp::Shl as u8, ShiftOp::Shr as u8, ShiftOp::Sar as u8],
+            [0, 1, 2]
+        );
         assert_eq!([CarryOp::Adc as u8, CarryOp::Sbb as u8], [0, 1]);
-        assert_eq!(AluOp::of(Mnemonic::Xor), Some(AluOp::Xor));
-        assert_eq!(AluOp::of(Mnemonic::Adc), None);
-        assert_eq!(IncDec::of(Mnemonic::Dec), Some(IncDec::Dec));
+        assert_eq!(AluOp::of_iced(Mnemonic::Xor), Some(AluOp::Xor));
+        assert_eq!(AluOp::of_iced(Mnemonic::Adc), None);
+        assert_eq!(IncDec::of_iced(Mnemonic::Dec), Some(IncDec::Dec));
         let m = mem(Some(1), Some(2), 3, (-0x10i32) as u32);
         assert_eq!((m.scale(), m.disp_i32()), (8, -0x10));
     }
@@ -3078,8 +3507,14 @@ mod effects_tests {
     fn partial_8bit_write_does_not_kill_parent() {
         // mov al, 1  (b0 01): writes AL only -> merges, so rax is read, not killed.
         let u = use_of(&decode(&[0xb0, 0x01]), 0).unwrap();
-        assert!(!u.writes_full, "8-bit write must not kill the 64-bit parent");
-        assert!(u.reads, "8-bit write merges, so the parent is effectively read");
+        assert!(
+            !u.writes_full,
+            "8-bit write must not kill the 64-bit parent"
+        );
+        assert!(
+            u.reads,
+            "8-bit write merges, so the parent is effectively read"
+        );
     }
 
     #[test]
@@ -3099,32 +3534,50 @@ mod effects_tests {
         assert!(use_of(&lea, 0).unwrap().writes_full, "lea writes rax");
         assert!(use_of(&lea, 7).unwrap().reads, "lea reads rdi");
         let (reads, defs) = lea.flag_effects();
-        assert_eq!((reads, defs), (0, 0), "lea must not read or define any flags");
+        assert_eq!(
+            (reads, defs),
+            (0, 0),
+            "lea must not read or define any flags"
+        );
     }
 
     #[test]
     fn add_defines_all_six_flags_but_inc_spares_cf() {
         // add rax, rbx (48 01 d8): defines all six arithmetic flags.
         let add = decode(&[0x48, 0x01, 0xd8]);
-        assert_eq!(add.flag_effects().1, flag_bits::ALL, "add defines all six flags");
+        assert_eq!(
+            add.flag_effects().1,
+            flag_bits::ALL,
+            "add defines all six flags"
+        );
         // inc rax (48 ff c0): defines OF/SF/ZF/AF/PF but NOT CF.
         let inc = decode(&[0x48, 0xff, 0xc0]);
         let defs = inc.flag_effects().1;
         assert_eq!(defs & flag_bits::CF, 0, "inc must not define CF");
-        assert_eq!(defs, flag_bits::ALL & !flag_bits::CF, "inc defines the other five");
+        assert_eq!(
+            defs,
+            flag_bits::ALL & !flag_bits::CF,
+            "inc defines the other five"
+        );
     }
 
     #[test]
     fn add_sub_imm_projection() {
         // add eax, 5  (83 c0 05): imm8 sign-extended -> (rax=0, 5, add).
-        assert_eq!(decode(&[0x83, 0xc0, 0x05]).add_sub_imm(), Some((0, 5, false)));
+        assert_eq!(
+            decode(&[0x83, 0xc0, 0x05]).add_sub_imm(),
+            Some((0, 5, false))
+        );
         // sub ecx, 0x1234 (81 e9 34 12 00 00): imm32 -> (rcx=1, 0x1234, sub).
         assert_eq!(
             decode(&[0x81, 0xe9, 0x34, 0x12, 0x00, 0x00]).add_sub_imm(),
             Some((1, 0x1234, true)),
         );
         // add r8d, 1 (41 83 c0 01): REX.B -> (r8=8, 1, add).
-        assert_eq!(decode(&[0x41, 0x83, 0xc0, 0x01]).add_sub_imm(), Some((8, 1, false)));
+        assert_eq!(
+            decode(&[0x41, 0x83, 0xc0, 0x01]).add_sub_imm(),
+            Some((8, 1, false))
+        );
         // add rax, 5 (48 83 c0 05): 64-bit -> excluded.
         assert_eq!(decode(&[0x48, 0x83, 0xc0, 0x05]).add_sub_imm(), None);
         // add eax, ecx (01 c8): register source, not an immediate -> None.
@@ -3155,7 +3608,10 @@ mod effects_tests {
             Some((false, Width::B, mem(Some(7), None, 0, 0), 0))
         );
         // test byte [rdi],1 (f6 07 01) -> test, byte.
-        assert_eq!(decode(&[0xf6, 0x07, 0x01]).cmp_mem_imm(), Some((true, Width::B, mem(Some(7), None, 0, 0), 1)));
+        assert_eq!(
+            decode(&[0xf6, 0x07, 0x01]).cmp_mem_imm(),
+            Some((true, Width::B, mem(Some(7), None, 0, 0), 1))
+        );
         // 32-bit register forms must not match the 64-bit projections.
         assert_eq!(decode(&[0x39, 0xd0]).cmp_rr64(), None); // cmp eax,edx
     }
@@ -3163,20 +3619,35 @@ mod effects_tests {
     #[test]
     fn data_ops_64bit_projections() {
         // mov rax,[rdi] (48 8b 07) -> LOAD64 rd=0 base=7.
-        assert_eq!(decode(&[0x48, 0x8b, 0x07]).load_parts64(), Some((0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x48, 0x8b, 0x07]).load_parts64(),
+            Some((0, mem(Some(7), None, 0, 0)))
+        );
         // mov [rdi],rax (48 89 07) -> STORE64.
-        assert_eq!(decode(&[0x48, 0x89, 0x07]).store_parts64(), Some((mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x48, 0x89, 0x07]).store_parts64(),
+            Some((mem(Some(7), None, 0, 0), 0))
+        );
         // lea rax,[rdi+8] (48 8d 47 08) -> LEA64.
-        assert_eq!(decode(&[0x48, 0x8d, 0x47, 0x08]).lea_parts64(), Some((0, mem(Some(7), None, 0, 8))));
+        assert_eq!(
+            decode(&[0x48, 0x8d, 0x47, 0x08]).lea_parts64(),
+            Some((0, mem(Some(7), None, 0, 8)))
+        );
         // imul rax,rsi (48 0f af c6) -> binary_rr64 Imul rd=0 rs=6.
-        assert_eq!(decode(&[0x48, 0x0f, 0xaf, 0xc6]).binary_rr64(), Some((X86RrOp::Imul, 0, 6)));
+        assert_eq!(
+            decode(&[0x48, 0x0f, 0xaf, 0xc6]).binary_rr64(),
+            Some((X86RrOp::Imul, 0, 6))
+        );
         // movabs rax,0x123456789 (48 b8 ..) -> MOV64_IMM.
         assert_eq!(
             decode(&[0x48, 0xb8, 0x89, 0x67, 0x45, 0x23, 0x01, 0x00, 0x00, 0x00]).mov_imm64(),
             Some((0, 0x1_2345_6789))
         );
         // mov rax,5 (48 c7 c0 05 00 00 00) -> sign-extended imm.
-        assert_eq!(decode(&[0x48, 0xc7, 0xc0, 0x05, 0x00, 0x00, 0x00]).mov_imm64(), Some((0, 5)));
+        assert_eq!(
+            decode(&[0x48, 0xc7, 0xc0, 0x05, 0x00, 0x00, 0x00]).mov_imm64(),
+            Some((0, 5))
+        );
         // 32-bit forms must NOT match the 64-bit projections.
         assert_eq!(decode(&[0x8b, 0x07]).load_parts64(), None); // mov eax,[rdi]
         assert_eq!(decode(&[0x48, 0x89, 0xf0]).binary_rr64(), None); // mov rax,rsi (use mov_rr64)
@@ -3189,7 +3660,10 @@ mod effects_tests {
         // test rax,rcx (48 85 c8) -> rr, 64-bit, a=0, b=1.
         assert_eq!(decode(&[0x48, 0x85, 0xc8]).test_rr(), Some((true, 0, 1)));
         // test eax,0x40 (a9 40 ..) -> ri, 32-bit, a=0, imm=0x40.
-        assert_eq!(decode(&[0xa9, 0x40, 0x00, 0x00, 0x00]).test_ri(), Some((false, 0, 0x40)));
+        assert_eq!(
+            decode(&[0xa9, 0x40, 0x00, 0x00, 0x00]).test_ri(),
+            Some((false, 0, 0x40))
+        );
         // cmp is not test.
         assert_eq!(decode(&[0x39, 0xc8]).test_rr(), None);
     }
@@ -3197,20 +3671,35 @@ mod effects_tests {
     #[test]
     fn alu_imm_shift_rmw_projections() {
         // and eax,0x12345 (25 ..) -> kind and(2), 32-bit, rd=0, imm.
-        assert_eq!(decode(&[0x25, 0x45, 0x23, 0x01, 0x00]).alu_imm(), Some((AluOp::And, false, 0, 0x12345)));
+        assert_eq!(
+            decode(&[0x25, 0x45, 0x23, 0x01, 0x00]).alu_imm(),
+            Some((AluOp::And, false, 0, 0x12345))
+        );
         // or rax,5 (48 83 c8 05) -> kind or(3), 64-bit, imm 5.
-        assert_eq!(decode(&[0x48, 0x83, 0xc8, 0x05]).alu_imm(), Some((AluOp::Or, true, 0, 5)));
+        assert_eq!(
+            decode(&[0x48, 0x83, 0xc8, 0x05]).alu_imm(),
+            Some((AluOp::Or, true, 0, 5))
+        );
         // add [rdi],esi (01 37) -> ARITH_MR reg, kind add(0), 32, base=7, reg=6.
-        assert_eq!(decode(&[0x01, 0x37]).arith_mr_reg(), Some((AluOp::Add, Width::D, mem(Some(7), None, 0, 0), 6)));
+        assert_eq!(
+            decode(&[0x01, 0x37]).arith_mr_reg(),
+            Some((AluOp::Add, Width::D, mem(Some(7), None, 0, 0), 6))
+        );
         // or dword[rdi],0x80 (81 0f 80 ..) -> ARITH_MR imm, kind or(3), base=7, imm 0x80.
         assert_eq!(
             decode(&[0x81, 0x0f, 0x80, 0x00, 0x00, 0x00]).arith_mr_imm(),
             Some((AluOp::Or, Width::D, mem(Some(7), None, 0, 0), 0x80))
         );
         // shl eax,cl (d3 e0) -> SHIFT kind shl(0), 32, is_cl.
-        assert_eq!(decode(&[0xd3, 0xe0]).shift_op(), Some((ShiftOp::Shl, false, true, 0, 0)));
+        assert_eq!(
+            decode(&[0xd3, 0xe0]).shift_op(),
+            Some((ShiftOp::Shl, false, true, 0, 0))
+        );
         // sar rax,5 (48 c1 f8 05) -> kind sar(2), 64, imm 5.
-        assert_eq!(decode(&[0x48, 0xc1, 0xf8, 0x05]).shift_op(), Some((ShiftOp::Sar, true, false, 0, 5)));
+        assert_eq!(
+            decode(&[0x48, 0xc1, 0xf8, 0x05]).shift_op(),
+            Some((ShiftOp::Sar, true, false, 0, 5))
+        );
         // add reg,imm is NOT alu_imm (only and/or/xor).
         assert_eq!(decode(&[0x83, 0xc0, 0x05]).alu_imm(), None);
     }
@@ -3218,11 +3707,20 @@ mod effects_tests {
     #[test]
     fn arith_rm_projection() {
         // add eax,[rdi] (03 07) -> kind add(0), 32-bit, reg=0, base=7.
-        assert_eq!(decode(&[0x03, 0x07]).arith_rm(), Some((AluOp::Add, false, 0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x03, 0x07]).arith_rm(),
+            Some((AluOp::Add, false, 0, mem(Some(7), None, 0, 0)))
+        );
         // xor eax,[rdi] (33 07) -> kind xor(4).
-        assert_eq!(decode(&[0x33, 0x07]).arith_rm(), Some((AluOp::Xor, false, 0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x33, 0x07]).arith_rm(),
+            Some((AluOp::Xor, false, 0, mem(Some(7), None, 0, 0)))
+        );
         // and rax,[rsi+8] (48 23 46 08) -> kind and(2), 64-bit, reg=0, base=6, disp 8.
-        assert_eq!(decode(&[0x48, 0x23, 0x46, 0x08]).arith_rm(), Some((AluOp::And, true, 0, mem(Some(6), None, 0, 8))));
+        assert_eq!(
+            decode(&[0x48, 0x23, 0x46, 0x08]).arith_rm(),
+            Some((AluOp::And, true, 0, mem(Some(6), None, 0, 8)))
+        );
         // add eax,ecx (01 c8) reg-reg -> not arith_rm.
         assert_eq!(decode(&[0x01, 0xc8]).arith_rm(), None);
     }
@@ -3253,11 +3751,20 @@ mod effects_tests {
         // cmp di,si (66 39 f7) -> NARROW16 kind=cmp(6), rd=7, rs=6.
         assert_eq!(decode(&[0x66, 0x39, 0xf7]).narrow16_rr(), Some((6, 7, 6)));
         // or ax,0x8000 (66 0d 00 80) -> kind=or(4), rd=0, imm=0x8000.
-        assert_eq!(decode(&[0x66, 0x0d, 0x00, 0x80]).narrow16_ri(), Some((4, 0, 0x8000)));
+        assert_eq!(
+            decode(&[0x66, 0x0d, 0x00, 0x80]).narrow16_ri(),
+            Some((4, 0, 0x8000))
+        );
         // mov ax,[rsi] (66 8b 06) -> LOAD16 rd=0, base=6.
-        assert_eq!(decode(&[0x66, 0x8b, 0x06]).load16(), Some((0, mem(Some(6), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x66, 0x8b, 0x06]).load16(),
+            Some((0, mem(Some(6), None, 0, 0)))
+        );
         // mov [rdi],ax (66 89 07) -> STORE16 base=7, rs=0.
-        assert_eq!(decode(&[0x66, 0x89, 0x07]).store16(), Some((mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x66, 0x89, 0x07]).store16(),
+            Some((mem(Some(7), None, 0, 0), 0))
+        );
         // 32-bit cmp is not a word op.
         assert_eq!(decode(&[0x39, 0xf7]).narrow16_rr(), None);
     }
@@ -3271,9 +3778,15 @@ mod effects_tests {
         // and al,0x0f (24 0f) -> kind=and(3), rd=0, imm=0x0f.
         assert_eq!(decode(&[0x24, 0x0f]).narrow8_ri(), Some((3, 0, 0x0f)));
         // mov al,[rsi] (8a 06) -> LOAD8 rd=0, base=6.
-        assert_eq!(decode(&[0x8a, 0x06]).load8(), Some((0, mem(Some(6), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x8a, 0x06]).load8(),
+            Some((0, mem(Some(6), None, 0, 0)))
+        );
         // mov [rdi],al (88 07) -> STORE8 base=7, rs=0.
-        assert_eq!(decode(&[0x88, 0x07]).store8(), Some((mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x88, 0x07]).store8(),
+            Some((mem(Some(7), None, 0, 0), 0))
+        );
         // high-byte reg rejected: cmp al,ah (38 e0).
         assert_eq!(decode(&[0x38, 0xe0]).narrow8_rr(), None);
         // a 32-bit op is not a byte op.
@@ -3283,9 +3796,15 @@ mod effects_tests {
     #[test]
     fn ext_projections() {
         // movsxd rdi,edi (48 63 ff) -> EXT_RR signed, dword, dst64, dst=7, src=7.
-        assert_eq!(decode(&[0x48, 0x63, 0xff]).ext_rr(), Some((true, 2, true, 7, 7)));
+        assert_eq!(
+            decode(&[0x48, 0x63, 0xff]).ext_rr(),
+            Some((true, 2, true, 7, 7))
+        );
         // movzx eax,cl (0f b6 c1) -> unsigned, byte, dst32, dst=0, src=1.
-        assert_eq!(decode(&[0x0f, 0xb6, 0xc1]).ext_rr(), Some((false, 0, false, 0, 1)));
+        assert_eq!(
+            decode(&[0x0f, 0xb6, 0xc1]).ext_rr(),
+            Some((false, 0, false, 0, 1))
+        );
         // movzx eax,byte[rdi] (0f b6 07) -> EXT_RM unsigned, byte, dst32, dst=0, base=7.
         assert_eq!(
             decode(&[0x0f, 0xb6, 0x07]).ext_rm(),
@@ -3303,13 +3822,25 @@ mod effects_tests {
     #[test]
     fn store_imm_and_mem_cmp_projections() {
         // mov dword[rdi],5 (c7 07 05 ..) -> STORE_IMM size_log2=2 (dword), base=7, imm=5.
-        assert_eq!(decode(&[0xc7, 0x07, 0x05, 0, 0, 0]).store_imm_mem(), Some((Width::D, mem(Some(7), None, 0, 0), 5)));
+        assert_eq!(
+            decode(&[0xc7, 0x07, 0x05, 0, 0, 0]).store_imm_mem(),
+            Some((Width::D, mem(Some(7), None, 0, 0), 5))
+        );
         // mov qword[rdi],0 (48 c7 07 ..) -> qword (size_log2=3).
-        assert_eq!(decode(&[0x48, 0xc7, 0x07, 0, 0, 0, 0]).store_imm_mem(), Some((Width::Q, mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x48, 0xc7, 0x07, 0, 0, 0, 0]).store_imm_mem(),
+            Some((Width::Q, mem(Some(7), None, 0, 0), 0))
+        );
         // mov byte[rdi],0x41 (c6 07 41) -> byte (size_log2=0).
-        assert_eq!(decode(&[0xc6, 0x07, 0x41]).store_imm_mem(), Some((Width::B, mem(Some(7), None, 0, 0), 0x41)));
+        assert_eq!(
+            decode(&[0xc6, 0x07, 0x41]).store_imm_mem(),
+            Some((Width::B, mem(Some(7), None, 0, 0), 0x41))
+        );
         // mov word[rdi],0x1234 (66 c7 07 34 12) -> word (size_log2=1).
-        assert_eq!(decode(&[0x66, 0xc7, 0x07, 0x34, 0x12]).store_imm_mem(), Some((Width::W, mem(Some(7), None, 0, 0), 0x1234)));
+        assert_eq!(
+            decode(&[0x66, 0xc7, 0x07, 0x34, 0x12]).store_imm_mem(),
+            Some((Width::W, mem(Some(7), None, 0, 0), 0x1234))
+        );
         // cmp [rdi],esi (39 37) -> CMP_MEM_REG mem_left, size_log2=2 (dword), base=7, reg=6.
         assert_eq!(
             decode(&[0x39, 0x37]).cmp_mem_reg(),
@@ -3326,19 +3857,34 @@ mod effects_tests {
             Some((false, Width::B, true, mem(Some(7), None, 0, 0), 6))
         );
         // mov [rip+0],imm (c7 05 .. dword) -> rip_store_imm (not store_imm_mem).
-        assert_eq!(decode(&[0xc7, 0x05, 0, 0, 0, 0, 0x07, 0, 0, 0]).store_imm_mem(), None);
+        assert_eq!(
+            decode(&[0xc7, 0x05, 0, 0, 0, 0, 0x07, 0, 0, 0]).store_imm_mem(),
+            None
+        );
     }
 
     #[test]
     fn rip_sse_projections() {
         // mulsd xmm0,[rip+0] (f2 0f 59 05 ..) len 8 -> arith kind mul(2), double, xd=0, tgt 0x1008.
-        assert_eq!(decode(&[0xf2, 0x0f, 0x59, 0x05, 0, 0, 0, 0]).sse_fp_arith_rip(), Some((2, true, 0, 0x1008)));
+        assert_eq!(
+            decode(&[0xf2, 0x0f, 0x59, 0x05, 0, 0, 0, 0]).sse_fp_arith_rip(),
+            Some((2, true, 0, 0x1008))
+        );
         // comisd xmm0,[rip+0] (66 0f 2f 05 ..) -> !unord, double, lhs=0, tgt 0x1008.
-        assert_eq!(decode(&[0x66, 0x0f, 0x2f, 0x05, 0, 0, 0, 0]).sse_fp_cmp_rip(), Some((false, true, 0, 0x1008)));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0x2f, 0x05, 0, 0, 0, 0]).sse_fp_cmp_rip(),
+            Some((false, true, 0, 0x1008))
+        );
         // movsd xmm0,[rip+0] (f2 0f 10 05 ..) -> is_q, to_xmm, xmm=0, tgt 0x1008.
-        assert_eq!(decode(&[0xf2, 0x0f, 0x10, 0x05, 0, 0, 0, 0]).sse_qmov_rip(), Some((true, true, 0, 0x1008)));
+        assert_eq!(
+            decode(&[0xf2, 0x0f, 0x10, 0x05, 0, 0, 0, 0]).sse_qmov_rip(),
+            Some((true, true, 0, 0x1008))
+        );
         // movaps xmm1,[rip+0] (0f 28 0d ..) len 7 -> xd=1, tgt 0x1007.
-        assert_eq!(decode(&[0x0f, 0x28, 0x0d, 0, 0, 0, 0]).sse_load_rip(), Some((1, 0x1007)));
+        assert_eq!(
+            decode(&[0x0f, 0x28, 0x0d, 0, 0, 0, 0]).sse_load_rip(),
+            Some((1, 0x1007))
+        );
         // a non-RIP movaps load is not sse_load_rip.
         assert_eq!(decode(&[0x0f, 0x28, 0x06]).sse_load_rip(), None);
     }
@@ -3346,19 +3892,40 @@ mod effects_tests {
     #[test]
     fn scalar_float_projections() {
         // addsd xmm0,xmm1 (f2 0f 58 c1) -> arith kind add(0), double, xd=0, xs=1.
-        assert_eq!(decode(&[0xf2, 0x0f, 0x58, 0xc1]).sse_fp_arith_rr(), Some((0, true, 0, 1)));
+        assert_eq!(
+            decode(&[0xf2, 0x0f, 0x58, 0xc1]).sse_fp_arith_rr(),
+            Some((0, true, 0, 1))
+        );
         // mulss xmm2,[rdi] (f3 0f 59 17) -> kind mul(2), single, xd=2, base=7.
-        assert_eq!(decode(&[0xf3, 0x0f, 0x59, 0x17]).sse_fp_arith_rm(), Some((2, false, 2, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xf3, 0x0f, 0x59, 0x17]).sse_fp_arith_rm(),
+            Some((2, false, 2, mem(Some(7), None, 0, 0)))
+        );
         // comisd xmm0,xmm1 (66 0f 2f c1) -> !unord, double, lhs=0, rhs=1.
-        assert_eq!(decode(&[0x66, 0x0f, 0x2f, 0xc1]).sse_fp_cmp_rr(), Some((false, true, 0, 1)));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0x2f, 0xc1]).sse_fp_cmp_rr(),
+            Some((false, true, 0, 1))
+        );
         // cvtsi2sd xmm0,rdi (f2 48 0f 2a c7) -> double, gpr64, xmm=0, gpr=7.
-        assert_eq!(decode(&[0xf2, 0x48, 0x0f, 0x2a, 0xc7]).sse_cvt_i2f_reg(), Some((true, true, 0, 7)));
+        assert_eq!(
+            decode(&[0xf2, 0x48, 0x0f, 0x2a, 0xc7]).sse_cvt_i2f_reg(),
+            Some((true, true, 0, 7))
+        );
         // cvttsd2si rax,xmm0 (f2 48 0f 2c c0) -> double, gpr64, truncate, gpr=0, xmm=0.
-        assert_eq!(decode(&[0xf2, 0x48, 0x0f, 0x2c, 0xc0]).sse_cvt_f2i(), Some((true, true, true, 0, 0)));
+        assert_eq!(
+            decode(&[0xf2, 0x48, 0x0f, 0x2c, 0xc0]).sse_cvt_f2i(),
+            Some((true, true, true, 0, 0))
+        );
         // cvtsd2ss xmm0,xmm1 (f2 0f 5a c1) -> sd2ss, xd=0, xs=1.
-        assert_eq!(decode(&[0xf2, 0x0f, 0x5a, 0xc1]).sse_cvt_ff(), Some((true, 0, 1)));
+        assert_eq!(
+            decode(&[0xf2, 0x0f, 0x5a, 0xc1]).sse_cvt_ff(),
+            Some((true, 0, 1))
+        );
         // movsd xmm1,xmm0 (f2 0f 10 c8) -> double reg move, xd=1, xs=0.
-        assert_eq!(decode(&[0xf2, 0x0f, 0x10, 0xc8]).sse_fp_movrr(), Some((true, 1, 0)));
+        assert_eq!(
+            decode(&[0xf2, 0x0f, 0x10, 0xc8]).sse_fp_movrr(),
+            Some((true, 1, 0))
+        );
         // movsd xmm0,[rdi] (f2 0f 10 07) is the MEM form (handled by sse_qmov_mem), not movrr.
         assert_eq!(decode(&[0xf2, 0x0f, 0x10, 0x07]).sse_fp_movrr(), None);
     }
@@ -3366,13 +3933,25 @@ mod effects_tests {
     #[test]
     fn sse_punpck_hlps_projections() {
         // punpcklqdq xmm0,xmm1 (66 0f 6c c1) -> kind qdq(0), xd=0, xs=1.
-        assert_eq!(decode(&[0x66, 0x0f, 0x6c, 0xc1]).sse_punpck_rr(), Some((0, 0, 1)));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0x6c, 0xc1]).sse_punpck_rr(),
+            Some((0, 0, 1))
+        );
         // punpckldq xmm2,[rdi] (66 0f 62 17) -> kind ldq(1), xd=2, base=7.
-        assert_eq!(decode(&[0x66, 0x0f, 0x62, 0x17]).sse_punpck_rm(), Some((1, 2, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0x62, 0x17]).sse_punpck_rm(),
+            Some((1, 2, mem(Some(7), None, 0, 0)))
+        );
         // movhps xmm0,[rsi] (0f 16 06) -> is_high, to_xmm, xmm=0, base=6.
-        assert_eq!(decode(&[0x0f, 0x16, 0x06]).sse_hlps(), Some((true, true, 0, mem(Some(6), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x0f, 0x16, 0x06]).sse_hlps(),
+            Some((true, true, 0, mem(Some(6), None, 0, 0)))
+        );
         // movlps [rdi],xmm1 (0f 13 0f) -> low, store, xmm=1, base=7.
-        assert_eq!(decode(&[0x0f, 0x13, 0x0f]).sse_hlps(), Some((false, false, 1, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x0f, 0x13, 0x0f]).sse_hlps(),
+            Some((false, false, 1, mem(Some(7), None, 0, 0)))
+        );
         // movhlps (0f 12 c1, reg-reg) is not movlps -> not sse_hlps.
         assert_eq!(decode(&[0x0f, 0x12, 0xc1]).sse_hlps(), None);
     }
@@ -3380,13 +3959,25 @@ mod effects_tests {
     #[test]
     fn sse_movq_reg_projections() {
         // movq xmm0,rdi (66 48 0f 6e c7) -> is_q, to_xmm, !other_xmm, xmm=0, gpr=7.
-        assert_eq!(decode(&[0x66, 0x48, 0x0f, 0x6e, 0xc7]).sse_qmov_reg(), Some((true, true, false, 0, 7)));
+        assert_eq!(
+            decode(&[0x66, 0x48, 0x0f, 0x6e, 0xc7]).sse_qmov_reg(),
+            Some((true, true, false, 0, 7))
+        );
         // movq rax,xmm0 (66 48 0f 7e c0) -> is_q, !to_xmm, xmm=0, gpr=0.
-        assert_eq!(decode(&[0x66, 0x48, 0x0f, 0x7e, 0xc0]).sse_qmov_reg(), Some((true, false, false, 0, 0)));
+        assert_eq!(
+            decode(&[0x66, 0x48, 0x0f, 0x7e, 0xc0]).sse_qmov_reg(),
+            Some((true, false, false, 0, 0))
+        );
         // movq xmm1,xmm0 (f3 0f 7e c8) -> is_q, to_xmm, other_is_xmm, xmm=1, src xmm=0.
-        assert_eq!(decode(&[0xf3, 0x0f, 0x7e, 0xc8]).sse_qmov_reg(), Some((true, true, true, 1, 0)));
+        assert_eq!(
+            decode(&[0xf3, 0x0f, 0x7e, 0xc8]).sse_qmov_reg(),
+            Some((true, true, true, 1, 0))
+        );
         // movd xmm2,eax (66 0f 6e d0) -> !is_q, to_xmm, xmm=2, gpr=0.
-        assert_eq!(decode(&[0x66, 0x0f, 0x6e, 0xd0]).sse_qmov_reg(), Some((false, true, false, 2, 0)));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0x6e, 0xd0]).sse_qmov_reg(),
+            Some((false, true, false, 2, 0))
+        );
         // movq xmm0,[rdi] (memory) is not the register form.
         assert_eq!(decode(&[0xf3, 0x0f, 0x7e, 0x07]).sse_qmov_reg(), None);
     }
@@ -3394,9 +3985,15 @@ mod effects_tests {
     #[test]
     fn sse_bulk_projections() {
         // movdqu xmm0,[rsi] (f3 0f 6f 06) -> sse_load xd=0, base=6.
-        assert_eq!(decode(&[0xf3, 0x0f, 0x6f, 0x06]).sse_load(), Some((0, mem(Some(6), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xf3, 0x0f, 0x6f, 0x06]).sse_load(),
+            Some((0, mem(Some(6), None, 0, 0)))
+        );
         // movups [rdi],xmm0 (0f 11 07) -> sse_store base=7, xs=0.
-        assert_eq!(decode(&[0x0f, 0x11, 0x07]).sse_store(), Some((mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x0f, 0x11, 0x07]).sse_store(),
+            Some((mem(Some(7), None, 0, 0), 0))
+        );
         // movaps xmm1,xmm0 (0f 28 c8) -> sse_mov_rr (1, 0).
         assert_eq!(decode(&[0x0f, 0x28, 0xc8]).sse_mov_rr(), Some((1, 0)));
         // pxor xmm0,xmm0 (66 0f ef c0) -> sse_zero 0.
@@ -3404,9 +4001,15 @@ mod effects_tests {
         // pcmpeqd xmm0,xmm0 (66 0f 76 c0) -> sse_ones 0.
         assert_eq!(decode(&[0x66, 0x0f, 0x76, 0xc0]).sse_ones(), Some(0));
         // movq xmm0,[rdi] (f3 0f 7e 07) -> sse_qmov is_q, to_xmm, xmm=0, base=7.
-        assert_eq!(decode(&[0xf3, 0x0f, 0x7e, 0x07]).sse_qmov_mem(), Some((true, true, 0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xf3, 0x0f, 0x7e, 0x07]).sse_qmov_mem(),
+            Some((true, true, 0, mem(Some(7), None, 0, 0)))
+        );
         // movq [rdi],xmm0 (66 0f d6 07) -> store direction.
-        assert_eq!(decode(&[0x66, 0x0f, 0xd6, 0x07]).sse_qmov_mem(), Some((true, false, 0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x66, 0x0f, 0xd6, 0x07]).sse_qmov_mem(),
+            Some((true, false, 0, mem(Some(7), None, 0, 0)))
+        );
         // pxor of two DISTINCT regs is not the zero idiom.
         assert_eq!(decode(&[0x66, 0x0f, 0xef, 0xc1]).sse_zero(), None); // pxor xmm0,xmm1
     }
@@ -3414,13 +4017,25 @@ mod effects_tests {
     #[test]
     fn imul3_and_shift1_projections() {
         // imul rax,rdi,0x12345 (48 69 c7 ..) -> is64, rd=0, rs=7, imm 0x12345.
-        assert_eq!(decode(&[0x48, 0x69, 0xc7, 0x45, 0x23, 0x01, 0x00]).imul_rri(), Some((true, 0, 7, 0x12345)));
+        assert_eq!(
+            decode(&[0x48, 0x69, 0xc7, 0x45, 0x23, 0x01, 0x00]).imul_rri(),
+            Some((true, 0, 7, 0x12345))
+        );
         // imul ecx,edx,5 (6b ca 05) -> 32-bit, rd=1, rs=2, imm 5.
-        assert_eq!(decode(&[0x6b, 0xca, 0x05]).imul_rri(), Some((false, 1, 2, 5)));
+        assert_eq!(
+            decode(&[0x6b, 0xca, 0x05]).imul_rri(),
+            Some((false, 1, 2, 5))
+        );
         // shr rax (48 d1 e8) -> shift_op kind shr(1), 64-bit, !cl, imm count 1.
-        assert_eq!(decode(&[0x48, 0xd1, 0xe8]).shift_op(), Some((ShiftOp::Shr, true, false, 0, 1)));
+        assert_eq!(
+            decode(&[0x48, 0xd1, 0xe8]).shift_op(),
+            Some((ShiftOp::Shr, true, false, 0, 1))
+        );
         // sar eax (d1 f8) -> kind sar(2), 32-bit, count 1.
-        assert_eq!(decode(&[0xd1, 0xf8]).shift_op(), Some((ShiftOp::Sar, false, false, 0, 1)));
+        assert_eq!(
+            decode(&[0xd1, 0xf8]).shift_op(),
+            Some((ShiftOp::Sar, false, false, 0, 1))
+        );
         // 2-operand imul is not imul_rri.
         assert_eq!(decode(&[0x48, 0x0f, 0xaf, 0xc1]).imul_rri(), None); // imul rax,rcx
     }
@@ -3428,11 +4043,20 @@ mod effects_tests {
     #[test]
     fn cmov_mem_and_ext_rip_projections() {
         // movzx eax,byte[rip+0] (0f b6 05 ..) len 7 -> ext_rip unsigned, size 0, dst32, target 0x1007.
-        assert_eq!(decode(&[0x0f, 0xb6, 0x05, 0, 0, 0, 0]).ext_rip(), Some((false, 0, false, 0, 0x1007)));
+        assert_eq!(
+            decode(&[0x0f, 0xb6, 0x05, 0, 0, 0, 0]).ext_rip(),
+            Some((false, 0, false, 0, 0x1007))
+        );
         // movsx rax,byte[rip+0] (48 0f be 05 ..) len 8 -> signed, dst64, target 0x1008.
-        assert_eq!(decode(&[0x48, 0x0f, 0xbe, 0x05, 0, 0, 0, 0]).ext_rip(), Some((true, 0, true, 0, 0x1008)));
+        assert_eq!(
+            decode(&[0x48, 0x0f, 0xbe, 0x05, 0, 0, 0, 0]).ext_rip(),
+            Some((true, 0, true, 0, 0x1008))
+        );
         // cmove rax,[rdi] (48 0f 44 07) -> cmov_mem cc=4, 64-bit, dst=0, base=7.
-        assert_eq!(decode(&[0x48, 0x0f, 0x44, 0x07]).cmov_mem(), Some((4, true, 0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x48, 0x0f, 0x44, 0x07]).cmov_mem(),
+            Some((4, true, 0, mem(Some(7), None, 0, 0)))
+        );
         // cmove eax,ecx (0f 44 c1) reg-reg -> not cmov_mem.
         assert_eq!(decode(&[0x0f, 0x44, 0xc1]).cmov_mem(), None);
         // a non-RIP movzx is not ext_rip.
@@ -3449,39 +4073,75 @@ mod effects_tests {
         // idiv ecx (f7 f9) -> div_reg signed, 32-bit, reg=1.
         assert_eq!(decode(&[0xf7, 0xf9]).div_reg(), Some((true, false, 1)));
         // div rcx (48 f7 f1) -> unsigned, 64-bit, reg=1.
-        assert_eq!(decode(&[0x48, 0xf7, 0xf1]).div_reg(), Some((false, true, 1)));
+        assert_eq!(
+            decode(&[0x48, 0xf7, 0xf1]).div_reg(),
+            Some((false, true, 1))
+        );
         // div dword[rdi] (f7 37) -> div_mem unsigned, 32-bit, base=7.
-        assert_eq!(decode(&[0xf7, 0x37]).div_mem(), Some((false, false, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0xf7, 0x37]).div_mem(),
+            Some((false, false, mem(Some(7), None, 0, 0)))
+        );
     }
 
     #[test]
     fn neg_adc_setccmem_push_projections() {
         // neg eax (f7 d8) -> unary kind neg(0), 32-bit, rd=0.
-        assert_eq!(decode(&[0xf7, 0xd8]).unary_rr(), Some((UnaryOp::Neg, false, 0)));
+        assert_eq!(
+            decode(&[0xf7, 0xd8]).unary_rr(),
+            Some((UnaryOp::Neg, false, 0))
+        );
         // not rax (48 f7 d0) -> kind not(1), 64-bit.
-        assert_eq!(decode(&[0x48, 0xf7, 0xd0]).unary_rr(), Some((UnaryOp::Not, true, 0)));
+        assert_eq!(
+            decode(&[0x48, 0xf7, 0xd0]).unary_rr(),
+            Some((UnaryOp::Not, true, 0))
+        );
         // adc edx,ecx (11 ca) -> kind adc(0), 32-bit, rd=2, rs=1.
-        assert_eq!(decode(&[0x11, 0xca]).adc_sbb_rr(), Some((CarryOp::Adc, false, 2, 1)));
+        assert_eq!(
+            decode(&[0x11, 0xca]).adc_sbb_rr(),
+            Some((CarryOp::Adc, false, 2, 1))
+        );
         // sbb rcx,rdx (48 19 d1) -> kind sbb(1), 64-bit, rd=1, rs=2.
-        assert_eq!(decode(&[0x48, 0x19, 0xd1]).adc_sbb_rr(), Some((CarryOp::Sbb, true, 1, 2)));
+        assert_eq!(
+            decode(&[0x48, 0x19, 0xd1]).adc_sbb_rr(),
+            Some((CarryOp::Sbb, true, 1, 2))
+        );
         // adc eax,5 (83 d0 05) -> imm form, kind adc(0), rd=0, imm=5.
-        assert_eq!(decode(&[0x83, 0xd0, 0x05]).adc_sbb_ri(), Some((CarryOp::Adc, false, 0, 5)));
+        assert_eq!(
+            decode(&[0x83, 0xd0, 0x05]).adc_sbb_ri(),
+            Some((CarryOp::Adc, false, 0, 5))
+        );
         // setl [rdi] (0f 9c 07) -> setcc_mem cc=0xc, base=7.
-        assert_eq!(decode(&[0x0f, 0x9c, 0x07]).setcc_mem(), Some((0xc, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x0f, 0x9c, 0x07]).setcc_mem(),
+            Some((0xc, mem(Some(7), None, 0, 0)))
+        );
         // push 0x42 (6a 42) -> push_imm.
         assert_eq!(decode(&[0x6a, 0x42]).push_imm(), Some(0x42));
         // push [rdi] (ff 37) -> push_mem base=7.
-        assert_eq!(decode(&[0xff, 0x37]).push_mem(), Some(mem(Some(7), None, 0, 0)));
+        assert_eq!(
+            decode(&[0xff, 0x37]).push_mem(),
+            Some(mem(Some(7), None, 0, 0))
+        );
     }
 
     #[test]
     fn locked_arith_projections() {
         // lock add [rdi],1 (f0 83 07 01) -> imm, kind add(0), 32-bit, base=7, imm=1.
-        assert_eq!(decode(&[0xf0, 0x83, 0x07, 0x01]).atomic_arith_imm(), Some((AluOp::Add, Width::D, mem(Some(7), None, 0, 0), 1)));
+        assert_eq!(
+            decode(&[0xf0, 0x83, 0x07, 0x01]).atomic_arith_imm(),
+            Some((AluOp::Add, Width::D, mem(Some(7), None, 0, 0), 1))
+        );
         // lock add [rdi],rsi (f0 48 01 37) -> reg, kind add(0), 64-bit, reg=6.
-        assert_eq!(decode(&[0xf0, 0x48, 0x01, 0x37]).atomic_arith_reg(), Some((AluOp::Add, Width::Q, mem(Some(7), None, 0, 0), 6)));
+        assert_eq!(
+            decode(&[0xf0, 0x48, 0x01, 0x37]).atomic_arith_reg(),
+            Some((AluOp::Add, Width::Q, mem(Some(7), None, 0, 0), 6))
+        );
         // lock or [rdi],esi (f0 09 37) -> reg, kind or(3), 32-bit, reg=6.
-        assert_eq!(decode(&[0xf0, 0x09, 0x37]).atomic_arith_reg(), Some((AluOp::Or, Width::D, mem(Some(7), None, 0, 0), 6)));
+        assert_eq!(
+            decode(&[0xf0, 0x09, 0x37]).atomic_arith_reg(),
+            Some((AluOp::Or, Width::D, mem(Some(7), None, 0, 0), 6))
+        );
         // a NON-locked add [rdi],esi (01 37) is not atomic_arith.
         assert_eq!(decode(&[0x01, 0x37]).atomic_arith_reg(), None);
     }
@@ -3489,13 +4149,25 @@ mod effects_tests {
     #[test]
     fn atomic_projections() {
         // lock xadd [rdi],eax (f0 0f c1 07) -> xadd 32-bit, base=7, reg=0.
-        assert_eq!(decode(&[0xf0, 0x0f, 0xc1, 0x07]).xadd_mem(), Some((Width::D, mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0xf0, 0x0f, 0xc1, 0x07]).xadd_mem(),
+            Some((Width::D, mem(Some(7), None, 0, 0), 0))
+        );
         // lock xadd [rdi],rax (f0 48 0f c1 07) -> 64-bit.
-        assert_eq!(decode(&[0xf0, 0x48, 0x0f, 0xc1, 0x07]).xadd_mem(), Some((Width::Q, mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0xf0, 0x48, 0x0f, 0xc1, 0x07]).xadd_mem(),
+            Some((Width::Q, mem(Some(7), None, 0, 0), 0))
+        );
         // lock cmpxchg [rdi],edx (f0 0f b1 17) -> cmpxchg, reg=2.
-        assert_eq!(decode(&[0xf0, 0x0f, 0xb1, 0x17]).cmpxchg_mem(), Some((Width::D, mem(Some(7), None, 0, 0), 2)));
+        assert_eq!(
+            decode(&[0xf0, 0x0f, 0xb1, 0x17]).cmpxchg_mem(),
+            Some((Width::D, mem(Some(7), None, 0, 0), 2))
+        );
         // xchg [rdi],eax (87 07) -> xchg, base=7, reg=0.
-        assert_eq!(decode(&[0x87, 0x07]).xchg_mem(), Some((Width::D, mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x87, 0x07]).xchg_mem(),
+            Some((Width::D, mem(Some(7), None, 0, 0), 0))
+        );
         // a `lock add [rdi],eax` (f0 01 07) must NOT be taken by the non-atomic ARITH_MR.
         assert_eq!(decode(&[0xf0, 0x01, 0x07]).arith_mr_reg(), None);
     }
@@ -3503,13 +4175,22 @@ mod effects_tests {
     #[test]
     fn indirect_tail_jmp_projections() {
         // jmp [rdi] (ff 27) -> tail_jmp_mem base=7, no index.
-        assert_eq!(decode(&[0xff, 0x27]).tail_jmp_mem(), Some(mem(Some(7), None, 0, 0)));
+        assert_eq!(
+            decode(&[0xff, 0x27]).tail_jmp_mem(),
+            Some(mem(Some(7), None, 0, 0))
+        );
         // jmp [rbx+0x10] (ff 63 10) -> base=3, disp 0x10 (vtable-slot tail call).
-        assert_eq!(decode(&[0xff, 0x63, 0x10]).tail_jmp_mem(), Some(mem(Some(3), None, 0, 0x10)));
+        assert_eq!(
+            decode(&[0xff, 0x63, 0x10]).tail_jmp_mem(),
+            Some(mem(Some(3), None, 0, 0x10))
+        );
         // jmp [rax+rcx*8] (ff 24 c8) -> INDEXED -> rejected (jump table, not a tail call).
         assert_eq!(decode(&[0xff, 0x24, 0xc8]).tail_jmp_mem(), None);
         // jmp [rip+0] (ff 25 ..) len 6 -> tail_jmp_rip target 0x1006.
-        assert_eq!(decode(&[0xff, 0x25, 0, 0, 0, 0]).tail_jmp_rip(), Some(0x1006));
+        assert_eq!(
+            decode(&[0xff, 0x25, 0, 0, 0, 0]).tail_jmp_rip(),
+            Some(0x1006)
+        );
         // jmp rax (ff e0) -> neither (register, not memory).
         assert_eq!(decode(&[0xff, 0xe0]).tail_jmp_mem(), None);
         assert_eq!(decode(&[0xff, 0xe0]).tail_jmp_rip(), None);
@@ -3520,9 +4201,15 @@ mod effects_tests {
         // call rax (ff d0) -> CALL_REG reg=0.
         assert_eq!(decode(&[0xff, 0xd0]).call_reg(), Some(0));
         // call [rdi] (ff 17) -> CALL_MEM base=7.
-        assert_eq!(decode(&[0xff, 0x17]).call_mem(), Some(mem(Some(7), None, 0, 0)));
+        assert_eq!(
+            decode(&[0xff, 0x17]).call_mem(),
+            Some(mem(Some(7), None, 0, 0))
+        );
         // call [rax+rcx*8+0x10] (ff 54 c8 10) -> CALL_MEM base=0, index=1, scale 3, disp 0x10.
-        assert_eq!(decode(&[0xff, 0x54, 0xc8, 0x10]).call_mem(), Some(mem(Some(0), Some(1), 3, 0x10)));
+        assert_eq!(
+            decode(&[0xff, 0x54, 0xc8, 0x10]).call_mem(),
+            Some(mem(Some(0), Some(1), 3, 0x10))
+        );
         // call [rip+0] (ff 15 ..) len 6 -> CALL_RIP target 0x1006.
         assert_eq!(decode(&[0xff, 0x15, 0, 0, 0, 0]).call_rip(), Some(0x1006));
         // a direct call is none of these.
@@ -3533,13 +4220,25 @@ mod effects_tests {
     #[test]
     fn rip_cmp_projections() {
         // cmp [rip+0],edi (39 3d ..) len 6 -> mem_left, target 0x1006, reg=7.
-        assert_eq!(decode(&[0x39, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(), Some((false, Width::D, true, 0x1006, 7)));
+        assert_eq!(
+            decode(&[0x39, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(),
+            Some((false, Width::D, true, 0x1006, 7))
+        );
         // cmp edi,[rip+0] (3b 3d ..) -> reg_left.
-        assert_eq!(decode(&[0x3b, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(), Some((false, Width::D, false, 0x1006, 7)));
+        assert_eq!(
+            decode(&[0x3b, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(),
+            Some((false, Width::D, false, 0x1006, 7))
+        );
         // cmp rdi,[rip+0] (48 3b 3d ..) len 7 -> 64-bit, target 0x1007.
-        assert_eq!(decode(&[0x48, 0x3b, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(), Some((false, Width::Q, false, 0x1007, 7)));
+        assert_eq!(
+            decode(&[0x48, 0x3b, 0x3d, 0, 0, 0, 0]).rip_cmp_reg(),
+            Some((false, Width::Q, false, 0x1007, 7))
+        );
         // cmp qword[rip+0],5 (48 83 3d .. 05) len 8 -> imm form, is64, target 0x1008, imm 5.
-        assert_eq!(decode(&[0x48, 0x83, 0x3d, 0, 0, 0, 0, 0x05]).rip_cmp_imm(), Some((false, Width::Q, 0x1008, 5)));
+        assert_eq!(
+            decode(&[0x48, 0x83, 0x3d, 0, 0, 0, 0, 0x05]).rip_cmp_imm(),
+            Some((false, Width::Q, 0x1008, 5))
+        );
         // a non-RIP cmp is not a rip_cmp.
         assert_eq!(decode(&[0x39, 0xc8]).rip_cmp_reg(), None);
     }
@@ -3547,13 +4246,25 @@ mod effects_tests {
     #[test]
     fn rip_relative_projections() {
         // Decoded at base 0x1000. mov eax,[rip+0] (8b 05 ..) len 6 -> target 0x1006.
-        assert_eq!(decode(&[0x8b, 0x05, 0, 0, 0, 0]).rip_load(), Some((0, 0x1006, Width::D)));
+        assert_eq!(
+            decode(&[0x8b, 0x05, 0, 0, 0, 0]).rip_load(),
+            Some((0, 0x1006, Width::D))
+        );
         // mov rax,[rip+0] (48 8b 05 ..) len 7 -> target 0x1007, is64.
-        assert_eq!(decode(&[0x48, 0x8b, 0x05, 0, 0, 0, 0]).rip_load(), Some((0, 0x1007, Width::Q)));
+        assert_eq!(
+            decode(&[0x48, 0x8b, 0x05, 0, 0, 0, 0]).rip_load(),
+            Some((0, 0x1007, Width::Q))
+        );
         // lea rax,[rip+0] (48 8d 05 ..) len 7 -> target 0x1007.
-        assert_eq!(decode(&[0x48, 0x8d, 0x05, 0, 0, 0, 0]).rip_lea(), Some((0, 0x1007)));
+        assert_eq!(
+            decode(&[0x48, 0x8d, 0x05, 0, 0, 0, 0]).rip_lea(),
+            Some((0, 0x1007))
+        );
         // mov [rip+0],rax (48 89 05 ..) len 7 -> target 0x1007, is64.
-        assert_eq!(decode(&[0x48, 0x89, 0x05, 0, 0, 0, 0]).rip_store(), Some((0x1007, 0, Width::Q)));
+        assert_eq!(
+            decode(&[0x48, 0x89, 0x05, 0, 0, 0, 0]).rip_store(),
+            Some((0x1007, 0, Width::Q))
+        );
         // A non-RIP load must not match rip_load.
         assert_eq!(decode(&[0x8b, 0x07]).rip_load(), None); // mov eax,[rdi]
     }
@@ -3561,7 +4272,10 @@ mod effects_tests {
     #[test]
     fn call_target_projection() {
         // call rel32=0 (e8 00 00 00 00) at 0x1000 -> target 0x1005.
-        assert_eq!(decode(&[0xe8, 0x00, 0x00, 0x00, 0x00]).call_target(), Some(0x1005));
+        assert_eq!(
+            decode(&[0xe8, 0x00, 0x00, 0x00, 0x00]).call_target(),
+            Some(0x1005)
+        );
         // call rax (ff d0): indirect -> None.
         assert_eq!(decode(&[0xff, 0xd0]).call_target(), None);
         // jmp (e9 ...): not a call.
@@ -3576,15 +4290,24 @@ mod effects_tests {
         // mov rbp,rsp (48 89 e5): rd=rbp(5), rs=rsp(4).
         assert_eq!(decode(&[0x48, 0x89, 0xe5]).mov_rr64(), Some((5, 4)));
         // sub rsp,0x10 (48 83 ec 10): rd=rsp(4), imm=0x10, is_sub.
-        assert_eq!(decode(&[0x48, 0x83, 0xec, 0x10]).add_sub_imm64(), Some((4, 0x10, true)));
+        assert_eq!(
+            decode(&[0x48, 0x83, 0xec, 0x10]).add_sub_imm64(),
+            Some((4, 0x10, true))
+        );
         // add rsp,0x10 (48 83 c4 10): not sub.
-        assert_eq!(decode(&[0x48, 0x83, 0xc4, 0x10]).add_sub_imm64(), Some((4, 0x10, false)));
+        assert_eq!(
+            decode(&[0x48, 0x83, 0xc4, 0x10]).add_sub_imm64(),
+            Some((4, 0x10, false))
+        );
         // leave (c9).
         assert!(decode(&[0xc9]).is_leave());
         // mov ebp,esp (89 e5): 32-bit -> not mov_rr64.
         assert_eq!(decode(&[0x89, 0xe5]).mov_rr64(), None);
         // segment-overridden load (mov rax, fs:0x28 = 64 48 8b 04 25 28 00 00 00) -> rejected.
-        assert_eq!(decode(&[0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00]).load_parts(), None);
+        assert_eq!(
+            decode(&[0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00]).load_parts(),
+            None
+        );
     }
 
     #[test]
@@ -3594,7 +4317,10 @@ mod effects_tests {
         // setg bl (0f 9f c3): cc=G(0xf), rd=3.
         assert_eq!(decode(&[0x0f, 0x9f, 0xc3]).setcc_parts(), Some((0xf, 3)));
         // sete dil (40 0f 94 c7): REX-required low byte of rdi -> rd=7.
-        assert_eq!(decode(&[0x40, 0x0f, 0x94, 0xc7]).setcc_parts(), Some((0x4, 7)));
+        assert_eq!(
+            decode(&[0x40, 0x0f, 0x94, 0xc7]).setcc_parts(),
+            Some((0x4, 7))
+        );
         // sete ah (0f 94 c4): legacy high byte -> None (different merge).
         assert_eq!(decode(&[0x0f, 0x94, 0xc4]).setcc_parts(), None);
     }
@@ -3612,11 +4338,20 @@ mod effects_tests {
     #[test]
     fn load_store_projections() {
         // mov eax,[rdi] (8b 07): rd=0, base=7, no index, disp 0.
-        assert_eq!(decode(&[0x8b, 0x07]).load_parts(), Some((0, mem(Some(7), None, 0, 0))));
+        assert_eq!(
+            decode(&[0x8b, 0x07]).load_parts(),
+            Some((0, mem(Some(7), None, 0, 0)))
+        );
         // mov eax,[rdi+rsi*4+8] (8b 44 b7 08): rd=0, base=7, index=6, ×4, +8.
-        assert_eq!(decode(&[0x8b, 0x44, 0xb7, 0x08]).load_parts(), Some((0, mem(Some(7), Some(6), 2, 8))));
+        assert_eq!(
+            decode(&[0x8b, 0x44, 0xb7, 0x08]).load_parts(),
+            Some((0, mem(Some(7), Some(6), 2, 8)))
+        );
         // mov [rdi],eax (89 07): base=7, no index, disp 0, rs=0.
-        assert_eq!(decode(&[0x89, 0x07]).store_parts(), Some((mem(Some(7), None, 0, 0), 0)));
+        assert_eq!(
+            decode(&[0x89, 0x07]).store_parts(),
+            Some((mem(Some(7), None, 0, 0), 0))
+        );
         // mov eax,[rip+0x10] (8b 05 ...): RIP-relative -> None (PIE global).
         assert_eq!(decode(&[0x8b, 0x05, 0x10, 0, 0, 0]).load_parts(), None);
         // mov eax,ecx (89 c8): register source, not a load/store.
@@ -3642,13 +4377,25 @@ mod effects_tests {
     #[test]
     fn binary_rr_projection() {
         // mov eax,ecx (89 c8): Mov rd=0 rs=1.
-        assert_eq!(decode(&[0x89, 0xc8]).binary_rr(), Some((X86RrOp::Mov, 0, 1)));
+        assert_eq!(
+            decode(&[0x89, 0xc8]).binary_rr(),
+            Some((X86RrOp::Mov, 0, 1))
+        );
         // add eax,ecx (01 c8): Add.
-        assert_eq!(decode(&[0x01, 0xc8]).binary_rr(), Some((X86RrOp::Add, 0, 1)));
+        assert_eq!(
+            decode(&[0x01, 0xc8]).binary_rr(),
+            Some((X86RrOp::Add, 0, 1))
+        );
         // imul eax,ecx (0f af c1): Imul rd=0 rs=1.
-        assert_eq!(decode(&[0x0f, 0xaf, 0xc1]).binary_rr(), Some((X86RrOp::Imul, 0, 1)));
+        assert_eq!(
+            decode(&[0x0f, 0xaf, 0xc1]).binary_rr(),
+            Some((X86RrOp::Imul, 0, 1))
+        );
         // xor r8d,r9d (45 31 c8): rd=8 rs=9 (REX-extended).
-        assert_eq!(decode(&[0x45, 0x31, 0xc8]).binary_rr(), Some((X86RrOp::Xor, 8, 9)));
+        assert_eq!(
+            decode(&[0x45, 0x31, 0xc8]).binary_rr(),
+            Some((X86RrOp::Xor, 8, 9))
+        );
         // add eax,5 (imm source) -> not reg-reg.
         assert_eq!(decode(&[0x83, 0xc0, 0x05]).binary_rr(), None);
         // imul eax,ecx,7 (3-operand) -> not the 2-operand reg-reg form.
@@ -3658,13 +4405,22 @@ mod effects_tests {
     #[test]
     fn lea_parts_projection() {
         // lea eax,[rdi+rdi*2+7] (8d 44 7f 07): rd=0, base=rdi(7), index=rdi(7), ×2, +7.
-        assert_eq!(decode(&[0x8d, 0x44, 0x7f, 0x07]).lea_parts(), Some((0, mem(Some(7), Some(7), 1, 7))));
+        assert_eq!(
+            decode(&[0x8d, 0x44, 0x7f, 0x07]).lea_parts(),
+            Some((0, mem(Some(7), Some(7), 1, 7)))
+        );
         // lea eax,[rdi+5] (8d 47 05): base only.
-        assert_eq!(decode(&[0x8d, 0x47, 0x05]).lea_parts(), Some((0, mem(Some(7), None, 0, 5))));
+        assert_eq!(
+            decode(&[0x8d, 0x47, 0x05]).lea_parts(),
+            Some((0, mem(Some(7), None, 0, 5)))
+        );
         // lea rax,[rdi+5] (48 8d 47 05): 64-bit dest -> None (Phase 3 is 32-bit).
         assert_eq!(decode(&[0x48, 0x8d, 0x47, 0x05]).lea_parts(), None);
         // lea eax,[rip+0x10] (8d 05 ...): RIP-relative address load -> None.
-        assert_eq!(decode(&[0x8d, 0x05, 0x10, 0x00, 0x00, 0x00]).lea_parts(), None);
+        assert_eq!(
+            decode(&[0x8d, 0x05, 0x10, 0x00, 0x00, 0x00]).lea_parts(),
+            None
+        );
     }
 
     #[test]
@@ -3680,8 +4436,14 @@ mod effects_tests {
     fn cmov_conditional_write_does_not_kill() {
         // cmove rax, rcx (48 0f 44 c1): conditional write of rax -> not a kill.
         let cmov = use_of(&decode(&[0x48, 0x0f, 0x44, 0xc1]), 0).unwrap();
-        assert!(!cmov.writes_full, "conditional write must not kill the register");
-        assert!(cmov.reads, "cmov's destination may keep its old value (read)");
+        assert!(
+            !cmov.writes_full,
+            "conditional write must not kill the register"
+        );
+        assert!(
+            cmov.reads,
+            "cmov's destination may keep its old value (read)"
+        );
     }
 }
 
@@ -3703,14 +4465,23 @@ pub fn disassemble_bytes(
             // iced consumed one byte for the invalid sequence; report
             // the remaining window (clamped to a max instruction) so
             // the caller has context.
-            let offset = (address - base_address) as usize;
+            let offset = address.wrapping_sub(base_address) as usize;
             let end = (offset + 15).min(bytes.len());
             return Err(DisassembleError::DecodeFailed {
                 address,
                 bytes: bytes[offset..end].to_vec(),
             });
         }
-        out.push(X86DecodedInstruction { address, instr, operands: project_operands(&instr) });
+        let offset = address.wrapping_sub(base_address) as usize;
+        let encoded = EncodedBytes::copy_from_slice(&bytes[offset..offset + instr.len()])
+            .expect("iced x86 instructions are at most 15 bytes");
+        out.push(X86DecodedInstruction {
+            address,
+            instr,
+            operands: project_operands(&instr),
+            encoded,
+            bitness,
+        });
     }
 
     Ok(out)

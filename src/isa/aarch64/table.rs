@@ -261,6 +261,7 @@ impl Aarch64Mnemonic {
 }
 
 #[derive(Debug, Copy, Clone)]
+#[allow(clippy::enum_variant_names)] // Names mirror the imported opcode-table schema.
 enum Aarch64OperandClass {
     Aarch64OpndClassNil,
     Aarch64OpndClassIntReg,
@@ -774,12 +775,16 @@ impl Aarch64Opcode {
     /// empty range list. Callers should treat an empty list as "do not
     /// wildcard this operand."
     pub fn operand_bit_ranges(&self) -> Vec<Vec<std::ops::Range<u8>>> {
-        self.operands().into_iter().map(operand_bit_ranges).collect()
+        self.operands()
+            .into_iter()
+            .map(operand_bit_ranges)
+            .collect()
     }
 }
 
 /// Bit ranges occupied by a single operand kind in the 32-bit instruction
 /// word. See [`Aarch64Opcode::operand_bit_ranges`] for the contract.
+#[allow(clippy::single_range_in_vec_init)] // Uniform Vec shape: some operand kinds need several ranges.
 pub fn operand_bit_ranges(kind: Aarch64Opnd) -> Vec<std::ops::Range<u8>> {
     use Aarch64Opnd::*;
     match kind {
@@ -5996,8 +6001,22 @@ static aarch64_opcode_table: [Aarch64Opcode; 1208] = [
     Aarch64Opcode("blrabz", 0xd63f0c1f, 0xfffffc1f, BranchReg, Op1(Rn), 0),
     Aarch64Opcode("braa", 0xd71f0800, 0xffe0fc00, BranchReg, Op2(Rn, RmLow), 0),
     Aarch64Opcode("brab", 0xd71f0c00, 0xffe0fc00, BranchReg, Op2(Rn, RmLow), 0),
-    Aarch64Opcode("blraa", 0xd73f0800, 0xffe0fc00, BranchReg, Op2(Rn, RmLow), 0),
-    Aarch64Opcode("blrab", 0xd73f0c00, 0xffe0fc00, BranchReg, Op2(Rn, RmLow), 0),
+    Aarch64Opcode(
+        "blraa",
+        0xd73f0800,
+        0xffe0fc00,
+        BranchReg,
+        Op2(Rn, RmLow),
+        0,
+    ),
+    Aarch64Opcode(
+        "blrab",
+        0xd73f0c00,
+        0xffe0fc00,
+        BranchReg,
+        Op2(Rn, RmLow),
+        0,
+    ),
     // RET-with-auth (zero operands; LR + SP implied).
     Aarch64Opcode("retaa", 0xd65f0bff, 0xffffffff, BranchReg, Op0, 0),
     Aarch64Opcode("retab", 0xd65f0fff, 0xffffffff, BranchReg, Op0, 0),
@@ -8548,17 +8567,94 @@ static aarch64_opcode_table: [Aarch64Opcode; 1208] = [
     // `LdstUnscaled` class + `AddrSimm9` decode/encode an offset address. The mask
     // pins `[11:10] = 00` so these never collide with the pre/post-index
     // `ldur`/`stur` forms.
-    Aarch64Opcode("stlurb", 0x19000000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapurb", 0x19400000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapursb", 0x19800000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("stlurh", 0x59000000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapurh", 0x59400000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapursh", 0x59800000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("stlur", 0x99000000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapur", 0x99400000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapursw", 0x99800000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("stlur", 0xd9000000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
-    Aarch64Opcode("ldapur", 0xd9400000, 0xffe00c00, LdstUnscaled, Op2(Rt, AddrSimm9), 0),
+    Aarch64Opcode(
+        "stlurb",
+        0x19000000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapurb",
+        0x19400000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapursb",
+        0x19800000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "stlurh",
+        0x59000000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapurh",
+        0x59400000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapursh",
+        0x59800000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "stlur",
+        0x99000000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapur",
+        0x99400000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapursw",
+        0x99800000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "stlur",
+        0xd9000000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
+    Aarch64Opcode(
+        "ldapur",
+        0xd9400000,
+        0xffe00c00,
+        LdstUnscaled,
+        Op2(Rt, AddrSimm9),
+        0,
+    ),
     Aarch64Opcode(
         "ldaddb",
         0x38200000,
@@ -10100,8 +10196,7 @@ fn alias_applies(instruction: Aarch64Insn, opcode: &Aarch64Opcode) -> bool {
             // structure form is selected by the opcode[15:12] field. A row
             // applies iff its structure digit (the `1`..`4` in ld1..ld4 /
             // st1..st4) matches what that field encodes.
-            simd_ldst_list_digit(instruction)
-                .is_some_and(|d| opcode.mnemonic().ends_with(d))
+            simd_ldst_list_digit(instruction).is_some_and(|d| opcode.mnemonic().ends_with(d))
         }
         _ => true,
     }
@@ -10221,7 +10316,7 @@ pub(crate) fn operand_kinds() -> Vec<Aarch64Opnd> {
 
     for opcode in &aarch64_opcode_table {
         for kind in opcode.operands() {
-            if !kinds.iter().any(|existing| *existing == kind) {
+            if !kinds.contains(&kind) {
                 kinds.push(kind);
             }
         }

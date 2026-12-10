@@ -1,8 +1,8 @@
 //! Tests for the data-section rewrite layer (`rewrite::data`).
 
 use crate::container::{
-    Architecture, BinaryFormat, Container, ContainerKind, Relocation, RelocationId,
-    RelocationKind, Section, SectionId, SectionKind, Symbol, SymbolBinding, SymbolId, SymbolKind,
+    Architecture, BinaryFormat, Container, ContainerKind, Relocation, RelocationId, RelocationKind,
+    Section, SectionId, SectionKind, Symbol, SymbolBinding, SymbolId, SymbolKind,
 };
 use crate::rewrite::{
     commit_to_data_container, emit_data_section, DataPayload, DataSection, Target,
@@ -195,7 +195,11 @@ fn lift_emits_bytes_around_pointers() {
     };
 
     let lifted = DataSection::lift(&container, SectionId(0)).unwrap();
-    assert_eq!(lifted.plan.items.len(), 3, "leading bytes / ptr / trailing bytes");
+    assert_eq!(
+        lifted.plan.items.len(),
+        3,
+        "leading bytes / ptr / trailing bytes"
+    );
 
     match &lifted.plan.items[0].payload {
         DataPayload::Bytes(b) => assert_eq!(b, &[0xaa, 0xbb, 0xcc, 0xdd]),
@@ -267,7 +271,10 @@ fn lift_passes_unhandled_relocation_kinds_through() {
     // No data items are pointers — the whole section came through as
     // one Bytes item.
     assert_eq!(lifted.plan.items.len(), 1);
-    assert!(matches!(lifted.plan.items[0].payload, DataPayload::Bytes(_)));
+    assert!(matches!(
+        lifted.plan.items[0].payload,
+        DataPayload::Bytes(_)
+    ));
     // The unhandled relocation is preserved for the commit step.
     assert_eq!(lifted.unhandled_relocations.len(), 1);
     assert_eq!(

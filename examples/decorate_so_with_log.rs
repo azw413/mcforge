@@ -119,7 +119,9 @@ fn main() -> ExitCode {
     // ---------------------------------------------------------------
     let words = |words: &[u32]| aarch64::words(words).expect("valid instruction words");
     let load_address = |xd: u8, target: Target| {
-        aarch64::load_address(Register::x(xd), target).expect("valid register").to_vec()
+        aarch64::load_address(Register::x(xd), target)
+            .expect("valid register")
+            .to_vec()
     };
     let body = [
         words(&[

@@ -32,9 +32,9 @@ fn decodes_single_byte_nop_and_ret() {
     assert_eq!(insns.len(), 2);
     assert_eq!(insns[0].address, 0x1000);
     assert_eq!(insns[0].size_bytes(), 1);
-    assert_eq!(insns[0].mnemonic(), Mnemonic::Nop);
+    assert_eq!(insns[0].instr.mnemonic(), Mnemonic::Nop);
     assert_eq!(insns[1].address, 0x1001);
-    assert_eq!(insns[1].mnemonic(), Mnemonic::Ret);
+    assert_eq!(insns[1].instr.mnemonic(), Mnemonic::Ret);
 }
 
 #[test]
@@ -44,6 +44,19 @@ fn variable_length_addresses_are_contiguous() {
     let addrs: Vec<u64> = insns.iter().map(|i| i.address).collect();
     assert_eq!(addrs, vec![0x1000, 0x1003, 0x1004]);
     assert_eq!(insns[0].size_bytes(), 3);
+}
+
+#[test]
+fn decode_near_address_wrap_does_not_panic_or_miscompute_offsets() {
+    // x86 IPs are u64s and may wrap across the top of the address space. The
+    // sweep's input offset is the wrapping distance from the requested base,
+    // not a signed subtraction that can overflow in debug builds.
+    let decoded = crate::isa::x86::disassemble_bytes(u64::MAX, &[0x90, 0x90], Bitness::Bits64)
+        .expect("two nops decode");
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].address, u64::MAX);
+    assert_eq!(decoded[1].address, 0);
+    assert_eq!(decoded[1].encoded_bytes().as_slice(), &[0x90]);
 }
 
 #[test]
@@ -62,7 +75,7 @@ fn i386_decodes_in_32bit_mode() {
     // 0x06 (push es) is *valid* in 32-bit mode — confirms bitness routing.
     let insns = disassemble_bytes(0x0, &[0x06], Bitness::Bits32).expect("i386 sweep");
     assert_eq!(insns.len(), 1);
-    assert_eq!(insns[0].mnemonic(), Mnemonic::Push);
+    assert_eq!(insns[0].instr.mnemonic(), Mnemonic::Push);
 }
 
 // ---- control-flow classification -----------------------------------------
@@ -180,7 +193,7 @@ fn assemble_fixes_up_intra_block_branch() {
     // Re-decode and confirm the je now targets the ret at its new address.
     let redecoded = disassemble_bytes(out.base_address, &out.bytes, Bitness::Bits64).unwrap();
     let je = &redecoded[0];
-    assert_eq!(je.mnemonic(), Mnemonic::Je);
+    assert_eq!(je.instr.mnemonic(), Mnemonic::Je);
     // ret is the last instruction; its address is where je should point.
     let ret_addr = redecoded.last().unwrap().address;
     assert_eq!(je.instr.near_branch_target(), ret_addr);
@@ -193,7 +206,7 @@ fn assemble_widens_out_of_range_short_branch() {
     // it to the 6-byte rel32 form. This is the case the fixed-width
     // widening machinery can't express for x86.
     let mut bytes = vec![0x74, 0x00]; // je +0 (placeholder target)
-    bytes.extend(std::iter::repeat(0x90).take(200)); // 200 nops
+    bytes.extend(std::iter::repeat_n(0x90, 200)); // 200 nops
     bytes.push(0xc3); // ret
     let insns = disassemble_bytes(0x1000, &bytes, Bitness::Bits64).expect("sweep");
     let ret_addr = insns.last().unwrap().address; // 0x1000 + 202
@@ -211,7 +224,7 @@ fn assemble_widens_out_of_range_short_branch() {
     let redecoded = disassemble_bytes(out.base_address, &out.bytes, Bitness::Bits64).unwrap();
     let new_ret_addr = redecoded.last().unwrap().address;
     assert_eq!(redecoded[0].instr.near_branch_target(), new_ret_addr);
-    assert_eq!(redecoded[0].mnemonic(), Mnemonic::Je);
+    assert_eq!(redecoded[0].instr.mnemonic(), Mnemonic::Je);
 }
 
 // ---- container read: x86_64 ELF ------------------------------------------
@@ -361,7 +374,9 @@ fn editor_redirects_x86_branch_and_round_trips() {
 
     // Sanity: the jmp at 0x0 targets 0x3 initially.
     let mut editor = BinaryEditor::new(&container).unwrap();
-    editor.lift(".text", crate::rewrite::LiftOptions::default()).unwrap();
+    editor
+        .lift(".text", crate::rewrite::LiftOptions::default())
+        .unwrap();
     {
         let x86 = editor.x86_text().unwrap();
         assert_eq!(x86.instructions()[0].near_branch_target(), 0x3);
@@ -369,7 +384,8 @@ fn editor_redirects_x86_branch_and_round_trips() {
 
     // Redirect the jmp to target 0x0 (itself) instead.
     editor
-        .x86_text_mut().unwrap()
+        .x86_text_mut()
+        .unwrap()
         .redirect_branch_at(0x0, 0x0)
         .unwrap();
 
@@ -379,7 +395,7 @@ fn editor_redirects_x86_branch_and_round_trips() {
     let (base, code) = text.for_disassembly().unwrap();
     let insns = disassemble_bytes(base, code, Bitness::Bits64).unwrap();
     // The first instruction is still a jmp, now targeting the section base.
-    assert_eq!(insns[0].mnemonic(), Mnemonic::Jmp);
+    assert_eq!(insns[0].instr.mnemonic(), Mnemonic::Jmp);
     assert_eq!(insns[0].instr.near_branch_target(), base);
 }
 
@@ -412,23 +428,36 @@ fn raw_op_is_emitted_verbatim_and_shifts_later_branches() {
     let mut plan = RewritePlan::<X86Isa>::lift(&cfg, &insns, Some(&container));
 
     // Inject two `nop`s as a Raw op at the very front of the entry block.
-    plan.blocks[0].ops.insert(0, RewriteOp::Raw(vec![0x90, 0x90]));
+    plan.blocks[0]
+        .ops
+        .insert(0, RewriteOp::Raw(vec![0x90, 0x90]));
 
     let new_base = base + 0x4_0000;
     let layout = lay_out::<X86Isa>(&plan, new_base, Some(&container)).unwrap();
     let out = emit::<X86Isa>(&plan, &layout, Some(&container)).unwrap();
 
     // Raw bytes are emitted verbatim at the front (two `nop`s)...
-    assert_eq!(&out.bytes[..2], &[0x90, 0x90], "Raw op not emitted verbatim");
+    assert_eq!(
+        &out.bytes[..2],
+        &[0x90, 0x90],
+        "Raw op not emitted verbatim"
+    );
     // ...and the je re-folded across the inserted bytes to still land on the
     // relocated `ret`.
     let relocated = disassemble_bytes(new_base, &out.bytes, Bitness::Bits64).unwrap();
-    assert_eq!(relocated[0].mnemonic(), Mnemonic::Nop);
-    assert_eq!(relocated[1].mnemonic(), Mnemonic::Nop);
-    let je = relocated.iter().find(|i| i.mnemonic() == Mnemonic::Je).expect("je survived");
+    assert_eq!(relocated[0].instr.mnemonic(), Mnemonic::Nop);
+    assert_eq!(relocated[1].instr.mnemonic(), Mnemonic::Nop);
+    let je = relocated
+        .iter()
+        .find(|i| i.instr.mnemonic() == Mnemonic::Je)
+        .expect("je survived");
     let ret = relocated.last().unwrap();
-    assert_eq!(ret.mnemonic(), Mnemonic::Ret);
-    assert_eq!(je.instr.near_branch_target(), ret.address, "je must re-fold to the ret");
+    assert_eq!(ret.instr.mnemonic(), Mnemonic::Ret);
+    assert_eq!(
+        je.instr.near_branch_target(),
+        ret.address,
+        "je must re-fold to the ret"
+    );
 }
 
 #[test]
@@ -460,7 +489,7 @@ fn relocates_x86_function_through_generic_pipeline() {
 
     let insns = disassemble_bytes(base, code, Bitness::Bits64).unwrap();
     // Item 1: the je's branch target is surfaced as a crate-neutral operand.
-    assert_eq!(insns[0].mnemonic(), Mnemonic::Je);
+    assert_eq!(insns[0].instr.mnemonic(), Mnemonic::Je);
     assert_eq!(insns[0].operands, vec![X86Operand::Branch(base + 3)]);
 
     // Lift → relocate the whole function to a fresh address → emit.
@@ -474,11 +503,13 @@ fn relocates_x86_function_through_generic_pipeline() {
     // relocated `ret` (item 1 + generic lift/layout/emit + item 5 jcc rel32), and
     // the nop survived verbatim.
     let relocated = disassemble_bytes(new_base, &out.bytes, Bitness::Bits64).unwrap();
-    assert_eq!(relocated[0].mnemonic(), Mnemonic::Je);
+    assert_eq!(relocated[0].instr.mnemonic(), Mnemonic::Je);
     let ret = relocated.last().unwrap();
-    assert_eq!(ret.mnemonic(), Mnemonic::Ret);
+    assert_eq!(ret.instr.mnemonic(), Mnemonic::Ret);
     assert_eq!(relocated[0].instr.near_branch_target(), ret.address);
-    assert!(relocated.iter().any(|i| i.mnemonic() == Mnemonic::Nop));
+    assert!(relocated
+        .iter()
+        .any(|i| i.instr.mnemonic() == Mnemonic::Nop));
 }
 
 #[test]
@@ -572,13 +603,18 @@ fn lift_x86(
 #[test]
 fn lift_records_true_source_length_and_starts_layout_at_it() {
     // je short +0 ; jmp short +0 ; call qword [r15+0x88] ; ret
-    let bytes = [0x74, 0x00, 0xeb, 0x00, 0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00, 0xc3];
+    let bytes = [
+        0x74, 0x00, 0xeb, 0x00, 0x41, 0xff, 0x97, 0x88, 0x00, 0x00, 0x00, 0xc3,
+    ];
     let plan = lift_x86(0x1000, &bytes);
     let ops: Vec<_> = plan.blocks.iter().flat_map(|b| &b.ops).collect();
     let source: Vec<u64> = ops.iter().map(|op| op.source_byte_size()).collect();
     let layout: Vec<u64> = ops.iter().map(|op| op.layout_byte_size()).collect();
     assert_eq!(source, vec![2, 2, 7, 1], "true decoded lengths");
-    assert_eq!(layout, source, "short branches start short; layout relaxes them if needed");
+    assert_eq!(
+        layout, source,
+        "short branches start short; layout relaxes them if needed"
+    );
     // Source lengths tile the input exactly.
     assert_eq!(source.iter().sum::<u64>(), bytes.len() as u64);
 }
@@ -600,16 +636,28 @@ fn unmodified_short_branch_is_copied_exactly() {
     let layout = lay_out(&plan, base, Some(&container)).unwrap();
     let out = emit(&plan, &layout, Some(&container)).unwrap();
 
-    assert_eq!(out.bytes.len() as u64, layout.total_size, "emitted bytes match layout");
+    assert_eq!(
+        out.bytes.len() as u64,
+        layout.total_size,
+        "emitted bytes match layout"
+    );
     let emitted = disassemble_bytes(base, &out.bytes, Bitness::Bits64).unwrap();
-    let mnemonics: Vec<_> = emitted.iter().map(|d| d.mnemonic()).collect();
+    let mnemonics: Vec<_> = emitted.iter().map(|d| d.instr.mnemonic()).collect();
     assert_eq!(
         mnemonics,
-        vec![iced_x86::Mnemonic::Je, iced_x86::Mnemonic::Mov, iced_x86::Mnemonic::Ret],
+        vec![
+            iced_x86::Mnemonic::Je,
+            iced_x86::Mnemonic::Mov,
+            iced_x86::Mnemonic::Ret
+        ],
         "exactly the original instructions, nothing duplicated",
     );
     assert_eq!(out.bytes, bytes, "copied exactly");
-    assert_eq!(emitted[0].instr.near_branch_target(), base, "still targets itself");
+    assert_eq!(
+        emitted[0].instr.near_branch_target(),
+        base,
+        "still targets itself"
+    );
 }
 
 /// Moving code that addresses data RIP-relatively must keep it addressing
@@ -629,7 +677,10 @@ fn relocated_rip_relative_operand_still_targets_the_same_data() {
         0xc3,
     ];
     let original = disassemble_bytes(base, &bytes, Bitness::Bits64).unwrap();
-    let targets: Vec<u64> = original[..2].iter().map(|d| d.instr.ip_rel_memory_address()).collect();
+    let targets: Vec<u64> = original[..2]
+        .iter()
+        .map(|d| d.instr.ip_rel_memory_address())
+        .collect();
     assert_eq!(targets, vec![0x1106, 0x0fed]);
 
     let container = x86_text_container(base, &bytes);
@@ -638,9 +689,16 @@ fn relocated_rip_relative_operand_still_targets_the_same_data() {
     let layout = lay_out(&plan, moved_to, Some(&container)).unwrap();
     let out = emit(&plan, &layout, Some(&container)).unwrap();
 
-    assert_eq!(out.bytes.len(), bytes.len(), "same size: disp32 re-encoded in place");
+    assert_eq!(
+        out.bytes.len(),
+        bytes.len(),
+        "same size: disp32 re-encoded in place"
+    );
     let moved = disassemble_bytes(moved_to, &out.bytes, Bitness::Bits64).unwrap();
-    let moved_targets: Vec<u64> = moved[..2].iter().map(|d| d.instr.ip_rel_memory_address()).collect();
+    let moved_targets: Vec<u64> = moved[..2]
+        .iter()
+        .map(|d| d.instr.ip_rel_memory_address())
+        .collect();
     assert_eq!(moved_targets, targets, "still addresses the original data");
 }
 
@@ -656,7 +714,7 @@ fn emit_refuses_an_op_that_overruns_its_layout_slot() {
     use crate::rewrite::{emit, lay_out, EmitError};
 
     let call = RewriteInstruction::<X86Isa>::new(
-        iced_x86::Mnemonic::Call,
+        crate::isa::x86::X86Mnemonic::CALL,
         vec![RewriteOperand::Branch(Target::Absolute(0x2000))],
         None,
     );
@@ -664,7 +722,11 @@ fn emit_refuses_an_op_that_overruns_its_layout_slot() {
     let layout = lay_out(&plan, 0x1000, None).unwrap();
     assert_eq!(layout.total_size, 4, "ISA default size reserved");
     match emit(&plan, &layout, None) {
-        Err(EmitError::SizeMismatch { address, reserved, emitted }) => {
+        Err(EmitError::SizeMismatch {
+            address,
+            reserved,
+            emitted,
+        }) => {
             assert_eq!((address, reserved, emitted), (0x1000, 4, 5));
         }
         other => panic!("expected SizeMismatch, got {other:?}"),
@@ -691,10 +753,15 @@ fn emit_at(base: u64, bytes: &[u8], moved_to: u64) -> (crate::rewrite::Layout, V
 #[test]
 fn moved_function_keeps_internal_short_branches() {
     // je +3 ; xor eax, eax ; ret ; mov eax, 1 ; ret
-    let bytes = [0x74, 0x03, 0x31, 0xc0, 0xc3, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3];
+    let bytes = [
+        0x74, 0x03, 0x31, 0xc0, 0xc3, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3,
+    ];
     let (layout, out) = emit_at(0x1000, &bytes, 0x9_0000);
     assert_eq!(layout.total_size, bytes.len() as u64, "layout unchanged");
-    assert_eq!(out, bytes, "byte-identical: the short je's displacement is unchanged");
+    assert_eq!(
+        out, bytes,
+        "byte-identical: the short je's displacement is unchanged"
+    );
 }
 
 #[test]
@@ -706,7 +773,11 @@ fn short_branch_leaving_the_moved_code_is_relaxed_to_rel32() {
     assert_eq!(layout.total_size, 6, "jmp grew from 2 to 5 bytes");
     let moved = disassemble_bytes(0x9_0000, &out, Bitness::Bits64).unwrap();
     assert_eq!(moved[0].size_bytes(), 5);
-    assert_eq!(moved[0].instr.near_branch_target(), 0xf82, "still reaches the external target");
+    assert_eq!(
+        moved[0].instr.near_branch_target(),
+        0xf82,
+        "still reaches the external target"
+    );
 }
 
 #[test]
@@ -727,6 +798,10 @@ fn relaxation_cascades_when_growth_pushes_a_short_branch_out_of_range() {
     let moved = disassemble_bytes(moved_to, &out, Bitness::Bits64).unwrap();
     let ret = moved.last().unwrap().address;
     assert_eq!(moved[0].size_bytes(), 6, "je relaxed to rel32");
-    assert_eq!(moved[0].instr.near_branch_target(), ret, "je still reaches the ret");
+    assert_eq!(
+        moved[0].instr.near_branch_target(),
+        ret,
+        "je still reaches the ret"
+    );
     assert_eq!(moved[1].instr.near_branch_target(), 0xf84);
 }

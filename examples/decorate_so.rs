@@ -63,7 +63,10 @@ use mcforge::container::Container;
 use mcforge::isa::aarch64::{
     Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
 };
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+use mcforge::rewrite::{
+    aarch64::{RewriteInstruction, RewriteOperand},
+    BinaryEditor, Target,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -103,9 +106,18 @@ fn main() -> ExitCode {
     // emit pipeline, so they encode correctly without any caller
     // intervention.
     // ---------------------------------------------------------------
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let new_function = vec![
         // lsl w8, w0, #2
         RewriteInstruction {
@@ -127,7 +139,10 @@ fn main() -> ExitCode {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8.clone())),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0.clone(),
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -152,10 +167,7 @@ fn main() -> ExitCode {
         .binary
         .add_function("greet_quintuple", new_function)
         .expect("add_function greet_quintuple");
-    println!(
-        "added greet_quintuple as SymbolId({})",
-        quintuple_id.0,
-    );
+    println!("added greet_quintuple as SymbolId({})", quintuple_id.0,);
 
     // ---------------------------------------------------------------
     // Step 3: redirect greet_double's first instruction to be a
@@ -175,12 +187,11 @@ fn main() -> ExitCode {
         layout_size: None,
     };
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .replace_instruction_at(greet_double_addr, tail_call)
         .expect("replace_instruction_at");
-    println!(
-        "patched greet_double[0] (0x{greet_double_addr:x}) = b greet_quintuple",
-    );
+    println!("patched greet_double[0] (0x{greet_double_addr:x}) = b greet_quintuple",);
 
     // ---------------------------------------------------------------
     // Step 4: commit and write.
@@ -206,10 +217,7 @@ fn main() -> ExitCode {
 
     // Sanity: re-parse and confirm the new section landed.
     let reparsed = Container::from_bytes(&rewritten).expect("re-parse");
-    let appended = reparsed
-        .sections
-        .iter()
-        .find(|s| s.name == appended_name);
+    let appended = reparsed.sections.iter().find(|s| s.name == appended_name);
     match appended {
         Some(s) => println!(
             "  ✓ appended section {} present at vaddr 0x{:x}, size {} bytes",

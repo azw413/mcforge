@@ -10,6 +10,7 @@ mod control_flow;
 mod coverage;
 mod data;
 mod decode;
+mod decoded_view;
 mod editor;
 mod encode;
 mod pcrel_range_audit;

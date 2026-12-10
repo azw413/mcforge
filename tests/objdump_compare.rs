@@ -44,11 +44,7 @@
 //! Requires `arm-linux-gnueabihf-objdump` on `$PATH`.
 
 use mcforge::isa::armv7::{
-    self,
-    arm::sweep::disassemble_bytes as disassemble_arm_bytes,
-    arm::table_generated::ArmMnemonicGenerated,
-    sweep::disassemble_bytes,
-    table_generated::ThumbMnemonicGenerated,
+    self, arm::sweep::disassemble_bytes as disassemble_arm_bytes, sweep::disassemble_bytes,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -124,14 +120,10 @@ fn report_thumb_encoder_round_trip_for_libtool_checker() {
             }
         };
         let result = match (decoded.row, decoded.neon_row) {
-            (Some(row), _) => {
-                encode_with_row(row, &decoded.operands, decoded.address)
-                    .map(|(w, width)| (w, width))
-            }
+            (Some(row), _) => encode_with_row(row, &decoded.operands, decoded.address),
             (None, Some(neon_row)) => {
                 neon += 1;
-                encode_neon_row(neon_row, &decoded.operands)
-                    .map(|w| (w, ThumbWidth::Word))
+                encode_neon_row(neon_row, &decoded.operands).map(|w| (w, ThumbWidth::Word))
             }
             (None, None) => {
                 errored += 1;
@@ -204,7 +196,8 @@ fn report_thumb_encoder_round_trip_for_libtool_checker() {
 #[ignore = "requires the libtool-checker.so fixture"]
 fn report_arm_encoder_round_trip_for_libtool_checker() {
     use mcforge::isa::armv7::arm::{
-        encode::{encode_neon_row, encode_with_row}, sweep::disassemble_bytes,
+        encode::{encode_neon_row, encode_with_row},
+        sweep::disassemble_bytes,
     };
 
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -291,14 +284,14 @@ fn report_binary_comparison(binary: &Path) {
         !instructions.is_empty(),
         "no instruction lines parsed from objdump output",
     );
-    let thumb_count = instructions.iter().filter(|i| i.mode == Mode::Thumb).count();
+    let thumb_count = instructions
+        .iter()
+        .filter(|i| i.mode == Mode::Thumb)
+        .count();
     let arm_count = instructions.iter().filter(|i| i.mode == Mode::Arm).count();
     eprintln!("parsed instructions: {thumb_count} Thumb, {arm_count} ARM");
 
-    let comparisons: Vec<Comparison> = instructions
-        .into_iter()
-        .map(|insn| compare_one(insn))
-        .collect();
+    let comparisons: Vec<Comparison> = instructions.into_iter().map(compare_one).collect();
 
     let mut matched = 0usize;
     let mut mismatched: Vec<&Comparison> = Vec::new();
@@ -327,7 +320,9 @@ fn report_binary_comparison(binary: &Path) {
         let mut e = 0;
         for c in comparisons.iter().filter(|c| c.mode == mode_label) {
             match &c.ours {
-                Ok(ours) if normalise_mnemonic(ours) == normalise_mnemonic(&c.objdump_mnemonic) => m += 1,
+                Ok(ours) if normalise_mnemonic(ours) == normalise_mnemonic(&c.objdump_mnemonic) => {
+                    m += 1
+                }
                 Ok(_) => mm += 1,
                 Err(_) => e += 1,
             }
@@ -341,7 +336,7 @@ fn report_binary_comparison(binary: &Path) {
     for m in &mismatched {
         let key = (
             m.objdump_mnemonic.to_string(),
-            m.ours.as_ref().map(|s| s.clone()).unwrap_or_default(),
+            m.ours.clone().unwrap_or_default(),
         );
         *tally.entry(key).or_insert(0) += 1;
     }
@@ -488,7 +483,10 @@ fn parse_objdump_lines(text: &str) -> Vec<ObjdumpInstruction> {
         // After-words field: "MNEMONIC\tOPERANDS" (or just
         // "MNEMONIC"). objdump may also emit `<UNDEFINED>`
         // for unallocated encodings — skip those.
-        if after_words.is_empty() || after_words.starts_with('<') || after_words.contains("UNDEFINED") {
+        if after_words.is_empty()
+            || after_words.starts_with('<')
+            || after_words.contains("UNDEFINED")
+        {
             continue;
         }
         let mnemonic = after_words
@@ -578,7 +576,8 @@ fn normalise_mnemonic(name: &str) -> String {
     // many follow-on instructions inherit the condition,
     // encoded in binutils as a format-string suffix rather
     // than a separate mnemonic. Our table only emits `it`.
-    if no_width.starts_with("it") && no_width.len() <= 5
+    if no_width.starts_with("it")
+        && no_width.len() <= 5
         && no_width[2..].chars().all(|c| c == 't' || c == 'e')
     {
         return "it".to_string();
@@ -647,24 +646,11 @@ fn strip_flag_setting_s(name: &str) -> String {
         "mvn", "mla", "adc", "sbc", "neg", "cmn", "tst",
     ];
     for base in FLAG_SETTING_BASES {
-        if name == &format!("{base}s") {
+        if name == format!("{base}s") {
             return base.to_string();
         }
     }
     name.to_string()
-}
-
-/// Lower-case the generated enum's variant name. The enum
-/// uses PascalCase (e.g. `Push`, `Bx`, `Ldrh`) — strip the
-/// case to match objdump's output. Prefer `as_str()` since
-/// it preserves the punctuation form (e.g. `vmla.f32`)
-/// rather than collapsing to `vmlaf32`.
-fn thumb_mnemonic_name(m: ThumbMnemonicGenerated) -> String {
-    m.as_str().to_string()
-}
-
-fn arm_mnemonic_name(m: ArmMnemonicGenerated) -> String {
-    m.as_str().to_string()
 }
 
 // Pull armv7 into scope for modules used above.

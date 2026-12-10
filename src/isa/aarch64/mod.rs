@@ -16,11 +16,14 @@ pub(crate) mod table;
 pub use isa_impl::{Aarch64Isa, AarchMacroKind};
 
 pub use control_flow::{invert_conditional_branch, pcrel_range_bytes};
-pub use recursive::{
-    disassemble_recursive, DataRange, DataReason, Disassembly, TimelineEntry,
-};
+pub use recursive::{disassemble_recursive, DataRange, DataReason, Disassembly, TimelineEntry};
 pub use sweep::{disassemble_bytes, disassemble_bytes_tolerant, DisassembleError};
 
+use crate::mc::{
+    DecodedInstructionView, EncodedBytes, ExplicitRegisterRole, ExplicitRegisterUse,
+    ImmediateOperand, InstructionEncoding, MachineRegister, MachineRegisterClass, RegisterAccess,
+    RenderDialect, RenderOptions, Signedness,
+};
 use operand::{
     decode_operand, encode_operand, w_reg, DecodeContext, EncodeContext, IMPLEMENTED_OPERAND_KINDS,
 };
@@ -394,10 +397,7 @@ impl DecodedInstruction {
         }
 
         if let Some(DecodedOperand::VectorRegister(register)) = self.operands.first() {
-            return format!(
-                "{raw}.{}",
-                format_vector_arrangement(register.arrangement)
-            );
+            return format!("{raw}.{}", format_vector_arrangement(register.arrangement));
         }
         if let Some(DecodedOperand::VectorList(list)) = self.operands.first() {
             return if list.element.is_some() {
@@ -435,6 +435,232 @@ impl DecodedInstruction {
     /// The operands as assembler text, e.g. `"x0, x1, #4"`.
     pub fn format_operands(&self) -> String {
         self.format_operands_with_symbols(|_| None)
+    }
+}
+
+fn aarch64_machine_register(register: &Register) -> MachineRegister {
+    let (class, width_bits) = match register.class {
+        RegisterClass::W | RegisterClass::WOrSp => (MachineRegisterClass::GeneralPurpose, 32),
+        RegisterClass::X | RegisterClass::XOrSp => (MachineRegisterClass::GeneralPurpose, 64),
+        RegisterClass::B => (MachineRegisterClass::Vector, 8),
+        RegisterClass::H => (MachineRegisterClass::Vector, 16),
+        RegisterClass::S => (MachineRegisterClass::Vector, 32),
+        RegisterClass::D => (MachineRegisterClass::Vector, 64),
+        RegisterClass::Q => (MachineRegisterClass::Vector, 128),
+    };
+    let name = match register.class {
+        RegisterClass::W => format!("w{}", register.index),
+        RegisterClass::X => format!("x{}", register.index),
+        RegisterClass::WOrSp if register.index == 31 => "wsp".to_string(),
+        RegisterClass::WOrSp => format!("w{}", register.index),
+        RegisterClass::XOrSp if register.index == 31 => "sp".to_string(),
+        RegisterClass::XOrSp => format!("x{}", register.index),
+        RegisterClass::B => format!("b{}", register.index),
+        RegisterClass::H => format!("h{}", register.index),
+        RegisterClass::S => format!("s{}", register.index),
+        RegisterClass::D => format!("d{}", register.index),
+        RegisterClass::Q => format!("q{}", register.index),
+    };
+    MachineRegister {
+        class,
+        index: register.index,
+        width_bits,
+        name,
+    }
+}
+
+fn vector_width_bits(arrangement: VectorArrangement) -> u16 {
+    match arrangement {
+        VectorArrangement::B8
+        | VectorArrangement::H4
+        | VectorArrangement::S2
+        | VectorArrangement::D1 => 64,
+        VectorArrangement::B16
+        | VectorArrangement::H8
+        | VectorArrangement::S4
+        | VectorArrangement::D2 => 128,
+    }
+}
+
+fn vector_machine_register(index: u8, arrangement: VectorArrangement) -> MachineRegister {
+    MachineRegister {
+        class: MachineRegisterClass::Vector,
+        index,
+        width_bits: vector_width_bits(arrangement),
+        name: format!("v{index}"),
+    }
+}
+
+fn aarch64_use(
+    register: MachineRegister,
+    operand_index: usize,
+    role: ExplicitRegisterRole,
+    access: RegisterAccess,
+) -> ExplicitRegisterUse {
+    ExplicitRegisterUse {
+        register,
+        operand_index,
+        role,
+        access,
+    }
+}
+
+fn aarch64_explicit_register_uses(operands: &[DecodedOperand]) -> Vec<ExplicitRegisterUse> {
+    let mut out = Vec::new();
+    for (operand_index, operand) in operands.iter().enumerate() {
+        match operand {
+            DecodedOperand::Register(register) => out.push(aarch64_use(
+                aarch64_machine_register(register),
+                operand_index,
+                ExplicitRegisterRole::Operand,
+                RegisterAccess::UNKNOWN,
+            )),
+            DecodedOperand::ShiftedRegister(shifted) => out.push(aarch64_use(
+                aarch64_machine_register(&shifted.register),
+                operand_index,
+                ExplicitRegisterRole::Operand,
+                RegisterAccess::UNKNOWN,
+            )),
+            DecodedOperand::ExtendedRegister(extended) => out.push(aarch64_use(
+                aarch64_machine_register(&extended.register),
+                operand_index,
+                ExplicitRegisterRole::Operand,
+                RegisterAccess::UNKNOWN,
+            )),
+            DecodedOperand::VectorRegister(register) => out.push(aarch64_use(
+                vector_machine_register(register.index, register.arrangement),
+                operand_index,
+                ExplicitRegisterRole::Operand,
+                RegisterAccess::UNKNOWN,
+            )),
+            DecodedOperand::VectorElement(element) => {
+                let width_bits = match element.size {
+                    VectorElementSize::B => 8,
+                    VectorElementSize::H => 16,
+                    VectorElementSize::S => 32,
+                    VectorElementSize::D => 64,
+                };
+                out.push(aarch64_use(
+                    MachineRegister {
+                        class: MachineRegisterClass::Vector,
+                        index: element.index,
+                        width_bits,
+                        name: format!("v{}", element.index),
+                    },
+                    operand_index,
+                    ExplicitRegisterRole::Operand,
+                    RegisterAccess::UNKNOWN,
+                ));
+            }
+            DecodedOperand::VectorList(list) => {
+                for lane in 0..list.count {
+                    out.push(aarch64_use(
+                        vector_machine_register((list.first + lane) % 32, list.arrangement),
+                        operand_index,
+                        ExplicitRegisterRole::RegisterList,
+                        RegisterAccess::UNKNOWN,
+                    ));
+                }
+            }
+            DecodedOperand::Memory(memory) => {
+                let base_access = match memory.mode {
+                    AddressingMode::Offset => RegisterAccess::READ,
+                    AddressingMode::PreIndex | AddressingMode::PostIndex => {
+                        RegisterAccess::READ_WRITE
+                    }
+                };
+                out.push(aarch64_use(
+                    aarch64_machine_register(&memory.base),
+                    operand_index,
+                    ExplicitRegisterRole::MemoryBase,
+                    base_access,
+                ));
+                if let MemoryOffset::Register { register, .. } = &memory.offset {
+                    out.push(aarch64_use(
+                        aarch64_machine_register(register),
+                        operand_index,
+                        ExplicitRegisterRole::MemoryIndex,
+                        RegisterAccess::READ,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+impl DecodedInstructionView for DecodedInstruction {
+    fn encoding(&self) -> InstructionEncoding {
+        InstructionEncoding::Aarch64
+    }
+
+    fn mnemonic(&self) -> std::borrow::Cow<'static, str> {
+        // Same alias choice as `format_mnemonic`/`render`, without the
+        // vector-arrangement suffix.
+        std::borrow::Cow::Borrowed(
+            self.mnemonic
+                .display_alias()
+                .unwrap_or_else(|| self.mnemonic.as_str()),
+        )
+    }
+
+    fn encoded_bytes(&self) -> EncodedBytes {
+        EncodedBytes::copy_from_slice(&self.word.to_le_bytes())
+            .expect("AArch64 instructions are four bytes")
+    }
+
+    fn first_immediate(&self) -> Option<ImmediateOperand> {
+        for (operand_index, operand) in self.operands.iter().enumerate() {
+            match operand {
+                DecodedOperand::Immediate(value) => {
+                    return Some(ImmediateOperand {
+                        operand_index,
+                        value: *value as i128,
+                        encoded_width: None,
+                        signedness: Signedness::Signed,
+                        shift: 0,
+                    });
+                }
+                DecodedOperand::UnsignedImmediate(value) => {
+                    return Some(ImmediateOperand {
+                        operand_index,
+                        value: *value as i128,
+                        encoded_width: None,
+                        signedness: Signedness::Unsigned,
+                        shift: 0,
+                    });
+                }
+                DecodedOperand::ShiftedImmediate(immediate) => {
+                    return Some(ImmediateOperand {
+                        operand_index,
+                        value: immediate.value as i128,
+                        encoded_width: None,
+                        signedness: Signedness::Signed,
+                        shift: immediate.shift,
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn explicit_register_uses(&self) -> Vec<ExplicitRegisterUse> {
+        aarch64_explicit_register_uses(&self.operands)
+    }
+
+    fn render(&self, options: RenderOptions) -> Option<String> {
+        if options.dialect != RenderDialect::Canonical {
+            return None;
+        }
+        let mnemonic = self.format_mnemonic();
+        let operands = self.format_operands();
+        Some(if operands.is_empty() {
+            mnemonic
+        } else {
+            format!("{mnemonic} {operands}")
+        })
     }
 }
 
@@ -526,15 +752,15 @@ where
     F: Fn(u64) -> Option<String>,
 {
     match format_style_for(mnemonic) {
-        FormatStyle::List { prefix, decimal: false } => {
-            format_operand_list(operands, &symbol_for_address, prefix)
-        }
-        FormatStyle::List { prefix, decimal: true } => {
-            format_operand_list_decimal(operands, prefix)
-        }
-        FormatStyle::Special(special) => {
-            format_special(special, operands, &symbol_for_address)
-        }
+        FormatStyle::List {
+            prefix,
+            decimal: false,
+        } => format_operand_list(operands, &symbol_for_address, prefix),
+        FormatStyle::List {
+            prefix,
+            decimal: true,
+        } => format_operand_list_decimal(operands, prefix),
+        FormatStyle::Special(special) => format_special(special, operands, &symbol_for_address),
     }
 }
 

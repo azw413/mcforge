@@ -29,11 +29,12 @@ use super::table_generated::{
     ThumbMnemonicGenerated, ThumbOpcodeGenerated, THUMB_OPCODE_TABLE_GENERATED,
 };
 use crate::container::RelocationKind;
+use crate::isa::ir::{MacroOp, RewriteInstruction, RewriteOp};
 use crate::isa::{
     FusionRelocationInfo, Isa, IsaEncodeOutput, MacroEmitError, MacroEmittedRelocation, PcRelKind,
+    PcRelOperandError, RewriteBackend,
 };
 use crate::mc::BasicBlockId;
-use crate::rewrite::ir::{MacroOp, RewriteInstruction, RewriteOp};
 use std::collections::HashMap;
 
 /// Marker type implementing [`Isa`] for ARMv7 Thumb mode.
@@ -60,7 +61,6 @@ impl Isa for ThumbIsa {
     fn runs_on(architecture: crate::container::Architecture) -> bool {
         architecture == crate::container::Architecture::Arm
     }
-
 
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
@@ -96,10 +96,13 @@ impl Isa for ThumbIsa {
         }
     }
 
-    fn make_pcrel_operand(kind: PcRelKind, address: u64) -> Self::Operand {
+    fn make_pcrel_operand(
+        kind: PcRelKind,
+        address: u64,
+    ) -> Result<Self::Operand, PcRelOperandError> {
         match kind {
-            PcRelKind::Branch => DecodedOperand::BranchTarget(address),
-            PcRelKind::Page => unimplemented!("Thumb has no Page operand"),
+            PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
+            PcRelKind::Page => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
 
@@ -122,9 +125,7 @@ impl Isa for ThumbIsa {
             // (32-bit, ±16 MiB).
             ThumbMnemonicGenerated::B => Some(16 * 1024 * 1024),
             // BL/BLX: 32-bit only, ±16 MiB.
-            ThumbMnemonicGenerated::Bl | ThumbMnemonicGenerated::Blx => {
-                Some(16 * 1024 * 1024)
-            }
+            ThumbMnemonicGenerated::Bl | ThumbMnemonicGenerated::Blx => Some(16 * 1024 * 1024),
             // CBZ/CBNZ: forward 0..126 bytes only — but our
             // range model is symmetric. Report the
             // forward-only range conservatively (we'd want
@@ -179,8 +180,7 @@ impl Isa for ThumbIsa {
         // for fine-grained control (preferring 16-bit T1 over
         // 32-bit T2 when both fit) the caller can use
         // `super::encode::encode_with_row` directly.
-        let (word, width) =
-            super::encode::encode(mnemonic, operands, address)?;
+        let (word, width) = super::encode::encode(mnemonic, operands, address)?;
         let bytes = match width {
             super::table::ThumbWidth::Halfword => {
                 let halfword = word as u16;
@@ -237,16 +237,10 @@ impl Isa for ThumbIsa {
         if is_conditional {
             let inverted_cond = (cond.unwrap() ^ 1) & 0xf;
             let skip = here.wrapping_add(8);
-            let inv_operands = build_operands_with_overrides(
-                operands_template,
-                Some(inverted_cond),
-                Some(skip),
-            );
-            let (word, _w) = super::encode::encode_with_row(
-                row_b_w_conditional,
-                &inv_operands,
-                here,
-            )?;
+            let inv_operands =
+                build_operands_with_overrides(operands_template, Some(inverted_cond), Some(skip));
+            let (word, _w) =
+                super::encode::encode_with_row(row_b_w_conditional, &inv_operands, here)?;
             push_word_thumb(&mut bytes, word);
 
             let far_operands = vec![DecodedOperand::BranchTarget(far_target)];
@@ -260,11 +254,8 @@ impl Isa for ThumbIsa {
             // Unconditional source: emit B.W to far_target plus
             // a Thumb-2 NOP.W to preserve the 8-byte size.
             let far_operands = vec![DecodedOperand::BranchTarget(far_target)];
-            let (word, _w) = super::encode::encode_with_row(
-                row_b_w_unconditional,
-                &far_operands,
-                here,
-            )?;
+            let (word, _w) =
+                super::encode::encode_with_row(row_b_w_unconditional, &far_operands, here)?;
             push_word_thumb(&mut bytes, word);
             // Thumb-2 NOP.W (T2): 0xf3af8000.
             push_word_thumb(&mut bytes, 0xf3af_8000);
@@ -272,10 +263,7 @@ impl Isa for ThumbIsa {
         Ok(IsaEncodeOutput { bytes })
     }
 
-    fn relocation_kind_for(
-        mnemonic: Self::Mnemonic,
-        kind: PcRelKind,
-    ) -> Option<RelocationKind> {
+    fn relocation_kind_for(mnemonic: Self::Mnemonic, kind: PcRelKind) -> Option<RelocationKind> {
         match (kind, mnemonic) {
             (PcRelKind::Branch, ThumbMnemonicGenerated::Bl) => Some(RelocationKind::ThumbCall),
             (PcRelKind::Branch, ThumbMnemonicGenerated::Blx) => Some(RelocationKind::ThumbCall),
@@ -293,9 +281,7 @@ impl Isa for ThumbIsa {
     fn is_pc_relative_relocation(kind: RelocationKind) -> bool {
         matches!(
             kind,
-            RelocationKind::ThumbCall
-                | RelocationKind::ThumbJump24
-                | RelocationKind::ThumbJump19
+            RelocationKind::ThumbCall | RelocationKind::ThumbJump24 | RelocationKind::ThumbJump19
         )
     }
 
@@ -307,39 +293,6 @@ impl Isa for ThumbIsa {
                 | RelocationKind::ThumbJump19
                 | RelocationKind::ThumbMovwAbsNc
                 | RelocationKind::ThumbMovtAbs
-        )
-    }
-
-    fn fuse_macros(
-        instructions: Vec<RewriteInstruction<Self>>,
-        block_at_address: &HashMap<u64, BasicBlockId>,
-        container: Option<&crate::container::Container>,
-        relocations: &HashMap<u64, FusionRelocationInfo>,
-    ) -> Vec<RewriteOp<Self>> {
-        let _ = (block_at_address, container, relocations);
-        instructions
-            .into_iter()
-            .map(RewriteOp::Instruction)
-            .collect()
-    }
-
-    fn emit_macro(
-        macro_op: &MacroOp<Self>,
-        here: u64,
-        block_addresses: &[u64],
-        container: Option<&crate::container::Container>,
-        current_section: Option<crate::container::SectionId>,
-        bytes: &mut Vec<u8>,
-        relocations: &mut Vec<MacroEmittedRelocation>,
-    ) -> Result<(), MacroEmitError<Self::EncodeError>> {
-        super::macro_emit::emit_macro(
-            macro_op,
-            here,
-            block_addresses,
-            container,
-            current_section,
-            bytes,
-            relocations,
         )
     }
 
@@ -364,7 +317,11 @@ impl Isa for ThumbIsa {
                 break;
             }
         }
-        if saw_word { 4 } else { 2 }
+        if saw_word {
+            4
+        } else {
+            2
+        }
     }
 }
 
@@ -428,12 +385,47 @@ fn push_word_thumb(bytes: &mut Vec<u8>, word: u32) {
     bytes.extend_from_slice(&hw2.to_le_bytes());
 }
 
+impl RewriteBackend for ThumbIsa {
+    fn fuse_macros(
+        instructions: Vec<RewriteInstruction<Self>>,
+        block_at_address: &HashMap<u64, BasicBlockId>,
+        container: Option<&crate::container::Container>,
+        relocations: &HashMap<u64, FusionRelocationInfo>,
+    ) -> Vec<RewriteOp<Self>> {
+        let _ = (block_at_address, container, relocations);
+        instructions
+            .into_iter()
+            .map(RewriteOp::Instruction)
+            .collect()
+    }
+
+    fn emit_macro(
+        macro_op: &MacroOp<Self>,
+        here: u64,
+        block_addresses: &[u64],
+        container: Option<&crate::container::Container>,
+        current_section: Option<crate::container::SectionId>,
+        bytes: &mut Vec<u8>,
+        relocations: &mut Vec<MacroEmittedRelocation>,
+    ) -> Result<(), MacroEmitError<Self::EncodeError>> {
+        super::macro_emit::emit_macro(
+            macro_op,
+            here,
+            block_addresses,
+            container,
+            current_section,
+            bytes,
+            relocations,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::isa::armv7::sweep::disassemble_bytes;
+    use crate::isa::ir::RewriteOp;
     use crate::mc::build_cfg;
-    use crate::rewrite::ir::RewriteOp;
     use crate::rewrite::plan::RewritePlan;
 
     /// Compile-time check that ThumbIsa satisfies the Isa
@@ -446,10 +438,18 @@ mod tests {
         _assert_isa::<ThumbIsa>();
     }
 
+    #[test]
+    fn thumb_page_operand_is_structured_error_not_panic() {
+        assert_eq!(
+            ThumbIsa::make_pcrel_operand(PcRelKind::Page, 0x2000),
+            Err(PcRelOperandError::UnsupportedKind(PcRelKind::Page))
+        );
+    }
+
     /// The IR types accept ThumbIsa as the Isa parameter.
     #[test]
     fn rewrite_ir_admits_thumb_isa() {
-        let _: Vec<crate::rewrite::ir::RewriteInstruction<ThumbIsa>> = Vec::new();
+        let _: Vec<crate::isa::ir::RewriteInstruction<ThumbIsa>> = Vec::new();
         let _: Vec<RewriteOp<ThumbIsa>> = Vec::new();
         let _: RewritePlan<ThumbIsa> = RewritePlan::new();
     }
@@ -459,12 +459,11 @@ mod tests {
         // Reuse the 24-instruction fixture from the
         // existing armv7 sweep test.
         let bytes: &[u8] = &[
-            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1,
-            0x0a, 0x01, 0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68,
-            0x2a, 0x60, 0x63, 0x78, 0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea,
-            0x05, 0x00, 0x44, 0xea, 0x05, 0x01, 0x84, 0xea, 0x05, 0x02, 0x4f, 0xea,
-            0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea, 0x24, 0x23, 0x64, 0xfa,
-            0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
+            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1, 0x0a, 0x01,
+            0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68, 0x2a, 0x60, 0x63, 0x78,
+            0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea, 0x05, 0x00, 0x44, 0xea, 0x05, 0x01,
+            0x84, 0xea, 0x05, 0x02, 0x4f, 0xea, 0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea,
+            0x24, 0x23, 0x64, 0xfa, 0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
         ];
         let base = 0x1000u64;
         let instructions = disassemble_bytes(base, bytes).expect("sweep");
@@ -481,9 +480,9 @@ mod tests {
         use crate::isa::armv7::operand::DecodedOperand;
         let here = 0x1000u64;
         let far_target = 0x80_0000u64; // 8 MiB away — within B.W (T4) ±16 MiB
-        // operands_template: an Equal-cond branch to *some* original
-        // target. The widening encoder cares only about the cond
-        // and overrides the target.
+                                       // operands_template: an Equal-cond branch to *some* original
+                                       // target. The widening encoder cares only about the cond
+                                       // and overrides the target.
         let template = vec![
             DecodedOperand::Condition(0), // eq
             DecodedOperand::BranchTarget(here.wrapping_add(8)),
@@ -500,8 +499,7 @@ mod tests {
         // Re-disassemble: should be two Thumb-2 32-bit B
         // instructions. First is the inverted-cond (B<ne>) to
         // here+8; second is unconditional B.W to far_target.
-        let decoded =
-            disassemble_bytes(here, &out.bytes).expect("decode widened pair");
+        let decoded = disassemble_bytes(here, &out.bytes).expect("decode widened pair");
         assert_eq!(decoded.len(), 2, "expected exactly two instructions");
         assert_eq!(decoded[0].mnemonic, ThumbMnemonicGenerated::B);
         assert_eq!(decoded[1].mnemonic, ThumbMnemonicGenerated::B);
@@ -534,7 +532,7 @@ mod tests {
         use crate::isa::armv7::operand::DecodedOperand;
         let here = 0x1000u64;
         let far_target = 0x40_0000u64; // 4 MiB
-        // Unconditional B template — cond = 14 (AL).
+                                       // Unconditional B template — cond = 14 (AL).
         let template = vec![
             DecodedOperand::Condition(14),
             DecodedOperand::BranchTarget(here.wrapping_add(8)),
@@ -548,8 +546,7 @@ mod tests {
         .expect("widening encode (unconditional)");
         assert_eq!(out.bytes.len(), 8);
 
-        let decoded =
-            disassemble_bytes(here, &out.bytes).expect("decode widened uncond");
+        let decoded = disassemble_bytes(here, &out.bytes).expect("decode widened uncond");
         // First instruction: B.W to far_target.
         assert_eq!(decoded[0].mnemonic, ThumbMnemonicGenerated::B);
         let target = decoded[0].operands.iter().find_map(|o| match o {
@@ -596,12 +593,8 @@ mod tests {
             }),
             DecodedOperand::Immediate(0x37),
         ];
-        let out = <ThumbIsa as Isa>::encode(
-            ThumbMnemonicGenerated::Mov,
-            &operands,
-            0,
-        )
-        .expect("encode");
+        let out =
+            <ThumbIsa as Isa>::encode(ThumbMnemonicGenerated::Mov, &operands, 0).expect("encode");
         // 16-bit T1 movs immediate is 2 bytes.
         assert!(out.bytes.len() == 2 || out.bytes.len() == 4);
         // Round-trip through the sweep.

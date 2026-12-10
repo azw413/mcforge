@@ -28,16 +28,13 @@ pub enum InitialiserPosition {
     /// initialiser without disturbing any existing ctor's
     /// behaviour.
     ///
-    /// Stage-B implementation: the new `.init_array` (originals
-    /// plus one new slot) and the extended `.rela.dyn` (originals
-    /// plus one new `R_AARCH64_RELATIVE`) are emitted in the
-    /// appended segment, and `.dynamic` is patched to point at
-    /// them via DT_INIT_ARRAY / DT_INIT_ARRAYSZ / DT_RELA /
-    /// DT_RELASZ / DT_RELACOUNT. New tags are inserted into
-    /// trailing DT_NULL slots — the input's `.dynamic` therefore
-    /// needs at least two unused DT_NULL entries when no
-    /// DT_INIT_ARRAY tag is already present (one if the tags
-    /// already exist).
+    /// The new `.init_array` (originals plus one new slot) and the
+    /// extended `.rela.dyn` (originals plus one new `R_AARCH64_RELATIVE`)
+    /// are emitted in the appended segment, and `.dynamic` is patched to
+    /// point at them via DT_INIT_ARRAY / DT_INIT_ARRAYSZ / DT_RELA /
+    /// DT_RELASZ / DT_RELACOUNT. When the input's `.dynamic` lacks spare
+    /// trailing DT_NULL entries for new tags, commit relocates `.dynamic`
+    /// into the appended segment and retargets PT_DYNAMIC.
     ///
     /// No chain-back: the user `body` is registered as a ctor in
     /// its own right and runs after all original ctors complete.
@@ -81,13 +78,11 @@ impl BinaryState {
     /// `x0`/`x1`/`x2` reaching the body carry the loader's
     /// `(argc, argv, envp)`; the body may ignore them.
     ///
-    /// ## Limits (Stage A)
+    /// ## Limits for `First` / `Last`
     ///
-    /// - The input must already have a non-empty `.init_array`.
-    ///   Synthesising `.init_array` from scratch (and growing
-    ///   `.rela.dyn` / extending `.dynamic`) is Stage B.
-    ///   Returns [`EditError::NoExistingInitArray`]
-    ///   otherwise.
+    /// - The input must already have a non-empty `.init_array`; use
+    ///   [`InitialiserPosition::Append`] to synthesise or extend one.
+    ///   Returns [`EditError::NoExistingInitArray`] otherwise.
     /// - We hijack a single slot per call (first or last). Other
     ///   slots run unchanged. Calling `add_initialiser` more
     ///   than once with the same position will hijack the same
@@ -192,8 +187,7 @@ impl BinaryState {
             InitialiserPosition::Append => unreachable!("handled above"),
         };
         let slot_offset_in_section = slot_index * 8;
-        let slot_vaddr =
-            init_array_section.address + slot_offset_in_section as u64;
+        let slot_vaddr = init_array_section.address + slot_offset_in_section as u64;
 
         let rela_dyn_idx = self
             .container
@@ -215,14 +209,17 @@ impl BinaryState {
             if entry_off + RELA_ENTRY_SIZE > rela_dyn_bytes.len() {
                 break;
             }
-            let r_offset = u64::from_le_bytes(
-                rela_dyn_bytes[entry_off..entry_off + 8].try_into().unwrap(),
-            );
+            let r_offset =
+                u64::from_le_bytes(rela_dyn_bytes[entry_off..entry_off + 8].try_into().unwrap());
             let r_info = u64::from_le_bytes(
-                rela_dyn_bytes[entry_off + 8..entry_off + 16].try_into().unwrap(),
+                rela_dyn_bytes[entry_off + 8..entry_off + 16]
+                    .try_into()
+                    .unwrap(),
             );
             let r_addend = i64::from_le_bytes(
-                rela_dyn_bytes[entry_off + 16..entry_off + 24].try_into().unwrap(),
+                rela_dyn_bytes[entry_off + 16..entry_off + 24]
+                    .try_into()
+                    .unwrap(),
             );
             // Lower 32 bits of r_info are the relocation type for
             // ELF64.
@@ -233,11 +230,9 @@ impl BinaryState {
                 break;
             }
         }
-        let rela_entry_off = found_entry_offset.ok_or(
-            EditError::NoMatchingRelaDynEntry {
-                init_array_vaddr: slot_vaddr,
-            },
-        )?;
+        let rela_entry_off = found_entry_offset.ok_or(EditError::NoMatchingRelaDynEntry {
+            init_array_vaddr: slot_vaddr,
+        })?;
 
         // The original ctor's runtime offset (from the addend)
         // equals its vaddr in the (un-relocated) .so — the
@@ -259,9 +254,11 @@ impl BinaryState {
                     && s.address == original_ctor_vaddr
             })
             .map(|s| s.id)
-            .ok_or_else(|| EditError::SymbolNotFound(format!(
-                "<original ctor at vaddr 0x{original_ctor_vaddr:x}>"
-            )))?;
+            .ok_or_else(|| {
+                EditError::SymbolNotFound(format!(
+                    "<original ctor at vaddr 0x{original_ctor_vaddr:x}>"
+                ))
+            })?;
 
         // Step 1: register the user body via add_function. It's
         // an ordinary appended function with its own
@@ -339,7 +336,7 @@ impl BinaryState {
             .container
             .macho_image
             .as_ref()
-            .ok_or(EditError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingMachoImage)?;
 
         // Find the `__init_offsets` section.
         let init_offsets_section = macho_image
@@ -370,8 +367,7 @@ impl BinaryState {
             .iter()
             .position(|s| s.address == init_offsets_section.vaddr)
             .ok_or(EditError::NoExistingInitArray)?;
-        let original_offsets_bytes =
-            self.container.sections[container_section_idx].bytes.clone();
+        let original_offsets_bytes = self.container.sections[container_section_idx].bytes.clone();
         let mut original_offset_bytes = [0u8; 4];
         original_offset_bytes
             .copy_from_slice(&original_offsets_bytes[slot_byte_offset..slot_byte_offset + 4]);
@@ -444,7 +440,7 @@ impl BinaryState {
     ///      vaddr);
     ///    - appending one new `R_AARCH64_RELATIVE` entry for
     ///      each pending slot, addend = the body's vaddr.
-    ///    Place the result in the segment.
+    ///      Place the result in the segment.
     /// 4. Override `.dynamic` to:
     ///    - add `DT_INIT_ARRAY` / `DT_INIT_ARRAYSZ` if absent,
     ///      or update them if present;
@@ -479,16 +475,12 @@ impl BinaryState {
         // Original .init_array section, if present. Empty Vec
         // when absent — we can still synthesise a fresh
         // .init_array entirely.
-        let original_init_array_section = container
-            .sections
-            .iter()
-            .find(|s| s.name == ".init_array");
+        let original_init_array_section =
+            container.sections.iter().find(|s| s.name == ".init_array");
         let original_init_array_bytes: Vec<u8> = original_init_array_section
             .map(|s| s.bytes.clone())
             .unwrap_or_default();
-        let original_init_array_vaddr = original_init_array_section
-            .map(|s| s.address)
-            .unwrap_or(0);
+        let original_init_array_vaddr = original_init_array_section.map(|s| s.address).unwrap_or(0);
         let original_init_array_len = original_init_array_bytes.len() as u64;
 
         // Build new .init_array bytes: original + one 8-byte
@@ -573,7 +565,7 @@ impl BinaryState {
         let mut combined: Vec<(u64, u64, i64)> =
             Vec::with_capacity(decoded.len() + new_relative_entries.len());
         combined.extend(decoded.iter().take(original_relacount_usize).copied());
-        combined.extend(new_relative_entries.into_iter());
+        combined.extend(new_relative_entries);
         combined.extend(decoded.iter().skip(original_relacount_usize).copied());
 
         let mut new_rela_dyn = Vec::with_capacity(combined.len() * RELA_ENTRY_SIZE);
@@ -608,10 +600,11 @@ impl BinaryState {
             .iter()
             .position(|s| s.name == ".dynamic")
             .ok_or(EditError::AppendMissingElfImage)?;
-        let starting_dynamic: Vec<crate::container::DynamicEntry> = match overrides.get(&dynamic_index) {
-            Some(bytes) => dx::parse_dynamic(bytes, container.is_64())?,
-            None => image.dynamic.clone(),
-        };
+        let starting_dynamic: Vec<crate::container::DynamicEntry> =
+            match overrides.get(&dynamic_index) {
+                Some(bytes) => dx::parse_dynamic(bytes, container.is_64())?,
+                None => image.dynamic.clone(),
+            };
         let has_init_array_tag = starting_dynamic
             .iter()
             .any(|e| e.tag == DT_INIT_ARRAY as u64);
@@ -636,8 +629,7 @@ impl BinaryState {
                 (DT_INIT_ARRAY as u64, new_init_array_vaddr),
                 (DT_INIT_ARRAYSZ as u64, new_init_array_size),
             ];
-            new_dynamic_entries =
-                dx::insert_dynamic_tags_growing(&new_dynamic_entries, additions);
+            new_dynamic_entries = dx::insert_dynamic_tags_growing(&new_dynamic_entries, additions);
         }
         let new_dynamic_bytes = dx::encode_dynamic(&new_dynamic_entries, container.is_64());
         overrides.insert(dynamic_index, new_dynamic_bytes);

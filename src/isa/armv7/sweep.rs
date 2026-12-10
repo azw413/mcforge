@@ -33,9 +33,7 @@ use super::neon_table_generated::{match_thumb as match_neon_thumb, NeonOpcodeGen
 use super::operand::{DecodeError, DecodedOperand};
 use super::read_instruction;
 use super::table::ThumbWidth;
-use super::table_generated::{
-    match_generated, ThumbMnemonicGenerated, ThumbOpcodeGenerated,
-};
+use super::table_generated::{match_generated, ThumbMnemonicGenerated, ThumbOpcodeGenerated};
 
 /// A single Thumb instruction after sweep. Carries enough
 /// state for the CFG / encoder to operate without re-decoding.
@@ -118,7 +116,11 @@ impl std::fmt::Display for ThumbDisassembleError {
                 f,
                 "Thumb sweep: input truncated at offset {offset} (available {available})",
             ),
-            Self::NoMatch { address, word, width } => write!(
+            Self::NoMatch {
+                address,
+                word,
+                width,
+            } => write!(
                 f,
                 "Thumb sweep: no opcode at 0x{address:x} (word 0x{word:08x}, width {width:?})",
             ),
@@ -131,27 +133,23 @@ impl std::error::Error for ThumbDisassembleError {}
 impl From<DecodeError> for ThumbDisassembleError {
     fn from(err: DecodeError) -> Self {
         match err {
-            DecodeError::TruncatedInput { offset, available, .. } => {
-                ThumbDisassembleError::Truncated { offset, available }
-            }
-            DecodeError::NoMatchingOpcode { word, width_bytes } => {
-                ThumbDisassembleError::NoMatch {
-                    address: 0,
-                    word,
-                    width: if width_bytes == 4 {
-                        ThumbWidth::Word
-                    } else {
-                        ThumbWidth::Halfword
-                    },
-                }
-            }
-            DecodeError::OperandDecode { .. } => {
-                ThumbDisassembleError::NoMatch {
-                    address: 0,
-                    word: 0,
-                    width: ThumbWidth::Halfword,
-                }
-            }
+            DecodeError::TruncatedInput {
+                offset, available, ..
+            } => ThumbDisassembleError::Truncated { offset, available },
+            DecodeError::NoMatchingOpcode { word, width_bytes } => ThumbDisassembleError::NoMatch {
+                address: 0,
+                word,
+                width: if width_bytes == 4 {
+                    ThumbWidth::Word
+                } else {
+                    ThumbWidth::Halfword
+                },
+            },
+            DecodeError::OperandDecode { .. } => ThumbDisassembleError::NoMatch {
+                address: 0,
+                word: 0,
+                width: ThumbWidth::Halfword,
+            },
         }
     }
 }
@@ -169,7 +167,9 @@ pub fn disassemble_bytes(
         let address = base_address.wrapping_add(cursor as u64);
         let (word, width_bytes) = match read_instruction(bytes, cursor) {
             Ok(v) => v,
-            Err(DecodeError::TruncatedInput { offset, available, .. }) => {
+            Err(DecodeError::TruncatedInput {
+                offset, available, ..
+            }) => {
                 return Err(ThumbDisassembleError::Truncated { offset, available });
             }
             Err(other) => {
@@ -225,9 +225,12 @@ pub fn disassemble_bytes(
                 // returns the row + the (potentially
                 // normalised) word the operand decoder
                 // should use.
-                let (neon_row, _norm_word) = match_neon_thumb(word).ok_or(
-                    ThumbDisassembleError::NoMatch { address, word, width },
-                )?;
+                let (neon_row, _norm_word) =
+                    match_neon_thumb(word).ok_or(ThumbDisassembleError::NoMatch {
+                        address,
+                        word,
+                        width,
+                    })?;
                 // NEON / coprocessor rows: their format
                 // strings use elaborate split-bitfield codes
                 // (`%A`, `%D`, multi-position `R`s) that the
@@ -240,15 +243,14 @@ pub fn disassemble_bytes(
                     bits: word,
                     mask: 0xFFFF_FFFF,
                 }];
-                (
-                    ThumbMnemonicGenerated::Nop,
-                    operands,
-                    None,
-                    Some(neon_row),
-                )
+                (ThumbMnemonicGenerated::Nop, operands, None, Some(neon_row))
             }
             None => {
-                return Err(ThumbDisassembleError::NoMatch { address, word, width });
+                return Err(ThumbDisassembleError::NoMatch {
+                    address,
+                    word,
+                    width,
+                });
             }
         };
         out.push(ThumbDecodedInstruction {
@@ -272,12 +274,11 @@ mod tests {
     #[test]
     fn disassembles_full_assembled_program() {
         let bytes: &[u8] = &[
-            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1,
-            0x0a, 0x01, 0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68,
-            0x2a, 0x60, 0x63, 0x78, 0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea,
-            0x05, 0x00, 0x44, 0xea, 0x05, 0x01, 0x84, 0xea, 0x05, 0x02, 0x4f, 0xea,
-            0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea, 0x24, 0x23, 0x64, 0xfa,
-            0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
+            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1, 0x0a, 0x01,
+            0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68, 0x2a, 0x60, 0x63, 0x78,
+            0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea, 0x05, 0x00, 0x44, 0xea, 0x05, 0x01,
+            0x84, 0xea, 0x05, 0x02, 0x4f, 0xea, 0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea,
+            0x24, 0x23, 0x64, 0xfa, 0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
         ];
         let insns = disassemble_bytes(0x1000, bytes).expect("sweep");
         assert_eq!(insns.len(), 24);

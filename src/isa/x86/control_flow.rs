@@ -2,7 +2,7 @@
 //! `FlowControl` onto the crate-neutral [`ControlFlow`].
 
 use crate::isa::x86::sweep::X86DecodedInstruction;
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 use iced_x86::FlowControl;
 
 impl InstructionInfo for X86DecodedInstruction {

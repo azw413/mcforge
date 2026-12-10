@@ -50,15 +50,15 @@
 //!    - `Trap` → conservatively continue (most syscalls return).
 //! 4. A halfword that has already been classified is skipped.
 
+use crate::isa::armv7::format_decode::decode_operands_from_format;
+use crate::isa::armv7::neon_table_generated::match_thumb as match_neon_thumb;
 use crate::isa::armv7::operand::DecodeError;
+use crate::isa::armv7::operand::DecodedOperand;
 use crate::isa::armv7::read_instruction;
 use crate::isa::armv7::sweep::ThumbDecodedInstruction;
 use crate::isa::armv7::table::ThumbWidth;
 use crate::isa::armv7::table_generated::{match_generated, ThumbMnemonicGenerated};
-use crate::isa::armv7::neon_table_generated::match_thumb as match_neon_thumb;
-use crate::isa::armv7::format_decode::decode_operands_from_format;
-use crate::isa::armv7::operand::DecodedOperand;
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
 /// Result of recursive-descent Thumb disassembly.
@@ -139,7 +139,7 @@ pub fn disassemble_recursive(
     let in_range = |address: u64| {
         address >= base_address
             && address < aligned_end
-            && (address - base_address) % 2 == 0
+            && (address - base_address).is_multiple_of(2)
     };
 
     // status maps the *start* address of every classified
@@ -184,13 +184,19 @@ pub fn disassemble_recursive(
                             }
                             None
                         }
-                        ControlFlow::ConditionalJump { target, fallthrough } => {
+                        ControlFlow::ConditionalJump {
+                            target,
+                            fallthrough,
+                        } => {
                             if in_range(target) {
                                 worklist.push(target);
                             }
                             Some(fallthrough)
                         }
-                        ControlFlow::Call { target, fallthrough } => {
+                        ControlFlow::Call {
+                            target,
+                            fallthrough,
+                        } => {
                             // Static call targets within
                             // range are enqueued. Cross-mode
                             // BLX would land on an ARM-mode
@@ -266,9 +272,8 @@ fn decode_one(
         }
         None if width_bytes == 4 => {
             // NEON / coprocessor.
-            let (neon_row, _norm) = match_neon_thumb(word).ok_or(
-                DecodeError::NoMatchingOpcode { word, width_bytes },
-            )?;
+            let (neon_row, _norm) = match_neon_thumb(word)
+                .ok_or(DecodeError::NoMatchingOpcode { word, width_bytes })?;
             let operands = vec![DecodedOperand::OpaqueBits {
                 bits: word,
                 mask: 0xFFFF_FFFF,
@@ -386,7 +391,14 @@ fn accumulate(
     data_ranges: &mut Vec<DataRange>,
 ) {
     if data_reason.is_some() && *data_reason != Some(reason) {
-        flush_data(bytes, base_address, address, data_start, data_reason, data_ranges);
+        flush_data(
+            bytes,
+            base_address,
+            address,
+            data_start,
+            data_reason,
+            data_ranges,
+        );
     }
     if data_start.is_none() {
         *data_start = Some(address);
@@ -423,12 +435,11 @@ mod tests {
     fn linear_thumb_function_disassembles_completely() {
         // Reuse the 24-instruction fixture.
         let bytes: &[u8] = &[
-            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1,
-            0x0a, 0x01, 0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68,
-            0x2a, 0x60, 0x63, 0x78, 0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea,
-            0x05, 0x00, 0x44, 0xea, 0x05, 0x01, 0x84, 0xea, 0x05, 0x02, 0x4f, 0xea,
-            0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea, 0x24, 0x23, 0x64, 0xfa,
-            0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
+            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1, 0x0a, 0x01,
+            0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68, 0x2a, 0x60, 0x63, 0x78,
+            0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea, 0x05, 0x00, 0x44, 0xea, 0x05, 0x01,
+            0x84, 0xea, 0x05, 0x02, 0x4f, 0xea, 0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea,
+            0x24, 0x23, 0x64, 0xfa, 0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
         ];
         let dis = disassemble_recursive(0x1000, bytes, &[0x1000]);
         // The function ends at `pop {…, pc}` (Return) which
@@ -448,9 +459,7 @@ mod tests {
     fn entry_points_with_thumb_low_bit_set_are_normalised() {
         // The same fixture, but the entry point has the
         // Thumb low bit set (ELF convention).
-        let bytes: &[u8] = &[
-            0xf0, 0xb5, 0x70, 0x47,
-        ];
+        let bytes: &[u8] = &[0xf0, 0xb5, 0x70, 0x47];
         let dis = disassemble_recursive(0x1000, bytes, &[0x1001]);
         assert!(!dis.instructions.is_empty());
         assert_eq!(dis.instructions[0].address, 0x1000);

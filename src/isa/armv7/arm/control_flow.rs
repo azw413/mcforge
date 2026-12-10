@@ -22,7 +22,7 @@
 use super::sweep::ArmDecodedInstruction;
 use super::table_generated::ArmMnemonicGenerated as M;
 use crate::isa::armv7::operand::{DecodedOperand, RegisterClass};
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 
 const ARM_AL: u32 = 0xe; // condition code "always".
 
@@ -48,14 +48,23 @@ impl InstructionInfo for ArmDecodedInstruction {
                 let is_link = (self.word >> 24) & 0x1 == 1;
                 let target = direct_branch_target(&self.operands);
                 match (target, is_link, is_unconditional) {
-                    (Some(target), true, _) => ControlFlow::Call { target, fallthrough },
+                    (Some(target), true, _) => ControlFlow::Call {
+                        target,
+                        fallthrough,
+                    },
                     (Some(target), false, true) => ControlFlow::Jump { target },
-                    (Some(target), false, false) => ControlFlow::ConditionalJump { target, fallthrough },
+                    (Some(target), false, false) => ControlFlow::ConditionalJump {
+                        target,
+                        fallthrough,
+                    },
                     (None, _, _) => ControlFlow::Fall,
                 }
             }
             M::Blx => match direct_branch_target(&self.operands) {
-                Some(target) => ControlFlow::Call { target, fallthrough },
+                Some(target) => ControlFlow::Call {
+                    target,
+                    fallthrough,
+                },
                 None => ControlFlow::IndirectCall { fallthrough },
             },
             M::Bx => {

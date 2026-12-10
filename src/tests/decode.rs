@@ -76,14 +76,14 @@ fn decodes_simd_struct_and_rcpc_loadstores() {
     // (word, expected mnemonic) — otool-confirmed.
     let cases: &[(u32, &str)] = &[
         // AdvSIMD multiple-structure interleaved loads/stores.
-        (0x4c408da4, "ld2"),  // LD2 {v4.2d,v5.2d},[x13]
-        (0x4c404d80, "ld3"),  // LD3 ...
-        (0x4c008dc0, "st2"),  // ST2 ... (store, L=0)
-        (0x4c9f8dd2, "st2"),  // ST2 ... post-index
-        (0x0cdf8166, "ld2"),  // LD2 Q=0, post-index
+        (0x4c408da4, "ld2"), // LD2 {v4.2d,v5.2d},[x13]
+        (0x4c404d80, "ld3"), // LD3 ...
+        (0x4c008dc0, "st2"), // ST2 ... (store, L=0)
+        (0x4c9f8dd2, "st2"), // ST2 ... post-index
+        (0x0cdf8166, "ld2"), // LD2 Q=0, post-index
         // RCpc: LDAPR (load-acquire), base-register only.
-        (0xf8bfc108, "ldapr"),  // LDAPR x8,[x8]
-        (0xb8bfc000, "ldapr"),  // LDAPR w0,[x0]
+        (0xf8bfc108, "ldapr"), // LDAPR x8,[x8]
+        (0xb8bfc000, "ldapr"), // LDAPR w0,[x0]
         // RCpc2: unscaled acquire/release load/store.
         (0x19430108, "ldapurb"),
         (0xd9408129, "ldapur"), // 64-bit
@@ -114,17 +114,21 @@ fn decodes_and_reencodes_pointer_auth() {
         (0xd50323ff, "autibsp"),
         (0xd65f0bff, "retaa"),
         (0xd65f0fff, "retab"),
-        (0xdac123f0, "paciza"),       // paciza x16 (zero-modifier)
-        (0xdac143e0, "xpaci"),        // xpaci x0
-        (0xdac101b0, "pacia"),        // pacia x16,x13 (two-register)
-        (0xdac10a30, "pacda"),        // pacda x16,x17
-        (0xd63f091f, "blraaz"),       // blraaz x8
-        (0xd73f0a11, "blraa"),        // blraa x16,x17 (modifier in bits[4:0])
+        (0xdac123f0, "paciza"), // paciza x16 (zero-modifier)
+        (0xdac143e0, "xpaci"),  // xpaci x0
+        (0xdac101b0, "pacia"),  // pacia x16,x13 (two-register)
+        (0xdac10a30, "pacda"),  // pacda x16,x17
+        (0xd63f091f, "blraaz"), // blraaz x8
+        (0xd73f0a11, "blraa"),  // blraa x16,x17 (modifier in bits[4:0])
     ];
     for &(word, mnemonic) in cases {
         let decoded = aarch64::decode_instruction(0x1000, word)
             .unwrap_or_else(|e| panic!("{word:#010x} ({mnemonic}) failed to decode: {e:?}"));
-        assert_eq!(decoded.mnemonic.as_str(), mnemonic, "mnemonic for {word:#010x}");
+        assert_eq!(
+            decoded.mnemonic.as_str(),
+            mnemonic,
+            "mnemonic for {word:#010x}"
+        );
         // Symmetric re-encode reproduces the original word.
         let template = InstructionTemplate {
             address: 0x1000,
@@ -133,7 +137,10 @@ fn decodes_and_reencodes_pointer_auth() {
         };
         let reencoded = aarch64::encode_instruction(&template)
             .unwrap_or_else(|e| panic!("{word:#010x} ({mnemonic}) failed to re-encode: {e:?}"));
-        assert_eq!(reencoded, word, "re-encode mismatch for {mnemonic} {word:#010x}");
+        assert_eq!(
+            reencoded, word,
+            "re-encode mismatch for {mnemonic} {word:#010x}"
+        );
     }
 }
 
@@ -155,7 +162,11 @@ fn simd_ldst_list_counts() {
     for &(word, mnemonic, count) in cases {
         let decoded = aarch64::decode_instruction(0x1000, word)
             .unwrap_or_else(|e| panic!("{word:#010x} failed to decode: {e:?}"));
-        assert_eq!(decoded.mnemonic.as_str(), mnemonic, "mnemonic for {word:#010x}");
+        assert_eq!(
+            decoded.mnemonic.as_str(),
+            mnemonic,
+            "mnemonic for {word:#010x}"
+        );
         let Some(DecodedOperand::VectorList(list)) = decoded.operands.first() else {
             panic!("{word:#010x}: first operand isn't a vector list");
         };
@@ -278,13 +289,21 @@ fn conditional_select_alias_requires_equal_source_registers() {
     // csinv x12, x12, x13, hs — distinct Rm, must stay csinv (keep x13).
     let csinv = aarch64::disassemble_bytes(0x1000, &[0x8c, 0x21, 0x8d, 0xda]).unwrap();
     assert_eq!(
-        format!("{} {}", csinv[0].format_mnemonic(), csinv[0].format_operands()),
+        format!(
+            "{} {}",
+            csinv[0].format_mnemonic(),
+            csinv[0].format_operands()
+        ),
         "csinv x12, x12, x13, hs"
     );
     // csneg x5, x6, x7, gt — distinct Rm, must stay csneg (keep x7).
     let csneg = aarch64::disassemble_bytes(0x1000, &[0xc5, 0xc4, 0x87, 0xda]).unwrap();
     assert_eq!(
-        format!("{} {}", csneg[0].format_mnemonic(), csneg[0].format_operands()),
+        format!(
+            "{} {}",
+            csneg[0].format_mnemonic(),
+            csneg[0].format_operands()
+        ),
         "csneg x5, x6, x7, gt"
     );
 

@@ -1899,9 +1899,7 @@ pub fn normalise_neon_thumb(given: u32) -> Option<u32> {
         Some(g)
     } else if (given & 0xff000000) == 0xf9000000 {
         Some(given ^ (0xf9000000 ^ 0xf4000000))
-    } else if (given & 0xff000000) == 0xfe000000
-        || (given & 0xff000000) == 0xfc000000
-    {
+    } else if (given & 0xff000000) == 0xfe000000 || (given & 0xff000000) == 0xfc000000 {
         // BFloat16 NEON: no top-byte transform.
         Some(given)
     } else if (given & 0xff900f5f) == 0xee800b10 {

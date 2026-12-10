@@ -6,8 +6,10 @@
 
 use mcforge::isa::aarch64::Aarch64Isa;
 use mcforge::isa::aarch64::DecodedOperand;
+use mcforge::isa::aarch64::{
+    decode_instruction, encode_instruction, Aarch64Mnemonic, InstructionTemplate,
+};
 use mcforge::isa::aarch64::{Register, RegisterClass};
-use mcforge::isa::aarch64::{Aarch64Mnemonic, decode_instruction, encode_instruction, InstructionTemplate};
 use mcforge::isa::Isa;
 
 #[test]
@@ -17,16 +19,14 @@ fn widened_adr_roundtrips_exact_target() {
     let here: u64 = 0x100_0000;
     let target: u64 = here + 8 * 1024 * 1024 + 0xabc; // non-page-aligned
     let template = vec![
-        DecodedOperand::Register(Register { class: RegisterClass::X, index: 9 }),
+        DecodedOperand::Register(Register {
+            class: RegisterClass::X,
+            index: 9,
+        }),
         DecodedOperand::BranchTarget(target),
     ];
-    let out = Aarch64Isa::encode_widened_pcrel_data(
-        Aarch64Mnemonic::Adr,
-        &template,
-        here,
-        target,
-    )
-    .expect("widened encode");
+    let out = Aarch64Isa::encode_widened_pcrel_data(Aarch64Mnemonic::Adr, &template, here, target)
+        .expect("widened encode");
     assert_eq!(out.bytes.len(), 8);
 
     let w0 = u32::from_le_bytes(out.bytes[0..4].try_into().unwrap());
@@ -48,14 +48,19 @@ fn widened_adr_roundtrips_exact_target() {
 
     // Negative direction: target below the instruction.
     let low_target: u64 = here - (6 * 1024 * 1024) - 0x123;
-    let out = Aarch64Isa::encode_widened_pcrel_data(Aarch64Mnemonic::Adr, &template, here, low_target)
-        .expect("widened encode negative");
+    let out =
+        Aarch64Isa::encode_widened_pcrel_data(Aarch64Mnemonic::Adr, &template, here, low_target)
+            .expect("widened encode negative");
     let w0 = u32::from_le_bytes(out.bytes[0..4].try_into().unwrap());
     let w1 = u32::from_le_bytes(out.bytes[4..8].try_into().unwrap());
     let d0 = decode_instruction(here, w0).unwrap();
     let d1 = decode_instruction(here + 4, w1).unwrap();
-    let DecodedOperand::PageTarget(page) = d0.operands[1] else { panic!() };
-    let DecodedOperand::Immediate(offset) = d1.operands[2] else { panic!() };
+    let DecodedOperand::PageTarget(page) = d0.operands[1] else {
+        panic!()
+    };
+    let DecodedOperand::Immediate(offset) = d1.operands[2] else {
+        panic!()
+    };
     assert_eq!(page + offset as u64, low_target);
 }
 
@@ -69,7 +74,10 @@ fn in_range_adr_still_encodes_natively() {
         address: here,
         mnemonic: Aarch64Mnemonic::Adr,
         operands: vec![
-            DecodedOperand::Register(Register { class: RegisterClass::X, index: 0 }),
+            DecodedOperand::Register(Register {
+                class: RegisterClass::X,
+                index: 0,
+            }),
             DecodedOperand::BranchTarget(target),
         ],
     })

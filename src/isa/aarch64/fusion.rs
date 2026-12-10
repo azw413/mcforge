@@ -7,11 +7,9 @@
 use super::isa_impl::{Aarch64Isa, AarchMacroKind};
 use super::{Aarch64Mnemonic, DecodedOperand, Register};
 use crate::container::{Container, RelocationKind};
+use crate::isa::ir::{MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target};
 use crate::isa::FusionRelocationInfo;
 use crate::mc::BasicBlockId;
-use crate::rewrite::ir::{
-    MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target,
-};
 use std::collections::HashMap;
 
 /// Walk a flat list of singleton instructions and fuse
@@ -28,13 +26,9 @@ pub(super) fn fuse_macros(
     while let Some(current) = iter.next() {
         if matches!(current.mnemonic, Aarch64Mnemonic::Adrp) {
             if let Some(next) = iter.peek() {
-                if let Some(macro_op) = try_fuse_adrp_add(
-                    &current,
-                    next,
-                    block_at_address,
-                    container,
-                    relocations,
-                ) {
+                if let Some(macro_op) =
+                    try_fuse_adrp_add(&current, next, block_at_address, container, relocations)
+                {
                     iter.next();
                     ops.push(RewriteOp::Macro(macro_op));
                     continue;
@@ -68,21 +62,16 @@ fn try_fuse_adrp_ldst(
         _ => return None,
     };
     let companion_base = match companion.operands.as_slice() {
-        [
-            RewriteOperand::Decoded(DecodedOperand::Register(_)),
-            RewriteOperand::Decoded(DecodedOperand::Memory(memory)),
-        ] => &memory.base,
+        [RewriteOperand::Decoded(DecodedOperand::Register(_)), RewriteOperand::Decoded(DecodedOperand::Memory(memory))] => {
+            &memory.base
+        }
         _ => return None,
     };
     if !same_register(adrp_rd, companion_base) {
         return None;
     }
-    let target = macro_target_from_relocations(
-        adrp,
-        companion,
-        relocations,
-        CompanionRelocKind::LoadStore,
-    )?;
+    let target =
+        macro_target_from_relocations(adrp, companion, relocations, CompanionRelocKind::LoadStore)?;
     Some(MacroOp {
         kind: AarchMacroKind::AccessValue,
         register: adrp_rd.clone(),
@@ -114,18 +103,11 @@ fn try_fuse_adrp_add(
     let (add_rd, add_rn, add_imm) = match (add.mnemonic, add.operands.as_slice()) {
         (
             Aarch64Mnemonic::Add,
-            [
-                RewriteOperand::Decoded(DecodedOperand::Register(rd)),
-                RewriteOperand::Decoded(DecodedOperand::Register(rn)),
-                RewriteOperand::Decoded(DecodedOperand::Immediate(imm)),
-            ],
+            [RewriteOperand::Decoded(DecodedOperand::Register(rd)), RewriteOperand::Decoded(DecodedOperand::Register(rn)), RewriteOperand::Decoded(DecodedOperand::Immediate(imm))],
         ) => (rd, rn, *imm),
         (
             Aarch64Mnemonic::Mov,
-            [
-                RewriteOperand::Decoded(DecodedOperand::Register(rd)),
-                RewriteOperand::Decoded(DecodedOperand::Register(rn)),
-            ],
+            [RewriteOperand::Decoded(DecodedOperand::Register(rd)), RewriteOperand::Decoded(DecodedOperand::Register(rn))],
         ) => (rd, rn, 0_i64),
         _ => return None,
     };
@@ -133,7 +115,7 @@ fn try_fuse_adrp_add(
     if !same_register(adrp_rd, add_rd) || !same_register(adrp_rd, add_rn) {
         return None;
     }
-    if add_imm < 0 || add_imm > 0xfff {
+    if !(0..=0xfff).contains(&add_imm) {
         return None;
     }
 
@@ -150,23 +132,19 @@ fn try_fuse_adrp_add(
         });
     }
 
-    let target = match macro_target_from_relocations(
-        adrp,
-        add,
-        relocations,
-        CompanionRelocKind::Add,
-    ) {
-        Some(t) => t,
-        None => {
-            let combined_address = match adrp_target {
-                Target::Absolute(page) => page.wrapping_add(add_imm as u64),
-                Target::Block(_) | Target::Symbol(_) | Target::Constant(_) => {
-                    return None;
-                }
-            };
-            resolve_address(combined_address, block_at_address, container)
-        }
-    };
+    let target =
+        match macro_target_from_relocations(adrp, add, relocations, CompanionRelocKind::Add) {
+            Some(t) => t,
+            None => {
+                let combined_address = match adrp_target {
+                    Target::Absolute(page) => page.wrapping_add(add_imm as u64),
+                    Target::Block(_) | Target::Symbol(_) | Target::Constant(_) => {
+                        return None;
+                    }
+                };
+                resolve_address(combined_address, block_at_address, container)
+            }
+        };
 
     Some(MacroOp {
         kind: AarchMacroKind::LoadAddress,
@@ -220,7 +198,7 @@ fn companion_reloc_matches(actual: RelocationKind, expected: CompanionRelocKind)
 }
 
 fn same_register(a: &Register, b: &Register) -> bool {
-    use crate::isa::aarch64::RegisterClass::{W, WOrSp, X, XOrSp};
+    use crate::isa::aarch64::RegisterClass::{WOrSp, XOrSp, W, X};
     if a.index != b.index {
         return false;
     }

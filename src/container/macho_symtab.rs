@@ -38,7 +38,7 @@ pub struct Nlist64 {
 
 impl Nlist64 {
     /// The 16-byte on-disk encoding.
-    pub fn to_le_bytes(&self) -> [u8; 16] {
+    pub fn to_le_bytes(self) -> [u8; 16] {
         let mut out = [0u8; 16];
         out[0..4].copy_from_slice(&self.n_strx.to_le_bytes());
         out[4] = self.n_type;
@@ -63,7 +63,7 @@ impl Nlist64 {
 /// Parse a symbol table blob (Mach-O nlist_64 × N) into a
 /// list of entries.
 pub fn parse_symtab(bytes: &[u8]) -> Result<Vec<Nlist64>, ContainerWriteError> {
-    if bytes.len() % 16 != 0 {
+    if !bytes.len().is_multiple_of(16) {
         return Err(ContainerWriteError::ObjectWrite(format!(
             "Mach-O symtab: byte length {} not a multiple of 16",
             bytes.len(),
@@ -106,11 +106,9 @@ pub fn append_strtab(source: &[u8], new_name: &str) -> (u32, Vec<u8>) {
 /// Mach-O symbol type/category encoding for an external
 /// defined symbol:
 ///   - n_type = N_EXT | N_SECT
-///       N_EXT = 0x01 (external)
-///       N_SECT = 0x0e (defined in some section, indicated by
-///                      n_sect)
-///   - n_sect = 1-indexed section number (the new __APPENDED
-///              section)
+///     N_EXT = 0x01 (external)
+///     N_SECT = 0x0e (defined in some section, indicated by n_sect)
+///   - n_sect = 1-indexed section number (the new __APPENDED section)
 ///   - n_desc = 0 (no flags)
 pub fn external_defined_nlist(strtab_offset: u32, n_sect: u8, value: u64) -> Nlist64 {
     const N_EXT: u8 = 0x01;
@@ -187,16 +185,43 @@ mod tests {
     fn shift_defined_symbol_values_only_moves_defined_syms_above_growth_point() {
         let mut e = vec![
             // defined section symbol above growth_point → shifted (the crashing case)
-            Nlist64 { n_strx: 1, n_type: 0x0e, n_sect: 1, n_desc: 0, n_value: 0xa8d8 },
+            Nlist64 {
+                n_strx: 1,
+                n_type: 0x0e,
+                n_sect: 1,
+                n_desc: 0,
+                n_value: 0xa8d8,
+            },
             // defined external symbol below growth_point → untouched
-            Nlist64 { n_strx: 2, n_type: 0x0f, n_sect: 1, n_desc: 0, n_value: 0x100 },
+            Nlist64 {
+                n_strx: 2,
+                n_type: 0x0f,
+                n_sect: 1,
+                n_desc: 0,
+                n_value: 0x100,
+            },
             // undefined external (N_UNDF) above growth_point → untouched (no address)
-            Nlist64 { n_strx: 3, n_type: 0x01, n_sect: 0, n_desc: 0, n_value: 0xb000 },
+            Nlist64 {
+                n_strx: 3,
+                n_type: 0x01,
+                n_sect: 0,
+                n_desc: 0,
+                n_value: 0xb000,
+            },
             // debug stab (N_FUN=0x24) above growth_point → untouched
-            Nlist64 { n_strx: 4, n_type: 0x24, n_sect: 1, n_desc: 0, n_value: 0xc000 },
+            Nlist64 {
+                n_strx: 4,
+                n_type: 0x24,
+                n_sect: 1,
+                n_desc: 0,
+                n_value: 0xc000,
+            },
         ];
         shift_defined_symbol_values(&mut e, 0x800, 0x10000);
-        assert_eq!(e[0].n_value, 0x1a8d8, "defined section sym above growth_point += delta");
+        assert_eq!(
+            e[0].n_value, 0x1a8d8,
+            "defined section sym above growth_point += delta"
+        );
         assert_eq!(e[1].n_value, 0x100, "below growth_point untouched");
         assert_eq!(e[2].n_value, 0xb000, "undefined untouched");
         assert_eq!(e[3].n_value, 0xc000, "stab untouched");

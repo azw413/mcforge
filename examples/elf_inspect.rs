@@ -14,9 +14,7 @@
 //! inputs are rejected with a clear error.
 
 use object::elf;
-use object::read::elf::{
-    Dyn, ElfFile64, NoteIterator, ProgramHeader, SectionHeader, Sym,
-};
+use object::read::elf::{Dyn, ElfFile64, NoteIterator, ProgramHeader, SectionHeader, Sym};
 use object::read::{Object, ObjectSection};
 use object::Endianness;
 use std::env;
@@ -250,11 +248,7 @@ fn print_section_headers(file: &ElfFile64<Endianness>, data: &[u8]) {
         // so the table stays readable.
         let flags = header.sh_flags(endian);
         if flags != 0 {
-            println!(
-                "        flags=0x{:x}  {}",
-                flags,
-                sh_flags_string(flags),
-            );
+            println!("        flags=0x{:x}  {}", flags, sh_flags_string(flags),);
         }
     }
     println!();
@@ -630,7 +624,9 @@ fn print_build_id(file: &ElfFile64<Endianness>) {
         if header.sh_type(endian) != elf::SHT_NOTE {
             continue;
         }
-        let Ok(data) = header.data(endian, file.data()) else { continue };
+        let Ok(data) = header.data(endian, file.data()) else {
+            continue;
+        };
         let Ok(mut iter) = NoteIterator::<elf::FileHeader64<Endianness>>::new(
             endian,
             header.sh_addralign(endian),
@@ -674,7 +670,10 @@ fn print_eh_frame_hdr(file: &ElfFile64<Endianness>) {
         return;
     };
     if data.len() < 4 {
-        println!("  malformed: section is {} bytes (header is 4 bytes)\n", data.len());
+        println!(
+            "  malformed: section is {} bytes (header is 4 bytes)\n",
+            data.len()
+        );
         return;
     }
 

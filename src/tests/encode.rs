@@ -1345,7 +1345,10 @@ fn encode_mov_w_from_wsp_uses_add_alias() {
     let instruction = template(
         0,
         Aarch64Mnemonic::Mov,
-        vec![DecodedOperand::Register(wd_sp), DecodedOperand::Register(wsp)],
+        vec![
+            DecodedOperand::Register(wd_sp),
+            DecodedOperand::Register(wsp),
+        ],
     );
     assert_eq!(aarch64::encode_instruction(&instruction), Ok(0x110003e8));
 }
@@ -1382,7 +1385,10 @@ fn encode_mov_x_from_sp_uses_add_alias() {
     let instruction = template(
         0,
         Aarch64Mnemonic::Mov,
-        vec![DecodedOperand::Register(xd_sp), DecodedOperand::Register(sp)],
+        vec![
+            DecodedOperand::Register(xd_sp),
+            DecodedOperand::Register(sp),
+        ],
     );
     assert_eq!(aarch64::encode_instruction(&instruction), Ok(0x910003e8));
 }

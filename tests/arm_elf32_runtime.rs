@@ -26,7 +26,8 @@ use mcforge::container::Container;
 use mcforge::rewrite::BinaryEditor;
 
 fn image_tag() -> String {
-    std::env::var("MCFORGE_ARMV7_RUNTIME_IMAGE").unwrap_or_else(|_| "mcforge-armv7-runtime".to_string())
+    std::env::var("MCFORGE_ARMV7_RUNTIME_IMAGE")
+        .unwrap_or_else(|_| "mcforge-armv7-runtime".to_string())
 }
 
 fn harness_dir() -> PathBuf {

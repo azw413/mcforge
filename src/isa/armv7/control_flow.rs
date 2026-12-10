@@ -38,9 +38,8 @@
 
 use super::operand::{DecodedOperand, RegisterClass};
 use super::sweep::ThumbDecodedInstruction;
-use super::table::ThumbWidth;
 use super::table_generated::ThumbMnemonicGenerated as M;
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 
 impl InstructionInfo for ThumbDecodedInstruction {
     fn address(&self) -> u64 {
@@ -64,7 +63,10 @@ impl InstructionInfo for ThumbDecodedInstruction {
                 Some(target) => {
                     let format = self.row.map(|r| r.format).unwrap_or("");
                     if is_conditional_branch_format(format) {
-                        ControlFlow::ConditionalJump { target, fallthrough }
+                        ControlFlow::ConditionalJump {
+                            target,
+                            fallthrough,
+                        }
                     } else {
                         ControlFlow::Jump { target }
                     }
@@ -74,7 +76,10 @@ impl InstructionInfo for ThumbDecodedInstruction {
 
             // Direct call.
             M::Bl | M::Blx => match direct_branch_target(&self.operands) {
-                Some(target) => ControlFlow::Call { target, fallthrough },
+                Some(target) => ControlFlow::Call {
+                    target,
+                    fallthrough,
+                },
                 None => {
                     // BLX <Rm> (register form) — indirect call.
                     ControlFlow::IndirectCall { fallthrough }
@@ -84,7 +89,10 @@ impl InstructionInfo for ThumbDecodedInstruction {
             // Compare-and-branch. The operand list contains a
             // register (the test) and a BranchTarget.
             M::Cbz | M::Cbnz => match direct_branch_target(&self.operands) {
-                Some(target) => ControlFlow::ConditionalJump { target, fallthrough },
+                Some(target) => ControlFlow::ConditionalJump {
+                    target,
+                    fallthrough,
+                },
                 None => ControlFlow::Fall,
             },
 
@@ -144,7 +152,7 @@ fn branches_via_lr(operands: &[DecodedOperand]) -> bool {
             DecodedOperand::Register(r) if r.class == RegisterClass::R => Some(r.index),
             _ => None,
         })
-        .map_or(false, |idx| idx == 14)
+        .is_some_and(|idx| idx == 14)
 }
 
 /// True iff any register-list operand has bit 15 (PC) set.
@@ -210,7 +218,10 @@ mod tests {
         let bytes = [0xfe, 0xd0];
         let insns = disassemble_bytes(0x100, &bytes).unwrap();
         match insns[0].control_flow() {
-            ControlFlow::ConditionalJump { target, fallthrough } => {
+            ControlFlow::ConditionalJump {
+                target,
+                fallthrough,
+            } => {
                 assert_eq!(target, 0x100);
                 assert_eq!(fallthrough, 0x102);
             }
@@ -291,13 +302,13 @@ mod tests {
         //   mov r0, r4
         //   pop {r4, pc}    ; return
         let bytes: &[u8] = &[
-            0x10, 0xb5,             // push {r4, lr}
-            0x04, 0x46,             // mov r4, r0
-            0x00, 0x2c,             // cmp r4, #0
-            0x01, 0xd0,             // beq +2
+            0x10, 0xb5, // push {r4, lr}
+            0x04, 0x46, // mov r4, r0
+            0x00, 0x2c, // cmp r4, #0
+            0x01, 0xd0, // beq +2
             0xff, 0xf7, 0xfe, 0xff, // bl ...
-            0x20, 0x46,             // mov r0, r4
-            0x10, 0xbd,             // pop {r4, pc}
+            0x20, 0x46, // mov r0, r4
+            0x10, 0xbd, // pop {r4, pc}
         ];
         let insns = disassemble_bytes(0x1000, bytes).unwrap();
         // Build a CFG via the architecture-neutral builder.

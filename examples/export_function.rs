@@ -48,7 +48,10 @@ use mcforge::container::Container;
 use mcforge::isa::aarch64::{
     Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
 };
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+use mcforge::rewrite::{
+    aarch64::{RewriteInstruction, RewriteOperand},
+    BinaryEditor,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -78,9 +81,18 @@ fn main() -> ExitCode {
     //   add  w0, w8, w0     ; w0 = n * 4 + n = n * 5
     //   ret
     // ---------------------------------------------------------------
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let body = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -100,7 +112,10 @@ fn main() -> ExitCode {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,

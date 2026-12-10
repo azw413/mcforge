@@ -17,9 +17,7 @@ use mcforge::container::{
 };
 use mcforge::isa::aarch64;
 use mcforge::isa::aarch64::DecodedInstruction;
-use mcforge::mc::{
-    build_cfg, BasicBlock, ControlFlow, ControlFlowGraph, EdgeKind, EdgeTarget,
-};
+use mcforge::mc::{build_cfg, BasicBlock, ControlFlow, ControlFlowGraph, EdgeKind, EdgeTarget};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -181,7 +179,9 @@ fn print_header(container: &Container, path: &str, byte_size: usize) {
         container.architecture,
         Architecture::Aarch64 | Architecture::X86_64 | Architecture::X86
     ) {
-        println!("Note:      disassembly only works for AArch64 and x86; other listings still apply.");
+        println!(
+            "Note:      disassembly only works for AArch64 and x86; other listings still apply."
+        );
     }
     println!();
 }
@@ -189,8 +189,8 @@ fn print_header(container: &Container, path: &str, byte_size: usize) {
 fn print_sections(container: &Container) {
     println!("Sections ({}):", container.sections.len());
     println!(
-        "  {:>3}  {:<32}  {:>16}  {:>10}  {}",
-        "id", "name", "address", "size", "kind"
+        "  {:>3}  {:<32}  {:>16}  {:>10}  kind",
+        "id", "name", "address", "size"
     );
     for section in &container.sections {
         println!(
@@ -229,12 +229,9 @@ fn print_symbol_table_rows(symbols: &[&Symbol], limit: usize, show_address: bool
     }
 
     if show_address {
-        println!(
-            "  {:>16}  {:>9}  {:>7}  {}",
-            "address", "kind", "binding", "name"
-        );
+        println!("  {:>16}  {:>9}  {:>7}  name", "address", "kind", "binding");
     } else {
-        println!("  {:>9}  {:>7}  {}", "kind", "binding", "name");
+        println!("  {:>9}  {:>7}  name", "kind", "binding");
     }
 
     for symbol in symbols.iter().take(limit) {
@@ -271,10 +268,7 @@ fn print_functions(container: &Container, limit: usize) {
         return;
     }
 
-    println!(
-        "  {:>16}  {:>10}  {:<8}  {}",
-        "address", "size", "src", "name"
-    );
+    println!("  {:>16}  {:>10}  {:<8}  name", "address", "size", "src");
     for function in functions.iter().take(limit) {
         let provenance = match function.provenance {
             FunctionProvenance::Symbol => "symbol",
@@ -301,8 +295,8 @@ fn print_dwarf(container: &Container, limit: usize) {
 
     println!("DWARF subprograms ({}):", dwarf.functions.len());
     println!(
-        "  {:>16}  {:>10}  {:<24}  {}",
-        "address", "size", "source", "name"
+        "  {:>16}  {:>10}  {:<24}  name",
+        "address", "size", "source"
     );
     for func in dwarf.functions.iter().take(limit) {
         let source = match (&func.source_file, func.source_line) {
@@ -342,7 +336,7 @@ fn print_relocation_summary(container: &Container) {
     let mut counts: Vec<(String, usize)> = by_kind.into_iter().collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-    println!("  {:>6}  {}", "count", "kind");
+    println!("  {:>6}  kind", "count");
     for (kind, count) in counts {
         println!("  {count:>6}  {kind}");
     }
@@ -429,7 +423,7 @@ fn print_disassembly(container: &Container) {
                         println!("\n{label}:");
                     }
                     let mnemonic = decoded.format_mnemonic();
-                    let operands = decoded.format_operands_with_symbols(&symbol_for_address);
+                    let operands = decoded.format_operands_with_symbols(symbol_for_address);
                     let word_offset = (address - base) as usize;
                     let word = u32::from_le_bytes([
                         bytes[word_offset],
@@ -437,9 +431,7 @@ fn print_disassembly(container: &Container) {
                         bytes[word_offset + 2],
                         bytes[word_offset + 3],
                     ]);
-                    println!(
-                        "  {address:>10x}: {word:08x}    {mnemonic:<10} {operands}"
-                    );
+                    println!("  {address:>10x}: {word:08x}    {mnemonic:<10} {operands}");
                 }
                 aarch64::TimelineEntry::Data(range) => {
                     print_data_range(range);
@@ -452,13 +444,14 @@ fn print_disassembly(container: &Container) {
 }
 
 /// x86 / x86_64 disassembly: linear sweep per text section, rendered
-/// with iced's Intel-syntax formatter. Simpler than the AArch64 path
+/// in Intel syntax through the neutral `DecodedInstructionView` facade (no
+/// direct iced-x86 dependency). Simpler than the AArch64 path
 /// (no recursive-descent timeline) — the variable-length stream is
 /// decoded straight through and labelled with any symbol at each
 /// address.
 fn print_disassembly_x86(container: &Container) {
     use mcforge::isa::x86;
-    use iced_x86::{Formatter, IntelFormatter};
+    use mcforge::mc::{DecodedInstructionView, RenderDialect, RenderOptions};
 
     let bitness = match x86::bitness_for_architecture(container.architecture) {
         Some(b) => b,
@@ -478,7 +471,9 @@ fn print_disassembly_x86(container: &Container) {
         return;
     }
 
-    let mut formatter = IntelFormatter::new();
+    let intel = RenderOptions {
+        dialect: RenderDialect::Intel,
+    };
     for section in text_sections {
         let Some((base, bytes)) = section.for_disassembly() else {
             continue;
@@ -500,8 +495,9 @@ fn print_disassembly_x86(container: &Container) {
                     if let Some(label) = symbol_map.get(&decoded.address) {
                         println!("\n{label}:");
                     }
-                    let mut text = String::new();
-                    formatter.format(&decoded.instr, &mut text);
+                    let text = decoded
+                        .render(intel)
+                        .expect("x86 always renders Intel syntax");
                     println!("  {:>10x}: {text}", decoded.address);
                 }
             }
@@ -626,10 +622,7 @@ fn locate_function(container: &Container, name: &str) -> Option<Function> {
 /// Slice the section bytes for `function`, falling back to "next defined
 /// symbol in the same section" when the function size is 0 (common for
 /// Mach-O, where the standard symbol table has no size field).
-fn function_bytes<'a>(
-    container: &'a Container,
-    function: &Function,
-) -> Result<&'a [u8], String> {
+fn function_bytes<'a>(container: &'a Container, function: &Function) -> Result<&'a [u8], String> {
     let section = container.section(function.section);
     if function.address < section.address {
         return Err(format!(
@@ -644,27 +637,20 @@ fn function_bytes<'a>(
         infer_function_size(container, function, section.id) as usize
     };
     let end = offset.checked_add(size).ok_or("offset+size overflow")?;
-    section
-        .bytes
-        .get(offset..end)
-        .ok_or_else(|| {
-            format!(
-                "function bytes ({:#x}..{:#x}) outside section {} ({} bytes)",
-                function.address,
-                function.address + size as u64,
-                section.name,
-                section.bytes.len(),
-            )
-        })
+    section.bytes.get(offset..end).ok_or_else(|| {
+        format!(
+            "function bytes ({:#x}..{:#x}) outside section {} ({} bytes)",
+            function.address,
+            function.address + size as u64,
+            section.name,
+            section.bytes.len(),
+        )
+    })
 }
 
 /// Distance from `function.address` to the next defined symbol in the
 /// same section, or to the end of the section if none follows.
-fn infer_function_size(
-    container: &Container,
-    function: &Function,
-    section: SectionId,
-) -> u64 {
+fn infer_function_size(container: &Container, function: &Function, section: SectionId) -> u64 {
     let next = container
         .symbols
         .iter()
@@ -700,7 +686,7 @@ fn render_block(
         .iter()
         .map(|insn| {
             let mnemonic = insn.format_mnemonic();
-            let operands = insn.format_operands_with_symbols(&symbol_for);
+            let operands = insn.format_operands_with_symbols(symbol_for);
             format!("{:>10x}  {:<10} {}", insn.address, mnemonic, operands)
         })
         .collect();
@@ -713,7 +699,10 @@ fn render_block(
         .max(header.chars().count())
         + 2;
 
-    println!("┌─ {header}{}", dashes(inner_width.saturating_sub(header.chars().count() + 1)));
+    println!(
+        "┌─ {header}{}",
+        dashes(inner_width.saturating_sub(header.chars().count() + 1))
+    );
     for line in &body {
         let pad = inner_width.saturating_sub(line.chars().count() + 1);
         println!("│  {line}{}│", " ".repeat(pad));
@@ -721,11 +710,7 @@ fn render_block(
     println!("└{}┘", dashes(inner_width + 1));
 }
 
-fn render_edges(
-    block: &BasicBlock,
-    cfg: &ControlFlowGraph,
-    symbols: &HashMap<u64, String>,
-) {
+fn render_edges(block: &BasicBlock, cfg: &ControlFlowGraph, symbols: &HashMap<u64, String>) {
     if block.successors.is_empty() {
         let trailer = match block.terminator {
             Some(ControlFlow::Return) => "└─▶ return",
@@ -893,7 +878,7 @@ fn select_macho_arm64_slice(bytes: &[u8]) -> Option<(&[u8], String)> {
         let arch = fat
             .arches()
             .iter()
-            .find(|a| a.cputype() == CPU_TYPE_ARM64 as u32)?;
+            .find(|a| a.cputype() == CPU_TYPE_ARM64)?;
         let slice = arch.data(bytes).ok()?;
         let offset = arch.offset() as usize;
         return Some((
@@ -909,7 +894,7 @@ fn select_macho_arm64_slice(bytes: &[u8]) -> Option<(&[u8], String)> {
         let arch = fat
             .arches()
             .iter()
-            .find(|a| a.cputype() == CPU_TYPE_ARM64 as u32)?;
+            .find(|a| a.cputype() == CPU_TYPE_ARM64)?;
         let slice = arch.data(bytes).ok()?;
         let offset = arch.offset() as usize;
         return Some((

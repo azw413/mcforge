@@ -9,8 +9,8 @@
 //! coverage rather than rely on hand-curated fixtures.
 
 use crate::isa::armv7::arm::iter_opcodes as arm_iter_opcodes;
-use crate::isa::armv7::iter_opcodes as thumb_iter_opcodes;
 use crate::isa::armv7::arm::ArmIsa;
+use crate::isa::armv7::iter_opcodes as thumb_iter_opcodes;
 use crate::isa::armv7::ThumbIsa;
 use crate::isa::Isa;
 
@@ -96,7 +96,11 @@ fn thumb_pcrel_ranges_are_within_thumb2_limits() {
                 "Thumb mnemonic {} claims range {range} bytes > {T4_MAX} (T4 B.W max)",
                 row.mnemonic.as_str()
             );
-            assert!(range > 0, "Thumb mnemonic {} has non-positive range", row.mnemonic.as_str());
+            assert!(
+                range > 0,
+                "Thumb mnemonic {} has non-positive range",
+                row.mnemonic.as_str()
+            );
         }
     }
 }
@@ -144,7 +148,11 @@ fn arm_pcrel_ranges_are_within_arm_limits() {
                 "ARM mnemonic {} claims range {range} bytes > {ARM_MAX} (B max)",
                 row.mnemonic.as_str()
             );
-            assert!(range > 0, "ARM mnemonic {} has non-positive range", row.mnemonic.as_str());
+            assert!(
+                range > 0,
+                "ARM mnemonic {} has non-positive range",
+                row.mnemonic.as_str()
+            );
         }
     }
 }

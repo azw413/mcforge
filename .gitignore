@@ -1,7 +1,6 @@
 /target
 .idea/
 .DS_Store
-Cargo.lock
 tests/macho_runtime/fixtures/lib_demo/host
 tests/macho_runtime/fixtures/lib_demo/host.dSYM/Contents/Resources/DWARF/host
 tests/macho_runtime/fixtures/lib_demo/libgreet.dylib

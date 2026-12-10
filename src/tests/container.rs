@@ -11,8 +11,8 @@ use crate::container::{
 };
 use crate::isa::aarch64;
 use object::write::{
-    Object as WriteObject, Relocation as WriteRelocation, StandardSection,
-    Symbol as WriteSymbol, SymbolSection as WriteSymbolSection,
+    Object as WriteObject, Relocation as WriteRelocation, StandardSection, Symbol as WriteSymbol,
+    SymbolSection as WriteSymbolSection,
 };
 use object::{
     Architecture as ObjArch, BinaryFormat as ObjFormat, Endianness, RelocationEncoding,
@@ -223,8 +223,7 @@ fn parses_adrp_pageoff_pair_in_elf() {
     let bytes = obj.write().unwrap();
     let container = Container::from_bytes(&bytes).unwrap();
 
-    let kinds: Vec<RelocationKind> =
-        container.relocations.iter().map(|r| r.kind).collect();
+    let kinds: Vec<RelocationKind> = container.relocations.iter().map(|r| r.kind).collect();
     assert!(kinds.contains(&RelocationKind::AdrpPage21));
     assert!(kinds.contains(&RelocationKind::AddPageOffset12));
 }
@@ -354,7 +353,10 @@ fn defined_vs_undefined_symbols_partition_correctly() {
     let bytes = obj.write().unwrap();
     let container = Container::from_bytes(&bytes).unwrap();
 
-    let defined: Vec<_> = container.defined_symbols().map(|s| s.name.clone()).collect();
+    let defined: Vec<_> = container
+        .defined_symbols()
+        .map(|s| s.name.clone())
+        .collect();
     let undefined: Vec<_> = container
         .symbols
         .iter()
@@ -483,7 +485,9 @@ mod writer {
             .filter(|r| r.kind == RelocationKind::Branch26)
             .collect();
         assert_eq!(branch26.len(), 1, "branch26 relocation should survive");
-        let symbol_id = branch26[0].symbol.expect("relocation must point at a symbol");
+        let symbol_id = branch26[0]
+            .symbol
+            .expect("relocation must point at a symbol");
         let target_symbol = reparsed.symbol(symbol_id);
         assert!(target_symbol.name.ends_with("target_fn"));
         assert!(target_symbol.is_undefined);
@@ -726,13 +730,8 @@ mod dwarf {
 
         let comp_dir = LineString::String(b".".to_vec());
         let comp_name = LineString::String(b"hello.s".to_vec());
-        let line_program = LineProgram::new(
-            encoding,
-            LineEncoding::default(),
-            comp_dir,
-            comp_name,
-            None,
-        );
+        let line_program =
+            LineProgram::new(encoding, LineEncoding::default(), comp_dir, comp_name, None);
 
         let mut unit = Unit::new(encoding, line_program);
         let root_id = unit.root();
@@ -807,11 +806,7 @@ mod dwarf {
         });
 
         for (name, bytes) in build_minimal_dwarf(b"main", function_address, function_size) {
-            let id = obj.add_section(
-                Vec::new(),
-                name.into_bytes(),
-                object::SectionKind::Debug,
-            );
+            let id = obj.add_section(Vec::new(), name.into_bytes(), object::SectionKind::Debug);
             obj.append_section_data(id, &bytes, 1);
         }
 
@@ -850,11 +845,7 @@ mod dwarf {
         obj.append_section_data(text_id, &nop_ret_bytes(), 4);
 
         for (name, bytes) in build_minimal_dwarf(b"hidden_main", 0x0, 8) {
-            let id = obj.add_section(
-                Vec::new(),
-                name.into_bytes(),
-                object::SectionKind::Debug,
-            );
+            let id = obj.add_section(Vec::new(), name.into_bytes(), object::SectionKind::Debug);
             obj.append_section_data(id, &bytes, 1);
         }
 
@@ -1069,11 +1060,7 @@ mod elf_faithful {
         // = 0x6, which the writer should reproduce after we read+write it.
         let bytes = build_minimal(ObjFormat::Elf);
         let parsed = Container::from_bytes(&bytes).unwrap();
-        let text = parsed
-            .sections
-            .iter()
-            .find(|s| s.name == ".text")
-            .unwrap();
+        let text = parsed.sections.iter().find(|s| s.name == ".text").unwrap();
         let original_flags = text.flags.expect("text section had ELF flags on read");
 
         let written = parsed.to_bytes().unwrap();
@@ -1140,7 +1127,9 @@ mod elf_faithful {
 
 #[test]
 fn export_address_follows_binding_and_elf_visibility() {
-    use crate::container::{ContainerKind, SectionId, Symbol, SymbolBinding, SymbolExtraFlags, SymbolId};
+    use crate::container::{
+        ContainerKind, SectionId, Symbol, SymbolBinding, SymbolExtraFlags, SymbolId,
+    };
     let symbol = |id: usize, name: &str, binding, st_other: u8, is_undefined| Symbol {
         id: SymbolId(id),
         name: name.into(),
@@ -1150,7 +1139,10 @@ fn export_address_follows_binding_and_elf_visibility() {
         binding,
         section: Some(SectionId(0)),
         is_undefined,
-        flags: Some(SymbolExtraFlags::Elf { st_info: 0x12, st_other }),
+        flags: Some(SymbolExtraFlags::Elf {
+            st_info: 0x12,
+            st_other,
+        }),
     };
     let container = Container {
         format: BinaryFormat::Elf,

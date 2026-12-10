@@ -15,12 +15,18 @@ pub struct Register {
 impl Register {
     /// The 64-bit general-purpose register `x<index>`; index 31 is `xzr`.
     pub fn x(index: u8) -> Self {
-        Self { class: RegisterClass::X, index }
+        Self {
+            class: RegisterClass::X,
+            index,
+        }
     }
 
     /// The 32-bit general-purpose register `w<index>`; index 31 is `wzr`.
     pub fn w(index: u8) -> Self {
-        Self { class: RegisterClass::W, index }
+        Self {
+            class: RegisterClass::W,
+            index,
+        }
     }
 }
 
@@ -316,7 +322,9 @@ impl std::fmt::Display for EncodeError {
             Self::NoMatchingForm { mnemonic } => {
                 write!(f, "no form of {mnemonic} accepts these operands")
             }
-            Self::InvalidOperand { kind } => write!(f, "{kind} operand value doesn't fit its field"),
+            Self::InvalidOperand { kind } => {
+                write!(f, "{kind} operand value doesn't fit its field")
+            }
             Self::Unimplemented { kind } => write!(f, "no encoder for {kind} operands yet"),
         }
     }
@@ -444,8 +452,7 @@ impl OperandCodec for Aarch64Opnd {
             Aarch64Opnd::Imms => Ok(DecodedOperand::Immediate(imms(ctx.word))),
             Aarch64Opnd::Aimm => Ok(DecodedOperand::Immediate(aimm(ctx.word))),
             Aarch64Opnd::Limm => Ok(DecodedOperand::Immediate(
-                logical_immediate(ctx.word)
-                    .ok_or(DecodeError::InvalidOperand { kind: "Limm" })?,
+                logical_immediate(ctx.word).ok_or(DecodeError::InvalidOperand { kind: "Limm" })?,
             )),
             Aarch64Opnd::Half => Ok(DecodedOperand::ShiftedImmediate(half(ctx.word))),
             Aarch64Opnd::ImmMov => Ok(DecodedOperand::Immediate(imm_mov(ctx.word))),
@@ -1266,13 +1273,11 @@ fn encode_rt_register(
     // bit 30 for those — that's the Rt-class size override used by
     // plain `ldr`/`str`, where size matches the destination width.
     let class_name = opcode.class_name();
-    let is_signed_load = matches!(
-        opcode.mnemonic(),
-        "ldrsw" | "ldrsh" | "ldrsb"
-    ) && matches!(
-        class_name,
-        "LdstImm9" | "LdstPos" | "LdstRegoff" | "LdstUnscaled"
-    );
+    let is_signed_load = matches!(opcode.mnemonic(), "ldrsw" | "ldrsh" | "ldrsb")
+        && matches!(
+            class_name,
+            "LdstImm9" | "LdstPos" | "LdstRegoff" | "LdstUnscaled"
+        );
 
     let size_bits = match (class_name, register.class) {
         ("Testbranch", RegisterClass::W | RegisterClass::X) => 0,
@@ -3014,7 +3019,7 @@ fn logical_immediate(word: Word) -> Option<i64> {
     let n = ((word >> 22) & 1) as u8;
     let immr = ((word >> 16) & 0x3f) as u8;
     let imms = ((word >> 10) & 0x3f) as u8;
-    let value = ((n as u8) << 6) | (!imms & 0x3f);
+    let value = ((n) << 6) | (!imms & 0x3f);
     let len = highest_set_bit(value)?;
     let size = 1u32 << len;
     let levels = size - 1;

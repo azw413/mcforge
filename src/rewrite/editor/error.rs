@@ -48,6 +48,8 @@ pub enum EditError {
     /// Building an AArch64 instruction failed; see
     /// [`aarch64::BuildError`](crate::rewrite::aarch64::BuildError).
     BuildAarch64(crate::rewrite::aarch64::BuildError),
+    /// Building an x86 instruction failed.
+    BuildX86(crate::rewrite::x86::BuildError),
     /// Final ELF/Mach-O serialization failed. Reported via
     /// [`BinaryEditor::commit_to_bytes`] only — [`BinaryEditor::commit`] returns
     /// before serialization.
@@ -64,6 +66,16 @@ pub enum EditError {
     /// populated. This indicates a reader bug; production paths
     /// always populate it for ET_DYN/ET_EXEC inputs.
     AppendMissingElfImage,
+    /// A Mach-O editing operation requires linked-image metadata in
+    /// [`Container::macho_image`](crate::container::Container::macho_image).
+    /// This indicates a reader bug or a hand-built container lacking the
+    /// captured load-command/layout data.
+    AppendMissingMachoImage,
+    /// A PE editing operation requires linked-image metadata in
+    /// [`Container::pe_image`](crate::container::Container::pe_image).
+    /// COFF objects parse with `format == Pe` but intentionally do not
+    /// carry this data.
+    AppendMissingPeImage,
     /// [`BinaryState::set_appended_section_names`] was given a name
     /// that can't be written into the output.
     InvalidAppendedName(String),
@@ -101,11 +113,10 @@ pub enum EditError {
         /// How many references it couldn't place.
         count: usize,
     },
-    /// `add_initialiser` was called against a library that has
-    /// no `.init_array` section, or whose `.init_array` is
-    /// empty. Stage-A `add_initialiser` only supports the
-    /// "hijack an existing entry" case; building `.init_array`
-    /// from scratch (the synthesise case) is future work.
+    /// `add_initialiser` with `First` or `Last` was called against a
+    /// library that has no `.init_array` section, or whose `.init_array`
+    /// is empty. Use `InitialiserPosition::Append` to synthesise or extend
+    /// one instead of hijacking an existing slot.
     NoExistingInitArray,
     /// `add_initialiser` couldn't find the matching
     /// `R_AARCH64_RELATIVE` entry in `.rela.dyn` for the
@@ -116,15 +127,6 @@ pub enum EditError {
     NoMatchingRelaDynEntry {
         /// Address of the `.init_array` slot.
         init_array_vaddr: u64,
-    },
-    /// `add_initialiser(Append)` needs to insert new
-    /// `.dynamic` tags (DT_INIT_ARRAY / DT_INIT_ARRAYSZ etc.)
-    /// but the input's `.dynamic` doesn't have enough trailing
-    /// DT_NULL slots to absorb them in place. Growing
-    /// `.dynamic` itself is future work.
-    DynamicTooFull {
-        /// Unused `DT_NULL` slots needed.
-        needed: usize,
     },
     /// `add_initialiser(Append)` requires the input to have a
     /// `.rela.dyn` section to extend with the new relative
@@ -222,6 +224,16 @@ pub enum EditError {
         /// The container's architecture.
         architecture: Architecture,
     },
+    /// The operation can type-check a custom instruction-set backend but
+    /// cannot retain or re-emit its plan because this editor implementation
+    /// only has type-erased storage for the instruction sets built into
+    /// mcforge.
+    UnsupportedInstructionSet {
+        /// The editor method that refused.
+        operation: &'static str,
+        /// Rust type name of the instruction-set backend.
+        instruction_set: &'static str,
+    },
     /// An x86 text patch ([`X86LiftedTextSection::add_patch`] or
     /// [`X86LiftedTextSection::add_trampoline`]) doesn't lie inside the
     /// section.
@@ -253,6 +265,11 @@ pub enum EditError {
     AddressOutsidePeImage(u64),
     /// No text section has been lifted (see [`BinaryEditor::lift`]).
     NoTextLifted,
+    /// [`BinaryEditor::commit`] was used while whole-binary output state was
+    /// pending. The neutral `Container` cannot represent appended segments or
+    /// writer-level byte overrides, so returning one would silently drop work;
+    /// use [`BinaryEditor::commit_to_bytes`] instead.
+    CommitWouldLoseWholeBinaryState,
     /// The lifted section is a different instruction set from the one
     /// asked for (e.g. [`BinaryEditor::text_mut`] for AArch64 on a Thumb
     /// section).
@@ -293,9 +310,13 @@ impl From<crate::rewrite::space::CarveError> for EditError {
         use crate::rewrite::space::CarveError;
         match e {
             CarveError::ZeroAlign => EditError::InvalidAlignment,
-            CarveError::RegionFull { requested, available } => {
-                EditError::RegionFull { requested, available }
-            }
+            CarveError::RegionFull {
+                requested,
+                available,
+            } => EditError::RegionFull {
+                requested,
+                available,
+            },
             CarveError::Overflow => EditError::RegionFull {
                 requested: u64::MAX,
                 available: 0,
@@ -342,10 +363,19 @@ impl std::fmt::Display for EditError {
             Self::Emit(err) => write!(f, "emit failed: {err}"),
             Self::EncodeAarch64(err) => write!(f, "AArch64 encode failed: {err}"),
             Self::BuildAarch64(err) => write!(f, "building an AArch64 instruction failed: {err}"),
+            Self::BuildX86(err) => write!(f, "building an x86 instruction failed: {err}"),
             Self::PatchOutsideSection { address, len } => {
-                write!(f, "patch at {address:#x} ({len} bytes) isn't inside the section")
+                write!(
+                    f,
+                    "patch at {address:#x} ({len} bytes) isn't inside the section"
+                )
             }
-            Self::PatchOverlap { address, len, existing_address, existing_len } => write!(
+            Self::PatchOverlap {
+                address,
+                len,
+                existing_address,
+                existing_len,
+            } => write!(
                 f,
                 "patch at {address:#x} ({len} bytes) overlaps the patch at \
                  {existing_address:#x} ({existing_len} bytes)",
@@ -357,12 +387,22 @@ impl std::fmt::Display for EditError {
                 write!(f, "{address:#x} is more than 4 GiB from the PE image base")
             }
             Self::NoTextLifted => write!(f, "no text section has been lifted"),
+            Self::CommitWouldLoseWholeBinaryState => write!(
+                f,
+                "commit() would drop pending whole-binary state; use commit_to_bytes()",
+            ),
             Self::LiftedIsaMismatch { requested, lifted } => {
-                write!(f, "asked for the {requested} section, but the lifted section is {lifted}")
+                write!(
+                    f,
+                    "asked for the {requested} section, but the lifted section is {lifted}"
+                )
             }
             Self::MachoUnsupported(what) => write!(f, "not supported on Mach-O yet: {what}"),
             Self::NotAppended(address) => {
-                write!(f, "{address:#x} isn't in the appended code (internal error)")
+                write!(
+                    f,
+                    "{address:#x} isn't in the appended code (internal error)"
+                )
             }
             Self::ContainerWrite(err) => write!(f, "container serialization failed: {err}"),
             Self::EmptyFunction(name) => write!(
@@ -377,6 +417,16 @@ impl std::fmt::Display for EditError {
                 f,
                 "add_function requires container.elf_image to be populated; \
                  the reader should have populated it for this input",
+            ),
+            Self::AppendMissingMachoImage => write!(
+                f,
+                "operation requires container.macho_image to be populated; \
+                 linked Mach-O images carry it but relocatable objects do not",
+            ),
+            Self::AppendMissingPeImage => write!(
+                f,
+                "operation requires container.pe_image to be populated; \
+                 linked PE images carry it but COFF objects do not",
             ),
             Self::AppendNeedsUnsupportedRelocation { name, count } => write!(
                 f,
@@ -395,12 +445,6 @@ impl std::fmt::Display for EditError {
                 f,
                 "add_initialiser: no R_AARCH64_RELATIVE entry in .rela.dyn \
                  targets the .init_array slot at vaddr 0x{init_array_vaddr:x}",
-            ),
-            Self::DynamicTooFull { needed } => write!(
-                f,
-                "add_initialiser(Append) needs {needed} unused DT_NULL slots \
-                 in .dynamic but the input doesn't have enough; growing \
-                 .dynamic is not yet supported",
             ),
             Self::NoExistingRelaDyn => write!(
                 f,
@@ -449,7 +493,10 @@ impl std::fmt::Display for EditError {
                  {deficit} more bytes (shifting __DATA*/__LINKEDIT); the grow \
                  path is not yet implemented",
             ),
-            Self::RegionFull { requested, available } => write!(
+            Self::RegionFull {
+                requested,
+                available,
+            } => write!(
                 f,
                 "carve/placement of {requested} bytes exceeds the region's \
                  remaining {available} bytes",
@@ -460,9 +507,19 @@ impl std::fmt::Display for EditError {
                  (add_library_dependency, exported appends) that can move __text",
             ),
             Self::InvalidAlignment => write!(f, "alignment must be non-zero"),
-            Self::UnsupportedArchitecture { operation, architecture } => write!(
+            Self::UnsupportedArchitecture {
+                operation,
+                architecture,
+            } => write!(
                 f,
                 "{operation} doesn't support this instruction set on a {architecture:?} binary",
+            ),
+            Self::UnsupportedInstructionSet {
+                operation,
+                instruction_set,
+            } => write!(
+                f,
+                "{operation} doesn't support instruction-set backend {instruction_set};                  appended-function retention currently supports only mcforge's built-in ISAs",
             ),
             Self::ChainedFixupsBlobTooLarge { new_size, capacity } => write!(
                 f,
@@ -491,6 +548,7 @@ impl std::error::Error for EditError {
             Self::EncodeX86(e) => Some(e),
             Self::EncodeAarch64(e) => Some(e),
             Self::BuildAarch64(e) => Some(e),
+            Self::BuildX86(e) => Some(e),
             Self::Plan(e) => Some(e),
             Self::Layout(e) => Some(e),
             Self::Emit(e) => Some(e),
@@ -522,6 +580,12 @@ impl From<crate::isa::armv7::arm::sweep::ArmDisassembleError> for EditError {
 impl From<x86::DisassembleError> for EditError {
     fn from(err: x86::DisassembleError) -> Self {
         Self::DisassembleX86(err)
+    }
+}
+
+impl From<crate::rewrite::x86::BuildError> for EditError {
+    fn from(err: crate::rewrite::x86::BuildError) -> Self {
+        Self::BuildX86(err)
     }
 }
 

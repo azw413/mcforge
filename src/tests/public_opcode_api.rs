@@ -1,9 +1,7 @@
 //! Smoke tests for the public opcode-table reflection API used by external
 //! assembler / autocomplete tooling.
 
-use crate::isa::aarch64::{
-    iter_opcodes, operand_bit_ranges, Aarch64Mnemonic, Aarch64Opnd,
-};
+use crate::isa::aarch64::{iter_opcodes, operand_bit_ranges, Aarch64Mnemonic, Aarch64Opnd};
 
 #[test]
 fn iter_opcodes_visits_the_full_table() {

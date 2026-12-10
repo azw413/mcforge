@@ -263,9 +263,7 @@ impl DataSection {
 
     /// Find an item by its source symbol label.
     pub fn find_by_label(&self, label: SymbolId) -> Option<usize> {
-        self.items
-            .iter()
-            .position(|item| item.label == Some(label))
+        self.items.iter().position(|item| item.label == Some(label))
     }
 
     /// Convenience: change the target of an existing pointer item by
@@ -275,7 +273,9 @@ impl DataSection {
         label: SymbolId,
         new_target: Target,
     ) -> Result<Target, DataEditError> {
-        let index = self.find_by_label(label).ok_or(DataEditError::LabelNotFound(label))?;
+        let index = self
+            .find_by_label(label)
+            .ok_or(DataEditError::LabelNotFound(label))?;
         self.redirect_pointer_at(index, new_target)
     }
 
@@ -329,7 +329,9 @@ pub fn emit_data_section(plan: &DataSection) -> DataEmitOutput {
     for item in &plan.items {
         if item.align > 1 {
             let padding = align_padding(output.bytes.len() as u64, item.align);
-            output.bytes.resize(output.bytes.len() + padding as usize, 0);
+            output
+                .bytes
+                .resize(output.bytes.len() + padding as usize, 0);
         }
         match &item.payload {
             DataPayload::Bytes(bytes) => {
@@ -343,7 +345,7 @@ pub fn emit_data_section(plan: &DataSection) -> DataEmitOutput {
                 let offset = output.bytes.len() as u64;
                 output
                     .bytes
-                    .extend(std::iter::repeat(0u8).take(*width_bytes as usize));
+                    .extend(std::iter::repeat_n(0u8, *width_bytes as usize));
                 if let Target::Symbol(symbol) = target {
                     output.relocations.push(crate::rewrite::EmittedRelocation {
                         offset,
@@ -439,12 +441,10 @@ fn data_relocation_width(kind: RelocationKind) -> Option<u8> {
 }
 
 fn relocation_kind_for_pointer_width(width_bytes: u8) -> RelocationKind {
-    match width_bytes {
-        // Fall back to Absolute (64-bit) for anything we don't
-        // explicitly recognise. Only 8 is reachable today; 4 is
-        // reserved for when we split Absolute into 32/64 variants.
-        _ => RelocationKind::Absolute,
-    }
+    // Only 8 is reachable today; 4 is reserved for when we split Absolute
+    // into 32/64 variants. Until then every pointer width uses Absolute.
+    let _ = width_bytes;
+    RelocationKind::Absolute
 }
 
 fn relocation_size_bits(kind: RelocationKind) -> u8 {
@@ -457,9 +457,7 @@ fn relocation_size_bits(kind: RelocationKind) -> u8 {
         RelocationKind::AddPageOffset12 => 12,
         RelocationKind::LoadStorePageOffset12 { .. } => 12,
         // ARMv7.
-        RelocationKind::ArmCall
-        | RelocationKind::ArmJump24
-        | RelocationKind::ArmPc24 => 24,
+        RelocationKind::ArmCall | RelocationKind::ArmJump24 | RelocationKind::ArmPc24 => 24,
         RelocationKind::ArmRelative
         | RelocationKind::ArmGlobData
         | RelocationKind::ArmJumpSlot
@@ -489,7 +487,9 @@ fn symbol_labels_for_section(
             continue;
         }
         let section_offset = symbol.address.checked_sub(section.address);
-        let Some(offset) = section_offset else { continue };
+        let Some(offset) = section_offset else {
+            continue;
+        };
         if offset >= section.size {
             continue;
         }

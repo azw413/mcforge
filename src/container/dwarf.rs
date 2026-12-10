@@ -161,29 +161,28 @@ impl DwarfData {
         }
     }
 
-    fn build<'a>(
-        &'a self,
-        endian: RunTimeEndian,
-    ) -> Dwarf<EndianSlice<'a, RunTimeEndian>> {
-        Dwarf::load(|id| -> Result<EndianSlice<'a, RunTimeEndian>, gimli::Error> {
-            let bytes: &[u8] = match id {
-                SectionId::DebugAbbrev => &self.debug_abbrev,
-                SectionId::DebugAddr => &self.debug_addr,
-                SectionId::DebugAranges => &self.debug_aranges,
-                SectionId::DebugInfo => &self.debug_info,
-                SectionId::DebugLine => &self.debug_line,
-                SectionId::DebugLineStr => &self.debug_line_str,
-                SectionId::DebugLoc => &self.debug_loc,
-                SectionId::DebugLocLists => &self.debug_loclists,
-                SectionId::DebugRanges => &self.debug_ranges,
-                SectionId::DebugRngLists => &self.debug_rnglists,
-                SectionId::DebugStr => &self.debug_str,
-                SectionId::DebugStrOffsets => &self.debug_str_offsets,
-                SectionId::DebugTypes => &self.debug_types,
-                _ => &[],
-            };
-            Ok(EndianSlice::new(bytes, endian))
-        })
+    fn build<'a>(&'a self, endian: RunTimeEndian) -> Dwarf<EndianSlice<'a, RunTimeEndian>> {
+        Dwarf::load(
+            |id| -> Result<EndianSlice<'a, RunTimeEndian>, gimli::Error> {
+                let bytes: &[u8] = match id {
+                    SectionId::DebugAbbrev => &self.debug_abbrev,
+                    SectionId::DebugAddr => &self.debug_addr,
+                    SectionId::DebugAranges => &self.debug_aranges,
+                    SectionId::DebugInfo => &self.debug_info,
+                    SectionId::DebugLine => &self.debug_line,
+                    SectionId::DebugLineStr => &self.debug_line_str,
+                    SectionId::DebugLoc => &self.debug_loc,
+                    SectionId::DebugLocLists => &self.debug_loclists,
+                    SectionId::DebugRanges => &self.debug_ranges,
+                    SectionId::DebugRngLists => &self.debug_rnglists,
+                    SectionId::DebugStr => &self.debug_str,
+                    SectionId::DebugStrOffsets => &self.debug_str_offsets,
+                    SectionId::DebugTypes => &self.debug_types,
+                    _ => &[],
+                };
+                Ok(EndianSlice::new(bytes, endian))
+            },
+        )
         .expect("Dwarf::load with infallible loader")
     }
 }

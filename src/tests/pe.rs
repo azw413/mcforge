@@ -199,6 +199,7 @@ fn code_section(bytes: Vec<u8>) -> PeAppendedSection {
         characteristics: CODE_SECTION_CHARACTERISTICS,
         base_relocs: Vec::new(),
         runtime_functions: Vec::new(),
+        tls_callbacks: Vec::new(),
     }
 }
 
@@ -264,7 +265,11 @@ fn pe_append_section_grows_headers_when_full() {
     assert_eq!(after.size_of_headers, before.size_of_headers + FILE_ALIGN);
     for (old, new) in before.sections.iter().zip(&after.sections) {
         assert_eq!(new.virtual_address, old.virtual_address, "RVAs don't move");
-        assert_eq!(new.pointer_to_raw_data, old.pointer_to_raw_data + FILE_ALIGN, "data moves in the file");
+        assert_eq!(
+            new.pointer_to_raw_data,
+            old.pointer_to_raw_data + FILE_ALIGN,
+            "data moves in the file"
+        );
     }
     assert_eq!(&section_data(&out.bytes)[..4], &section_data(&bytes)[..]);
     assert_checksum_valid(&out.bytes);
@@ -280,7 +285,11 @@ fn pe_append_section_goes_before_the_overlay() {
     let headers = headers_of(&out.bytes);
     let new = headers.sections.last().unwrap();
     let new_end = (new.pointer_to_raw_data + new.size_of_raw_data) as usize;
-    assert_eq!(&out.bytes[new_end..], overlay, "overlay follows the new section");
+    assert_eq!(
+        &out.bytes[new_end..],
+        overlay,
+        "overlay follows the new section"
+    );
     assert_eq!(headers.end_of_section_data(), new_end as u64);
 }
 
@@ -288,7 +297,11 @@ fn pe_append_section_goes_before_the_overlay() {
 fn pe_append_section_strips_a_trailing_signature() {
     let cert = [0x5a; 64];
     let bytes = synth_pe(1, &[], Some(&cert));
-    assert_ne!(headers_of(&bytes).data_directories[4], (0, 0), "fixture is signed");
+    assert_ne!(
+        headers_of(&bytes).data_directories[4],
+        (0, 0),
+        "fixture is signed"
+    );
     let container = parse(&bytes);
     let out = write_with_appended_section(&container, &code_section(vec![0xcc; 5])).unwrap();
 
@@ -305,7 +318,11 @@ fn pe_in_place_edit_strips_signature_and_fixes_checksum() {
     assert_eq!(parse(&bytes).to_bytes().unwrap(), bytes);
 
     let mut container = parse(&bytes);
-    let text = container.sections.iter_mut().find(|s| s.name == ".text").unwrap();
+    let text = container
+        .sections
+        .iter_mut()
+        .find(|s| s.name == ".text")
+        .unwrap();
     text.bytes[0] = 0x90;
     let out = container.to_bytes().unwrap();
     assert_eq!(headers_of(&out).data_directories[4], (0, 0));
@@ -367,7 +384,9 @@ fn synth_pe_with_pointer() -> (Vec<u8>, u64) {
     });
     w.write_section_headers();
     w.write_section(text.file_offset, &[0xc3; 16]);
-    let mut d0_bytes = (SYNTH_BASE + text.virtual_address as u64).to_le_bytes().to_vec();
+    let mut d0_bytes = (SYNTH_BASE + text.virtual_address as u64)
+        .to_le_bytes()
+        .to_vec();
     d0_bytes.resize(16, 0);
     w.write_section(d0.file_offset, &d0_bytes);
     w.write_reloc_section();
@@ -378,7 +397,11 @@ fn synth_pe_with_pointer() -> (Vec<u8>, u64) {
 fn read_base_relocs(bytes: &[u8]) -> Vec<(u64, u16)> {
     let container = parse(bytes);
     let image = container.pe_image.unwrap();
-    image.base_relocs.iter().map(|r| (r.address, r.typ)).collect()
+    image
+        .base_relocs
+        .iter()
+        .map(|r| (r.address, r.typ))
+        .collect()
 }
 
 fn set_section_bytes(container: &mut Container, va: u64, bytes: &[u8]) {
@@ -416,7 +439,11 @@ fn pe_edit_storing_another_image_pointer_keeps_its_base_reloc() {
 fn pe_edit_elsewhere_leaves_the_reloc_table_untouched() {
     let (bytes, _slot) = synth_pe_with_pointer();
     let mut container = parse(&bytes);
-    let text = container.sections.iter_mut().find(|s| s.name == ".text").unwrap();
+    let text = container
+        .sections
+        .iter_mut()
+        .find(|s| s.name == ".text")
+        .unwrap();
     text.bytes[0] = 0x90;
     let out = container.to_bytes().unwrap();
     let reloc_dir = |b: &[u8]| headers_of(b).data_directories[5];
@@ -431,7 +458,10 @@ fn pe_append_adds_base_relocs_for_the_new_section() {
     let rva = appended_section_rva(container.pe_image.as_ref().unwrap()).unwrap();
     let new_slot = SYNTH_BASE + rva as u64 + 8;
     let mut section = code_section(vec![0xcc; 16]);
-    section.base_relocs = vec![crate::container::PeBaseReloc { address: new_slot, typ: 10 }];
+    section.base_relocs = vec![crate::container::PeBaseReloc {
+        address: new_slot,
+        typ: 10,
+    }];
     let out = write_with_appended_section(&container, &section).unwrap();
 
     // The larger table no longer fits in `.reloc`, so it moved into the new
@@ -439,7 +469,10 @@ fn pe_append_adds_base_relocs_for_the_new_section() {
     let (dir_rva, dir_size) = headers_of(&out.bytes).data_directories[5];
     assert!(dir_rva >= rva, "table moved into the appended section");
     assert!(dir_size > 0);
-    assert_eq!(read_base_relocs(&out.bytes), vec![(slot, 10), (new_slot, 10)]);
+    assert_eq!(
+        read_base_relocs(&out.bytes),
+        vec![(slot, 10), (new_slot, 10)]
+    );
     assert_checksum_valid(&out.bytes);
 }
 
@@ -497,8 +530,16 @@ fn synth_pe_with_pdata() -> (Vec<u8>, u32) {
     w.write_section(xdata.file_offset, &x);
     let mut p = Vec::new();
     for (begin, end, info) in [
-        (text.virtual_address, text.virtual_address + 16, xdata.virtual_address),
-        (text.virtual_address + 16, text.virtual_address + 32, xdata.virtual_address + 8),
+        (
+            text.virtual_address,
+            text.virtual_address + 16,
+            xdata.virtual_address,
+        ),
+        (
+            text.virtual_address + 16,
+            text.virtual_address + 32,
+            xdata.virtual_address + 8,
+        ),
     ] {
         for v in [begin, end, info] {
             p.extend_from_slice(&v.to_le_bytes());
@@ -517,8 +558,18 @@ fn pe_reads_the_exception_table_and_unwind_info() {
     assert_eq!((first.begin, first.end), (text, text + 16));
 
     let plain = image.unwind_info(first.unwind_info).unwrap();
-    assert_eq!((plain.version, plain.prolog_size, plain.handler, plain.chained), (1, 1, None, false));
-    let with_handler = image.unwind_info(image.runtime_functions[1].unwind_info).unwrap();
+    assert_eq!(
+        (
+            plain.version,
+            plain.prolog_size,
+            plain.handler,
+            plain.chained
+        ),
+        (1, 1, None, false)
+    );
+    let with_handler = image
+        .unwind_info(image.runtime_functions[1].unwind_info)
+        .unwrap();
     assert_eq!(with_handler.handler, Some(text + 0x10));
 }
 
@@ -527,20 +578,36 @@ fn pe_append_adds_exception_table_entries() {
     use crate::container::PeRuntimeFunction;
     let (bytes, text) = synth_pe_with_pdata();
     let container = parse(&bytes);
-    let original = container.pe_image.as_ref().unwrap().runtime_functions.clone();
+    let original = container
+        .pe_image
+        .as_ref()
+        .unwrap()
+        .runtime_functions
+        .clone();
     let rva = appended_section_rva(container.pe_image.as_ref().unwrap()).unwrap();
 
     // A moved copy of the first function, sharing its UNWIND_INFO.
     let mut section = code_section([0x55, 0x5d, 0xc3, 0xcc].repeat(4));
-    let moved = PeRuntimeFunction { begin: rva, end: rva + 16, unwind_info: original[0].unwind_info };
+    let moved = PeRuntimeFunction {
+        begin: rva,
+        end: rva + 16,
+        unwind_info: original[0].unwind_info,
+    };
     section.runtime_functions = vec![moved];
     let out = write_with_appended_section(&container, &section).unwrap();
 
     let (dir_rva, dir_size) = headers_of(&out.bytes).data_directories[3];
-    assert!(dir_rva > rva, "table placed after the code in the new section");
+    assert!(
+        dir_rva > rva,
+        "table placed after the code in the new section"
+    );
     assert_eq!(dir_size, 36);
     let entries = parse(&out.bytes).pe_image.unwrap().runtime_functions;
-    assert_eq!(entries, vec![original[0], original[1], moved], "originals kept, sorted");
+    assert_eq!(
+        entries,
+        vec![original[0], original[1], moved],
+        "originals kept, sorted"
+    );
     assert!(entries[0].begin == text);
     assert_checksum_valid(&out.bytes);
 }
@@ -550,14 +617,24 @@ fn export_address_reads_the_pe_export_table() {
     use crate::container::pe_image::PeExport;
     let mut container = fake_pe(vec![0xc3]);
     container.pe_image.as_mut().unwrap().exports = vec![
-        PeExport { name: Some("greet".into()), ordinal: 1, address: 0x1_4000_1000, forward: None },
+        PeExport {
+            name: Some("greet".into()),
+            ordinal: 1,
+            address: 0x1_4000_1000,
+            forward: None,
+        },
         PeExport {
             name: Some("forwarded".into()),
             ordinal: 2,
             address: 0,
             forward: Some("KERNEL32.HeapAlloc".into()),
         },
-        PeExport { name: None, ordinal: 3, address: 0x1_4000_1010, forward: None },
+        PeExport {
+            name: None,
+            ordinal: 3,
+            address: 0x1_4000_1010,
+            forward: None,
+        },
     ];
     assert_eq!(container.export_address("greet"), Some(0x1_4000_1000));
     // A forwarder has no address in this image.

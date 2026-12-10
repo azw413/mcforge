@@ -327,7 +327,12 @@ pub enum CarveError {
 
 impl Region {
     /// A fresh bump allocator over `[base_address, base_address+capacity)`.
-    pub fn new(base_address: u64, base_file_offset: u64, capacity: u64, source: SpaceSource) -> Self {
+    pub fn new(
+        base_address: u64,
+        base_file_offset: u64,
+        capacity: u64,
+        source: SpaceSource,
+    ) -> Self {
         Region {
             base_address,
             base_file_offset,
@@ -685,12 +690,20 @@ mod tests {
         let extents = [ext(0x4000, 0x4000, 0x800, SpaceSource::TailPad)];
         let mut req = ReserveRequest::exact(0x100);
         req.align = 0;
-        assert_eq!(plan_reservation(&extents, &req), Err(ReserveError::ZeroAlign));
+        assert_eq!(
+            plan_reservation(&extents, &req),
+            Err(ReserveError::ZeroAlign)
+        );
     }
 
     #[test]
     fn plan_grow_extents_are_never_offered_as_free() {
-        let extents = [ext(0x4000, 0x4000, 0x1000, SpaceSource::GrewText { pages: 1 })];
+        let extents = [ext(
+            0x4000,
+            0x4000,
+            0x1000,
+            SpaceSource::GrewText { pages: 1 },
+        )];
         assert!(matches!(
             plan_reservation(&extents, &ReserveRequest::exact(0x10)),
             Err(ReserveError::InsufficientFreeSpace { .. })
@@ -735,5 +748,4 @@ mod tests {
         assert_eq!(plan.capacity, 0);
         assert_eq!(plan.base_address, 0x4000);
     }
-
 }

@@ -38,6 +38,7 @@ pub(crate) mod appended_names;
 mod dwarf;
 // Writer-level byte helpers, public only so the integration tests and
 // examples can exercise them directly. Not part of the stable API.
+pub(crate) mod chained_fixups;
 #[doc(hidden)]
 pub mod dynamic_relocs;
 #[doc(hidden)]
@@ -45,14 +46,13 @@ pub mod dynsym_extension;
 mod elf_image;
 pub(crate) mod elf_writer;
 pub(crate) mod gnu_hash;
-pub(crate) mod macho_export_trie;
-pub(crate) mod chained_fixups;
 pub(crate) mod macho_dyld_info;
-pub(crate) mod macho_unwind;
+pub(crate) mod macho_export_trie;
 mod macho_image;
 pub(crate) mod macho_objc;
 pub(crate) mod macho_swift;
 pub(crate) mod macho_symtab;
+pub(crate) mod macho_unwind;
 pub(crate) mod macho_writer;
 pub(crate) mod pe_image;
 #[doc(hidden)]
@@ -61,6 +61,11 @@ mod reader;
 mod types;
 mod writer;
 
+pub use appended_names::AppendedSectionNames;
+pub use chained_fixups::{
+    ChainedFixups, ChainedFixupsError, ChainedImport, Fixup, FixupTarget, PointerFormat,
+    ResolvedTarget, SegmentFixups, SerializedChainedFixups,
+};
 pub use elf_image::{
     DynamicEntry, ElfImage, ProgramHeader, RawNoteSection, RawSectionBytes, SectionLayout,
 };
@@ -68,30 +73,25 @@ pub use macho_image::{
     MachOBuildVersion, MachODysymtab, MachOFreeRegion, MachOImage, MachOLayout, MachOLinkeditData,
     MachOSection, MachOSegment, MachOStubEntry, MachOSymtab,
 };
-pub use chained_fixups::{
-    ChainedFixups, ChainedFixupsError, ChainedImport, Fixup, FixupTarget, PointerFormat,
-    ResolvedTarget, SegmentFixups, SerializedChainedFixups,
-};
 pub use macho_objc::{
-    build_chained_fixup_map, read_objc_metadata, ChainedFixupMap, ChainedFixupTarget,
-    ObjCCategory, ObjCClass, ObjCImageInfo, ObjCIvar, ObjCMetadata, ObjCMethod, ObjCProperty,
-    ObjCProtocol, ObjCReadError,
+    build_chained_fixup_map, read_objc_metadata, ChainedFixupMap, ChainedFixupTarget, ObjCCategory,
+    ObjCClass, ObjCImageInfo, ObjCIvar, ObjCMetadata, ObjCMethod, ObjCProperty, ObjCProtocol,
+    ObjCReadError,
 };
 pub use macho_swift::{
-    read_swift_metadata, SwiftConformance, SwiftField, SwiftMetadata, SwiftProtocol, SwiftReadError,
-    SwiftRef, SwiftType, SwiftTypeKind, SwiftVTableEntry,
+    read_swift_metadata, SwiftConformance, SwiftField, SwiftMetadata, SwiftProtocol,
+    SwiftReadError, SwiftRef, SwiftType, SwiftTypeKind, SwiftVTableEntry,
 };
 pub use pe_image::{
-    PE_MACHINE_AMD64, PeBaseReloc, PeExport, PeHeaders, PeImage, PeImport, PeRuntimeFunction, PeSectionFile,
-    PeSectionHeader, PeUnwindInfo,
+    PeBaseReloc, PeExport, PeHeaders, PeImage, PeImport, PeRuntimeFunction, PeSectionFile,
+    PeSectionHeader, PeUnwindInfo, PE_MACHINE_AMD64,
 };
 pub use types::{
-    Architecture, BinaryFormat, Container, ContainerError, ContainerKind, DwarfFunction,
-    DwarfInfo, FileFlags, Function, FunctionProvenance, Relocation, RelocationId, RelocationKind,
-    Section, SectionFlags, SectionId, SectionKind, Symbol, SymbolBinding, SymbolExtraFlags,
-    SymbolId, SymbolKind,
+    Architecture, BinaryFormat, Container, ContainerError, ContainerKind, DwarfFunction, DwarfInfo,
+    FileFlags, Function, FunctionProvenance, Relocation, RelocationId, RelocationKind, Section,
+    SectionFlags, SectionId, SectionKind, Symbol, SymbolBinding, SymbolExtraFlags, SymbolId,
+    SymbolKind,
 };
-pub use appended_names::AppendedSectionNames;
 pub use writer::ContainerWriteError;
 
 impl Container {
@@ -114,9 +114,8 @@ impl Container {
     ///   (the `object::write::Object` path; supports both ELF and
     ///   Mach-O).
     /// - [`ContainerKind::SharedObject`] / [`ContainerKind::Executable`]
-    ///   on ELF → the Stage 5 ET_DYN / ET_EXEC writer
-    ///   (`object::write::elf::Writer` path; reproduces the input's
-    ///   layout from the attached [`ElfImage`]).
+    ///   on ELF, Mach-O, or PE → the linked-image writer, reproducing the
+    ///   input's layout from the attached format capture.
     /// - Anything else → [`ContainerWriteError::UnsupportedKind`].
     pub fn to_bytes(&self) -> Result<Vec<u8>, ContainerWriteError> {
         match (self.format, self.kind) {

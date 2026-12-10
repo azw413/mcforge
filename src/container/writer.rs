@@ -25,10 +25,9 @@ use object::write::{
     SymbolSection as WriteSymbolSection,
 };
 use object::{
-    Architecture as ObjArch, BinaryFormat as ObjFormat, Endianness,
-    FileFlags as ObjFileFlags, RelocationFlags, SectionFlags as ObjSectionFlags,
-    SectionKind as ObjSectionKind, SymbolFlags as ObjSymbolFlags,
-    SymbolKind as ObjSymbolKind, SymbolScope,
+    Architecture as ObjArch, BinaryFormat as ObjFormat, Endianness, FileFlags as ObjFileFlags,
+    RelocationFlags, SectionFlags as ObjSectionFlags, SectionKind as ObjSectionKind,
+    SymbolFlags as ObjSymbolFlags, SymbolKind as ObjSymbolKind, SymbolScope,
 };
 use std::collections::HashMap;
 
@@ -109,9 +108,7 @@ impl std::fmt::Display for ContainerWriteError {
             }
             ContainerWriteError::UnsupportedKind { kind } => write!(
                 f,
-                "container kind {kind:?} is not yet supported by the writer; \
-                 only Relocatable (ET_REL / MH_OBJECT) inputs can round-trip \
-                 today (ET_DYN / ET_EXEC support is Stage 5)",
+                "container kind {kind:?} is not supported by the writer for this format",
             ),
             ContainerWriteError::UnsupportedRelocation { format, kind } => write!(
                 f,
@@ -165,7 +162,9 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
     // callers can detect the limit and route around it (or wait for
     // Stage 5).
     if !matches!(container.kind, ContainerKind::Relocatable) {
-        return Err(ContainerWriteError::UnsupportedKind { kind: container.kind });
+        return Err(ContainerWriteError::UnsupportedKind {
+            kind: container.kind,
+        });
     }
 
     let format = match container.format {
@@ -323,11 +322,13 @@ fn add_relocations(
             continue;
         };
         let symbol_id = match relocation.symbol {
-            Some(symbol) => *symbol_map.get(&symbol).ok_or(
-                ContainerWriteError::DanglingSymbol {
-                    symbol_index: symbol.0,
-                },
-            )?,
+            Some(symbol) => {
+                *symbol_map
+                    .get(&symbol)
+                    .ok_or(ContainerWriteError::DanglingSymbol {
+                        symbol_index: symbol.0,
+                    })?
+            }
             None => {
                 // Section-relative relocation. Pick a target section: prefer
                 // the relocation's `addend` interpreted as an offset into a
@@ -565,9 +566,7 @@ fn macho_flags(kind: RelocationKind) -> Result<RelocationFlags, ContainerWriteEr
         }
         RelocationKind::Absolute => (macho::ARM64_RELOC_UNSIGNED, false, 3),
         // x86_64 Mach-O. `r_length` is log2(width): 2 → 4 bytes, 3 → 8.
-        RelocationKind::X86Pc32 | RelocationKind::X86Plt32 => {
-            (macho::X86_64_RELOC_BRANCH, true, 2)
-        }
+        RelocationKind::X86Pc32 | RelocationKind::X86Plt32 => (macho::X86_64_RELOC_BRANCH, true, 2),
         RelocationKind::X86GotPcRel => (macho::X86_64_RELOC_GOT_LOAD, true, 2),
         RelocationKind::X86Abs32 => (macho::X86_64_RELOC_UNSIGNED, false, 2),
         RelocationKind::X86Abs64 => (macho::X86_64_RELOC_UNSIGNED, false, 3),

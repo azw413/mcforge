@@ -158,9 +158,7 @@ pub fn build_gnu_hash(
     // change boundary, or at the very last symbol.
     for i in 0..symbols.len() {
         let this_bucket = hashes[i] % nbuckets;
-        let next_bucket = symbols
-            .get(i + 1)
-            .map(|_| hashes[i + 1] % nbuckets);
+        let next_bucket = symbols.get(i + 1).map(|_| hashes[i + 1] % nbuckets);
         if next_bucket != Some(this_bucket) {
             chain_words[i] |= 1;
         }
@@ -226,10 +224,22 @@ mod tests {
         // greet_offset. With our regenerated layout (nbuckets=1)
         // every entry chains in one bucket, in dynsym order.
         let symbols = vec![
-            HashableSymbol { dynsym_index: 8, name: b"greet_base" },
-            HashableSymbol { dynsym_index: 9, name: b"_greet_unused_puts_anchor" },
-            HashableSymbol { dynsym_index: 10, name: b"greet_double" },
-            HashableSymbol { dynsym_index: 11, name: b"greet_offset" },
+            HashableSymbol {
+                dynsym_index: 8,
+                name: b"greet_base",
+            },
+            HashableSymbol {
+                dynsym_index: 9,
+                name: b"_greet_unused_puts_anchor",
+            },
+            HashableSymbol {
+                dynsym_index: 10,
+                name: b"greet_double",
+            },
+            HashableSymbol {
+                dynsym_index: 11,
+                name: b"greet_offset",
+            },
         ];
         let bytes = build_gnu_hash(&symbols, 8, 1, 1, 6);
 

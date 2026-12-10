@@ -7,9 +7,12 @@
 //! module's job is to wrap iced's types in the crate's neutral
 //! abstractions:
 //!
-//! - [`X86DecodedInstruction`] wraps an `iced_x86::Instruction` plus the
-//!   crate-level address, and implements
-//!   [`InstructionInfo`](crate::mc::InstructionInfo) so the
+//! - [`X86DecodedInstruction`] implements the client-facing
+//!   [`DecodedInstructionView`](crate::mc::DecodedInstructionView): mnemonic,
+//!   exact input bytes, first-immediate extraction, explicit-register
+//!   projection, and Intel rendering are available without consumers naming
+//!   or depending on iced.
+//!   It also implements [`InstructionInfo`](crate::isa::InstructionInfo) so the
 //!   architecture-neutral CFG builder works unchanged.
 //! - [`sweep::disassemble_bytes`] is the linear-sweep entry point that
 //!   mirrors `aarch64::disassemble_bytes` / `armv7::…::disassemble_bytes`.
@@ -19,44 +22,38 @@
 //! [`Architecture`] via
 //! [`bitness_for_architecture`].
 //!
-//! The encode path and the [`Isa`](crate::isa::Isa) implementation that
-//! plugs x86 into the rewrite pipeline arrive in a later phase.
+//! Beyond decoding, [`X86DecodedInstruction`] carries a first-class analysis
+//! API for register/flag effects and VM-style instruction-shape matchers.
+//! Those matcher support types are organised under [`analysis`] rather than
+//! being presented as basic disassembler primitives.
+//!
+//! The encode path and the [`Isa`](crate::isa::Isa) implementation plug x86
+//! into the rewrite pipeline. Neither decoding nor building code exposes
+//! iced: decoded instructions keep their iced representation private, the
+//! rewrite-facing types are mcforge-owned ([`X86Mnemonic`], [`Gpr`],
+//! [`SynthesizedInstruction`]), and `rewrite::x86` provides the instruction
+//! builders. Code that genuinely needs iced opts in through the unstable
+//! [`iced`] module, which also re-exports the matching `iced_x86` crate.
 
+pub mod analysis;
 pub mod control_flow;
-pub mod encode;
+mod encode;
+pub mod iced;
 pub mod isa_impl;
 pub mod jump_table;
 pub mod sweep;
-pub mod synth;
+mod synth;
+mod types;
 
-pub use encode::{assemble, encode_instruction, Assembled, EncodeError};
+pub use encode::EncodeError;
+pub(crate) use encode::{assemble, encode_instruction};
 pub use isa_impl::X86Isa;
-pub use synth::{call_through, jmp_through, lea_rip, synthesized, X86Frame};
-pub use sweep::{
-    disassemble_bytes, flag_bits, project_operands, AluOp, Bitness, CarryOp, DisassembleError,
-    IncDec, MemOperand, ShiftOp, UnaryOp, Width, X86DecodedInstruction, X86Operand, X86RegUse,
-    X86RrOp,
-};
+pub(crate) use sweep::project_operands;
+pub use sweep::{disassemble_bytes, Bitness, DisassembleError, X86DecodedInstruction, X86Operand};
+pub use synth::X86Frame;
+pub use types::{Gpr, SynthesizedInstruction, X86Mnemonic};
 
 use crate::container::Architecture;
-
-/// Mnemonic for an unconditional near jump. Callers synthesizing a `jmp <block>`
-/// connector — e.g. to make a fall-through edge explicit before reordering basic
-/// blocks — pair this with a [`crate::rewrite::ir::RewriteOperand::Branch`] block
-/// target; the emit pass re-encodes it to `jmp rel32` (5 bytes) via
-/// [`Isa::encode`](crate::isa::Isa::encode). Lets a consumer build the op without naming `iced_x86`.
-pub fn jmp_mnemonic() -> iced_x86::Mnemonic {
-    iced_x86::Mnemonic::Jmp
-}
-
-/// Mnemonic for `jne` (jump-if-not-equal / ZF=0). Paired with a
-/// [`crate::rewrite::ir::RewriteOperand::Branch`] block target, the emit pass
-/// re-encodes it to `jne rel32` (6 bytes) via [`Isa::encode`](crate::isa::Isa::encode). Used to build
-/// an opaque-predicate branch (never taken after a `cmp r,r`, which forces ZF=1)
-/// without naming `iced_x86`.
-pub fn jne_mnemonic() -> iced_x86::Mnemonic {
-    iced_x86::Mnemonic::Jne
-}
 
 /// Map a container architecture onto the x86 decode width. Returns
 /// `None` for non-x86 architectures.

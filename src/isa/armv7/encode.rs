@@ -44,9 +44,11 @@
 //! grow as use cases appear.
 
 use super::neon_table_generated::NeonOpcodeGenerated;
-use super::operand::{DecodedOperand, EncodeError, Register, RegisterClass};
+use super::operand::{DecodedOperand, EncodeError, Register};
 use super::table::ThumbWidth;
-use super::table_generated::{ThumbMnemonicGenerated, ThumbOpcodeGenerated, THUMB_OPCODE_TABLE_GENERATED};
+use super::table_generated::{
+    ThumbMnemonicGenerated, ThumbOpcodeGenerated, THUMB_OPCODE_TABLE_GENERATED,
+};
 
 /// Encode a NEON / coprocessor row. The decoder emits a
 /// single full-word OpaqueBits for these matches because the
@@ -631,11 +633,10 @@ fn pack_operand(
                     Ok(true)
                 }
                 DecodedOperand::Immediate(v) => {
-                    let raw = thumb_expand_imm_inverse(*v).ok_or(
-                        EncodeError::UnsupportedFormatCode {
+                    let raw =
+                        thumb_expand_imm_inverse(*v).ok_or(EncodeError::UnsupportedFormatCode {
                             format_code: "%M (rotation form not yet invertible)".into(),
-                        },
-                    )?;
+                        })?;
                     place_field(word, 0, 7, raw & 0xff);
                     place_field(word, 12, 14, (raw >> 8) & 0x7);
                     place_field(word, 26, 26, (raw >> 11) & 0x1);
@@ -751,7 +752,11 @@ fn unwrap_bitfield(s: &str, slot: usize, code: &'static str) -> Result<(u8, u8),
 
 fn place_field(word: &mut u32, lo: u8, hi: u8, value: u32) {
     let width = hi - lo + 1;
-    let mask = if width >= 32 { u32::MAX } else { (1u32 << width) - 1 };
+    let mask = if width >= 32 {
+        u32::MAX
+    } else {
+        (1u32 << width) - 1
+    };
     // Clear the destination bits, then OR in the new value.
     *word &= !(mask << lo);
     *word |= (value & mask) << lo;
@@ -772,7 +777,11 @@ fn place_unsigned(
         });
     }
     let width = hi - lo + 1;
-    let max = if width >= 63 { i64::MAX } else { (1i64 << width) - 1 };
+    let max = if width >= 63 {
+        i64::MAX
+    } else {
+        (1i64 << width) - 1
+    };
     if value > max {
         return Err(EncodeError::ImmediateOutOfRange {
             slot,
@@ -989,7 +998,7 @@ fn thumb_expand_imm_inverse(v: i64) -> Option<u32> {
     // Rotation form: try every rotation of 8-bit unrotated
     // value with the top bit set.
     for rot in 0u32..32 {
-        let candidate = (v.rotate_left(rot)) & 0xffff_ffff;
+        let candidate = v.rotate_left(rot);
         if candidate >> 8 == 0 && candidate & 0x80 != 0 {
             // unrotated has top bit set, low 8 bits = candidate
             // raw imm12: bit 11..7 = rot count, low 7 bits = candidate & 0x7f.
@@ -1012,6 +1021,7 @@ fn mnemonic_name(_m: ThumbMnemonicGenerated) -> &'static str {
 mod tests {
     use super::*;
     use crate::isa::armv7::format_decode::decode_operands_from_format;
+    use crate::isa::armv7::operand::RegisterClass;
     use crate::isa::armv7::table_generated::{match_generated, THUMB_OPCODE_TABLE_GENERATED};
 
     #[test]
@@ -1084,8 +1094,10 @@ mod tests {
             }),
         ];
         let err = encode_with_row(row, &bad_operands, 0).unwrap_err();
-        assert!(matches!(err, EncodeError::RegisterOutOfRange { index: 9, .. }),
-            "got: {err:?}");
+        assert!(
+            matches!(err, EncodeError::RegisterOutOfRange { index: 9, .. }),
+            "got: {err:?}"
+        );
     }
 
     #[test]
@@ -1096,19 +1108,21 @@ mod tests {
         let row = match_generated(word_in, ThumbWidth::Word).unwrap();
         let bad_operands = vec![DecodedOperand::BranchTarget(0x1_0000_0000)];
         let err = encode_with_row(row, &bad_operands, address).unwrap_err();
-        assert!(matches!(err, EncodeError::BranchOutOfRange { .. }), "got: {err:?}");
+        assert!(
+            matches!(err, EncodeError::BranchOutOfRange { .. }),
+            "got: {err:?}"
+        );
     }
 
     #[test]
     fn round_trips_full_assembled_program() {
         // Reuse the fixture from format_decoder_emits_operands_for_full_assembled_program.
         let bytes: &[u8] = &[
-            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1,
-            0x0a, 0x01, 0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68,
-            0x2a, 0x60, 0x63, 0x78, 0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea,
-            0x05, 0x00, 0x44, 0xea, 0x05, 0x01, 0x84, 0xea, 0x05, 0x02, 0x4f, 0xea,
-            0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea, 0x24, 0x23, 0x64, 0xfa,
-            0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
+            0xf0, 0xb5, 0x04, 0x46, 0x0d, 0x46, 0x04, 0xeb, 0x05, 0x00, 0xa4, 0xf1, 0x0a, 0x01,
+            0x88, 0x42, 0x01, 0xd0, 0xff, 0xf7, 0xfe, 0xff, 0x22, 0x68, 0x2a, 0x60, 0x63, 0x78,
+            0x6b, 0x70, 0x63, 0x88, 0x6b, 0x80, 0x04, 0xea, 0x05, 0x00, 0x44, 0xea, 0x05, 0x01,
+            0x84, 0xea, 0x05, 0x02, 0x4f, 0xea, 0x84, 0x03, 0x4f, 0xea, 0x14, 0x13, 0x4f, 0xea,
+            0x24, 0x23, 0x64, 0xfa, 0x05, 0xf3, 0xc0, 0x46, 0xf0, 0xbd, 0x70, 0x47,
         ];
         let address_base = 0x1000u64;
         let mut cursor = 0usize;
@@ -1117,7 +1131,11 @@ mod tests {
         while cursor < bytes.len() {
             let (word_in, width_bytes) =
                 crate::isa::armv7::read_instruction(bytes, cursor).expect("read");
-            let width = if width_bytes == 4 { ThumbWidth::Word } else { ThumbWidth::Halfword };
+            let width = if width_bytes == 4 {
+                ThumbWidth::Word
+            } else {
+                ThumbWidth::Halfword
+            };
             let row = match_generated(word_in, width).expect("match");
             let address = address_base + cursor as u64;
             let (operands, _) =
@@ -1153,7 +1171,10 @@ mod tests {
         // We expect a healthy majority to round-trip — the
         // approximate-operand cases are the .w shifted-Rm
         // forms.
-        assert!(roundtripped >= 12, "only {roundtripped} round-tripped, {skipped} skipped");
+        assert!(
+            roundtripped >= 12,
+            "only {roundtripped} round-tripped, {skipped} skipped"
+        );
     }
 
     #[test]
@@ -1188,11 +1209,20 @@ mod tests {
         // adds expects 3 register operands; supply 2.
         let row = match_generated(0x1963, ThumbWidth::Halfword).unwrap();
         let too_few = vec![
-            DecodedOperand::Register(Register { class: RegisterClass::R, index: 0 }),
-            DecodedOperand::Register(Register { class: RegisterClass::R, index: 1 }),
+            DecodedOperand::Register(Register {
+                class: RegisterClass::R,
+                index: 0,
+            }),
+            DecodedOperand::Register(Register {
+                class: RegisterClass::R,
+                index: 1,
+            }),
         ];
         let err = encode_with_row(row, &too_few, 0).unwrap_err();
-        assert!(matches!(err, EncodeError::ArityMismatch { .. }), "got: {err:?}");
+        assert!(
+            matches!(err, EncodeError::ArityMismatch { .. }),
+            "got: {err:?}"
+        );
     }
 
     #[test]

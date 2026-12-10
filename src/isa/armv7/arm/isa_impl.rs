@@ -10,11 +10,12 @@ use super::table_generated::{
 };
 use crate::container::RelocationKind;
 use crate::isa::armv7::operand::{DecodedOperand, EncodeError, Register};
+use crate::isa::ir::{MacroOp, RewriteInstruction, RewriteOp};
 use crate::isa::{
     FusionRelocationInfo, Isa, IsaEncodeOutput, MacroEmitError, MacroEmittedRelocation, PcRelKind,
+    PcRelOperandError, RewriteBackend,
 };
 use crate::mc::BasicBlockId;
-use crate::rewrite::ir::{MacroOp, RewriteInstruction, RewriteOp};
 use std::collections::HashMap;
 
 /// Marker type implementing [`Isa`] for ARMv7 ARM-mode.
@@ -45,7 +46,6 @@ impl Isa for ArmIsa {
         architecture == crate::container::Architecture::Arm
     }
 
-
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
     }
@@ -75,10 +75,13 @@ impl Isa for ArmIsa {
         }
     }
 
-    fn make_pcrel_operand(kind: PcRelKind, address: u64) -> Self::Operand {
+    fn make_pcrel_operand(
+        kind: PcRelKind,
+        address: u64,
+    ) -> Result<Self::Operand, PcRelOperandError> {
         match kind {
-            PcRelKind::Branch => DecodedOperand::BranchTarget(address),
-            PcRelKind::Page => unimplemented!("ARM mode has no Page operand"),
+            PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
+            PcRelKind::Page => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
 
@@ -165,19 +168,16 @@ impl Isa for ArmIsa {
         });
         let is_conditional = matches!(cond, Some(c) if c < 14);
 
-        let row_b = find_row(0x0a000000, 0x0e000000)
-            .expect("ARM B row must be in the opcode table");
+        let row_b =
+            find_row(0x0a000000, 0x0e000000).expect("ARM B row must be in the opcode table");
 
         let mut bytes = Vec::with_capacity(8);
 
         if is_conditional {
             let inverted_cond = (cond.unwrap() ^ 1) & 0xf;
             let skip = here.wrapping_add(8);
-            let inv_operands = build_operands_with_overrides(
-                operands_template,
-                Some(inverted_cond),
-                Some(skip),
-            );
+            let inv_operands =
+                build_operands_with_overrides(operands_template, Some(inverted_cond), Some(skip));
             let word = super::encode::encode_with_row(row_b, &inv_operands, here)?;
             bytes.extend_from_slice(&word.to_le_bytes());
 
@@ -185,11 +185,7 @@ impl Isa for ArmIsa {
                 DecodedOperand::Condition(14),
                 DecodedOperand::BranchTarget(far_target),
             ];
-            let word = super::encode::encode_with_row(
-                row_b,
-                &far_operands,
-                here.wrapping_add(4),
-            )?;
+            let word = super::encode::encode_with_row(row_b, &far_operands, here.wrapping_add(4))?;
             bytes.extend_from_slice(&word.to_le_bytes());
         } else {
             // Unconditional source: emit B to far_target +
@@ -206,10 +202,7 @@ impl Isa for ArmIsa {
         Ok(IsaEncodeOutput { bytes })
     }
 
-    fn relocation_kind_for(
-        mnemonic: Self::Mnemonic,
-        kind: PcRelKind,
-    ) -> Option<RelocationKind> {
+    fn relocation_kind_for(mnemonic: Self::Mnemonic, kind: PcRelKind) -> Option<RelocationKind> {
         match (kind, mnemonic) {
             (PcRelKind::Branch, ArmMnemonicGenerated::B) => Some(RelocationKind::ArmCall),
             (PcRelKind::Branch, ArmMnemonicGenerated::Blx) => Some(RelocationKind::ArmCall),
@@ -221,9 +214,7 @@ impl Isa for ArmIsa {
     fn is_pc_relative_relocation(kind: RelocationKind) -> bool {
         matches!(
             kind,
-            RelocationKind::ArmCall
-                | RelocationKind::ArmJump24
-                | RelocationKind::ArmPc24
+            RelocationKind::ArmCall | RelocationKind::ArmJump24 | RelocationKind::ArmPc24
         )
     }
 
@@ -235,41 +226,6 @@ impl Isa for ArmIsa {
                 | RelocationKind::ArmPc24
                 | RelocationKind::ArmMovwAbsNc
                 | RelocationKind::ArmMovtAbs
-        )
-    }
-
-    fn fuse_macros(
-        instructions: Vec<RewriteInstruction<Self>>,
-        block_at_address: &HashMap<u64, BasicBlockId>,
-        container: Option<&crate::container::Container>,
-        relocations: &HashMap<u64, FusionRelocationInfo>,
-    ) -> Vec<RewriteOp<Self>> {
-        // Default behaviour: no fusion. Stage C adds
-        // `movw + movt` recognition.
-        let _ = (block_at_address, container, relocations);
-        instructions
-            .into_iter()
-            .map(RewriteOp::Instruction)
-            .collect()
-    }
-
-    fn emit_macro(
-        macro_op: &MacroOp<Self>,
-        here: u64,
-        block_addresses: &[u64],
-        container: Option<&crate::container::Container>,
-        current_section: Option<crate::container::SectionId>,
-        bytes: &mut Vec<u8>,
-        relocations: &mut Vec<MacroEmittedRelocation>,
-    ) -> Result<(), MacroEmitError<Self::EncodeError>> {
-        super::macro_emit::emit_macro(
-            macro_op,
-            here,
-            block_addresses,
-            container,
-            current_section,
-            bytes,
-            relocations,
         )
     }
 
@@ -325,12 +281,49 @@ fn build_operands_with_overrides(
     out
 }
 
+impl RewriteBackend for ArmIsa {
+    fn fuse_macros(
+        instructions: Vec<RewriteInstruction<Self>>,
+        block_at_address: &HashMap<u64, BasicBlockId>,
+        container: Option<&crate::container::Container>,
+        relocations: &HashMap<u64, FusionRelocationInfo>,
+    ) -> Vec<RewriteOp<Self>> {
+        // Default behaviour: no fusion. Stage C adds
+        // `movw + movt` recognition.
+        let _ = (block_at_address, container, relocations);
+        instructions
+            .into_iter()
+            .map(RewriteOp::Instruction)
+            .collect()
+    }
+
+    fn emit_macro(
+        macro_op: &MacroOp<Self>,
+        here: u64,
+        block_addresses: &[u64],
+        container: Option<&crate::container::Container>,
+        current_section: Option<crate::container::SectionId>,
+        bytes: &mut Vec<u8>,
+        relocations: &mut Vec<MacroEmittedRelocation>,
+    ) -> Result<(), MacroEmitError<Self::EncodeError>> {
+        super::macro_emit::emit_macro(
+            macro_op,
+            here,
+            block_addresses,
+            container,
+            current_section,
+            bytes,
+            relocations,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::isa::armv7::arm::sweep::disassemble_bytes;
+    use crate::isa::ir::{RewriteOp, RewriteOperand, Target};
     use crate::mc::build_cfg;
-    use crate::rewrite::ir::{RewriteOp, RewriteOperand, Target};
     use crate::rewrite::plan::RewritePlan;
 
     fn _assert_isa<T: Isa>() {}
@@ -338,6 +331,14 @@ mod tests {
     #[test]
     fn arm_isa_satisfies_trait() {
         _assert_isa::<ArmIsa>();
+    }
+
+    #[test]
+    fn arm_page_operand_is_structured_error_not_panic() {
+        assert_eq!(
+            ArmIsa::make_pcrel_operand(PcRelKind::Page, 0x2000),
+            Err(PcRelOperandError::UnsupportedKind(PcRelKind::Page))
+        );
     }
 
     #[test]
@@ -358,8 +359,7 @@ mod tests {
         .expect("widening encode");
         assert_eq!(out.bytes.len(), 8, "widened conditional must be 8 bytes");
 
-        let decoded =
-            disassemble_bytes(here, &out.bytes).expect("decode widened pair");
+        let decoded = disassemble_bytes(here, &out.bytes).expect("decode widened pair");
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].mnemonic, ArmMnemonicGenerated::B);
         assert_eq!(decoded[1].mnemonic, ArmMnemonicGenerated::B);
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn rewrite_ir_admits_arm_isa() {
-        let _: Vec<crate::rewrite::ir::RewriteInstruction<ArmIsa>> = Vec::new();
+        let _: Vec<crate::isa::ir::RewriteInstruction<ArmIsa>> = Vec::new();
         let _: Vec<RewriteOp<ArmIsa>> = Vec::new();
         let _: RewritePlan<ArmIsa> = RewritePlan::new();
     }
@@ -435,10 +435,8 @@ mod tests {
         //   e08fe00e    add lr, pc, lr
         //   e5bef008    ldr pc, [lr, #8]!
         let bytes: &[u8] = &[
-            0x04, 0xe0, 0x2d, 0xe5,
-            0x04, 0xe0, 0x9f, 0xe5,
-            0x0e, 0xe0, 0x8f, 0xe0,
-            0x08, 0xf0, 0xbe, 0xe5,
+            0x04, 0xe0, 0x2d, 0xe5, 0x04, 0xe0, 0x9f, 0xe5, 0x0e, 0xe0, 0x8f, 0xe0, 0x08, 0xf0,
+            0xbe, 0xe5,
         ];
         let base = 0xf84u64;
         let instructions = disassemble_bytes(base, bytes).expect("sweep");

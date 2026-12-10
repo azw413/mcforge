@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+#![allow(clippy::unusual_byte_groupings)]
+// Double underscores in 32-bit table entries intentionally separate Thumb halfwords.
 //! ARMv7 Thumb opcode table.
 //!
 //! Bootstrap iteration: a small seed set of instructions
@@ -22,7 +24,7 @@
 //! Each entry is hand-transcribed from the ARM ARM. The entry
 //! count grows as the rewriter and disassembler need more.
 
-use super::operand::{DecodedOperand, DecodeError, Register, RegisterClass};
+use super::operand::{DecodeError, DecodedOperand, Register, RegisterClass};
 
 /// Width of a Thumb instruction. Drives how many bytes the
 /// matcher consumes from the input.
@@ -393,7 +395,7 @@ pub fn decode_operands(
     match opcode.shape {
         OperandShape::LowLowLow => {
             // [8:6] m, [5:3] n, [2:0] d
-            let rd = ((word >> 0) & 0x7) as u8;
+            let rd = (word & 0x7) as u8;
             let rn = ((word >> 3) & 0x7) as u8;
             let rm = ((word >> 6) & 0x7) as u8;
             Ok(vec![
@@ -413,7 +415,7 @@ pub fn decode_operands(
         }
         OperandShape::LowLowImm5W => {
             // [10:6] imm5, [5:3] n, [2:0] t
-            let rt = ((word >> 0) & 0x7) as u8;
+            let rt = (word & 0x7) as u8;
             let rn = ((word >> 3) & 0x7) as u8;
             let imm5 = ((word >> 6) & 0x1f) as i64;
             // Word-scaled: actual byte offset = imm5 * 4.
@@ -479,11 +481,7 @@ pub fn decode_operands(
             let i1 = !(j1 ^ s) & 0x1;
             let i2 = !(j2 ^ s) & 0x1;
             // Build 25-bit unsigned: S(24) I1(23) I2(22) imm10(21..12) imm11(11..1) 0(0)
-            let raw = (s << 24)
-                | (i1 << 23)
-                | (i2 << 22)
-                | (imm10 << 12)
-                | (imm11 << 1);
+            let raw = (s << 24) | (i1 << 23) | (i2 << 22) | (imm10 << 12) | (imm11 << 1);
             // Sign-extend from 25 bits.
             let signed = ((raw << 7) as i32) >> 7;
             let target = address.wrapping_add(4).wrapping_add(signed as u64);

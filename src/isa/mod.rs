@@ -8,7 +8,11 @@ pub mod aarch64;
 pub mod armv7;
 pub mod x86;
 
+mod control_flow;
+pub mod ir;
 mod isa_trait;
+pub use control_flow::{ControlFlow, InstructionInfo};
 pub use isa_trait::{
     FusionRelocationInfo, Isa, IsaEncodeOutput, MacroEmitError, MacroEmittedRelocation, PcRelKind,
+    PcRelOperandError, RewriteBackend, WidenedPcRelDataError,
 };

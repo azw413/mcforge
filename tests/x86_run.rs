@@ -40,7 +40,10 @@ fn build_x86(src: &str, out: &std::path::Path) -> bool {
     }
     // Derive the source name from `out` so concurrently-running tests (each with
     // a distinct output path) never clobber each other's `.c` file.
-    let stem = out.file_name().and_then(|n| n.to_str()).unwrap_or("av8_x86run");
+    let stem = out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("av8_x86run");
     let s = std::env::temp_dir().join(format!("{stem}.c"));
     std::fs::write(&s, src).unwrap();
     Command::new("x86_64-linux-gnu-gcc")
@@ -68,7 +71,10 @@ fn qemu_run(path: &std::path::Path) -> (String, i32) {
         .arg(path)
         .output()
         .expect("qemu-x86_64 run");
-    (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1))
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
 }
 
 /// Build `src` (which must define `fn_name` and a `main`), relocate `fn_name`
@@ -84,6 +90,7 @@ fn relocate_fn_and_run(
     use mcforge::container::Container;
     use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
     use mcforge::mc::build_cfg;
+    use mcforge::mc::DecodedInstructionView;
     use mcforge::rewrite::{BinaryEditor, RewritePlan};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
@@ -107,7 +114,9 @@ fn relocate_fn_and_run(
         .find(|s| s.name == fn_name && s.size > 0)
         .unwrap_or_else(|| panic!("{fn_name} symbol"));
     let (entry, size) = (sym.address, sym.size);
-    let sid = container.section_for_address(entry).expect("section for fn");
+    let sid = container
+        .section_for_address(entry)
+        .expect("section for fn");
     let section = container.section(sid);
     let off = (entry - section.address) as usize;
     let window = &section.bytes[off..(off + size as usize).min(section.bytes.len())];
@@ -115,13 +124,13 @@ fn relocate_fn_and_run(
     // Disassemble the function up to (and including) its first `ret`.
     let mut insns = Vec::new();
     for d in disassemble_bytes(entry, window, Bitness::Bits64).unwrap() {
-        let is_ret = d.mnemonic() == iced_x86::Mnemonic::Ret;
+        let is_ret = d.mnemonic() == "ret";
         insns.push(d);
         if is_ret {
             break;
         }
     }
-    assert!(matches!(insns.last().map(|d| d.mnemonic()), Some(iced_x86::Mnemonic::Ret)));
+    assert_eq!(insns.last().map(|d| d.mnemonic()).as_deref(), Some("ret"));
 
     // Lift → relocate a copy into the appended segment → trampoline the entry.
     let cfg = build_cfg(&insns);
@@ -132,9 +141,15 @@ fn relocate_fn_and_run(
         .add_function_from_plan::<X86Isa>(&format!("{fn_name}_copy"), plan)
         .unwrap();
     let copy_addr = editor.binary.symbol_address(copy);
-    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
     editor
-        .x86_text_mut().unwrap()
+        .lift(
+            ".text",
+            mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly),
+        )
+        .unwrap();
+    editor
+        .x86_text_mut()
+        .unwrap()
         .add_trampoline(entry, copy_addr)
         .unwrap();
     let out_bytes = editor.commit_to_bytes().unwrap();
@@ -163,7 +178,10 @@ fn x86_relocate_function_and_trampoline_runs() {
     };
     assert_eq!(native_out, "r=40\n");
     assert_eq!(rw_rc, native_rc, "exit code differs");
-    assert_eq!(rw_out, native_out, "output differs — relocated compute or trampoline is wrong");
+    assert_eq!(
+        rw_out, native_out,
+        "output differs — relocated compute or trampoline is wrong"
+    );
 }
 
 #[test]
@@ -190,7 +208,10 @@ fn x86_relocate_function_with_plt_call_runs() {
     };
     assert_eq!(native_out, "r=45\n"); // strlen("hello")=5 + 33 + 7
     assert_eq!(rw_rc, native_rc, "exit code differs");
-    assert_eq!(rw_out, native_out, "output differs — relocated PLT call not re-folded correctly");
+    assert_eq!(
+        rw_out, native_out,
+        "output differs — relocated PLT call not re-folded correctly"
+    );
 }
 
 #[test]
@@ -203,6 +224,7 @@ fn x86_hole_placement_runs() {
     use mcforge::container::Container;
     use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
     use mcforge::mc::build_cfg;
+    use mcforge::mc::DecodedInstructionView;
     use mcforge::rewrite::{BinaryEditor, RewritePlan};
 
     if !have("qemu-x86_64") || cross_ld().is_none() {
@@ -233,10 +255,19 @@ fn x86_hole_placement_runs() {
         .expect("filler symbol");
     // The whole filler body is a freed hole.
     let mut holes = vec![(filler.address, filler.size)];
-    assert!(filler.size >= 8, "need a usable hole; filler is {} bytes", filler.size);
+    assert!(
+        filler.size >= 8,
+        "need a usable hole; filler is {} bytes",
+        filler.size
+    );
 
     let mut editor = BinaryEditor::new(&container).unwrap();
-    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
+    editor
+        .lift(
+            ".text",
+            mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly),
+        )
+        .unwrap();
 
     // (a) raw data into the hole.
     let blob = [0xDEu8, 0xAD, 0xBE, 0xEF];
@@ -248,16 +279,22 @@ fn x86_hole_placement_runs() {
     // itself (its ops carry real `.text` original addresses, so emit copies them
     // verbatim). The placed copy is dead — nothing jumps to it — so it can't
     // change behaviour; this just proves a lifted plan places into an x86 hole.
-    let cmp = container.symbols.iter().find(|s| s.name == "compute" && s.size > 0).unwrap();
+    let cmp = container
+        .symbols
+        .iter()
+        .find(|s| s.name == "compute" && s.size > 0)
+        .unwrap();
     let csid = container.section_for_address(cmp.address).unwrap();
     let csec = container.section(csid);
     let coff0 = (cmp.address - csec.address) as usize;
     let cwin = &csec.bytes[coff0..(coff0 + cmp.size as usize).min(csec.bytes.len())];
     let mut snippet = Vec::new();
     for d in disassemble_bytes(cmp.address, cwin, Bitness::Bits64).unwrap() {
-        let is_ret = d.mnemonic() == iced_x86::Mnemonic::Ret;
+        let is_ret = d.mnemonic() == "ret";
         snippet.push(d);
-        if is_ret { break; }
+        if is_ret {
+            break;
+        }
     }
     let cfg = build_cfg(&snippet);
     let plan = RewritePlan::<X86Isa>::lift(&cfg, &snippet, Some(&container));
@@ -269,8 +306,14 @@ fn x86_hole_placement_runs() {
     // Both landed inside the original filler body.
     let dv = editor.binary.symbol_address(data_sym);
     let cv = editor.binary.symbol_address(code_sym);
-    assert!(dv >= filler.address && dv < filler.address + filler.size, "data in filler");
-    assert!(cv >= filler.address && cv < filler.address + filler.size, "code in filler");
+    assert!(
+        dv >= filler.address && dv < filler.address + filler.size,
+        "data in filler"
+    );
+    assert!(
+        cv >= filler.address && cv < filler.address + filler.size,
+        "code in filler"
+    );
 
     let out_bytes = editor.commit_to_bytes().unwrap();
     let rw = std::env::temp_dir().join(format!("av8_x86hole_{}.rw", std::process::id()));
@@ -281,15 +324,25 @@ fn x86_hole_placement_runs() {
         std::fs::set_permissions(&rw, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let rewritten = qemu_run(&rw);
-    assert_eq!(rewritten.1, native.1, "exit code differs after hole placement");
-    assert_eq!(rewritten.0, native.0, "output differs — hole placement corrupted .text");
+    assert_eq!(
+        rewritten.1, native.1,
+        "exit code differs after hole placement"
+    );
+    assert_eq!(
+        rewritten.0, native.0,
+        "output differs — hole placement corrupted .text"
+    );
 
     // Confirm the placed bytes actually landed at the hole VAs in the output.
     let placed = Container::from_bytes(&out_bytes).unwrap();
     let sid = placed.section_for_address(dv).unwrap();
     let sec = placed.section(sid);
     let doff = (dv - sec.address) as usize;
-    assert_eq!(&sec.bytes[doff..doff + 4], &blob, "data blob not patched into hole");
+    assert_eq!(
+        &sec.bytes[doff..doff + 4],
+        &blob,
+        "data blob not patched into hole"
+    );
     let coff = (cv - sec.address) as usize;
     // Verbatim-copied `compute` starts with endbr64 (f3 0f 1e fa).
     assert_eq!(
@@ -319,7 +372,10 @@ fn x86_editor_noop_roundtrip_runs() {
         return;
     }
     let orig = std::env::temp_dir().join(format!("av8_x86run_{}.orig", std::process::id()));
-    if !build_x86("#include <stdio.h>\nint main(void){printf(\"v=%d\\n\", 6*7); return 0;}\n", &orig) {
+    if !build_x86(
+        "#include <stdio.h>\nint main(void){printf(\"v=%d\\n\", 6*7); return 0;}\n",
+        &orig,
+    ) {
         eprintln!("x86_run: no x86-64 cross toolchain — skipping");
         return;
     }
@@ -348,6 +404,9 @@ fn x86_editor_noop_roundtrip_runs() {
     }
 
     let (rw_out, rw_rc) = qemu_run(&rw);
-    assert_eq!(rw_rc, native_rc, "exit code differs after editor round-trip");
+    assert_eq!(
+        rw_rc, native_rc,
+        "exit code differs after editor round-trip"
+    );
     assert_eq!(rw_out, native_out, "stdout differs after editor round-trip");
 }

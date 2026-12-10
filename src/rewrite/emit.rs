@@ -1,13 +1,13 @@
 //! Emit a laid-out [`RewritePlan`] back into bytes.
 //!
-//! Generic over [`Isa`] — encoding, widening sequences, and
-//! macro emission all delegate to the trait.
+//! Generic over [`RewriteBackend`] — encoding and widening sequences come from
+//! [`Isa`], while macro emission delegates to the backend extension.
 
 use crate::container::{Container, RelocationKind, SectionId, SectionKind, SymbolId};
-use crate::isa::{Isa, MacroEmitError, MacroEmittedRelocation, PcRelKind};
-use crate::rewrite::ir::{
-    MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target,
+use crate::isa::{
+    MacroEmitError, MacroEmittedRelocation, PcRelKind, PcRelOperandError, RewriteBackend,
 };
+use crate::rewrite::ir::{MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target};
 use crate::rewrite::layout::{resolve_target, EmitStrategy, Layout, LayoutError};
 use crate::rewrite::plan::RewritePlan;
 
@@ -65,6 +65,9 @@ pub enum EmitError {
     /// Macro op malformed (wrong number of original
     /// instructions, etc.).
     MalformedMacro,
+    /// A symbolic operand asked for a PC-relative form the instruction set
+    /// does not have (for example a page operand outside AArch64).
+    UnsupportedPcRelOperand(PcRelOperandError),
     /// An op emitted a different number of bytes than layout reserved for
     /// it. Every later address would be wrong (while the output still
     /// disassembles cleanly), so emit refuses instead.
@@ -86,10 +89,18 @@ impl std::fmt::Display for EmitError {
             Self::InvalidWidening => write!(f, "widening requested for a branch with no inverse"),
             Self::MissingWideningTarget => write!(f, "widened branch has no target operand"),
             Self::NoRelocationForMnemonic => {
-                write!(f, "undefined-symbol reference with no relocation for its instruction")
+                write!(
+                    f,
+                    "undefined-symbol reference with no relocation for its instruction"
+                )
             }
             Self::MalformedMacro => write!(f, "malformed macro op"),
-            Self::SizeMismatch { address, reserved, emitted } => write!(
+            Self::UnsupportedPcRelOperand(err) => write!(f, "{err}"),
+            Self::SizeMismatch {
+                address,
+                reserved,
+                emitted,
+            } => write!(
                 f,
                 "op at {address:#x} emitted {emitted} bytes, but layout reserved {reserved}",
             ),
@@ -101,6 +112,7 @@ impl std::error::Error for EmitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Layout(e) => Some(e),
+            Self::UnsupportedPcRelOperand(e) => Some(e),
             _ => None,
         }
     }
@@ -125,7 +137,7 @@ impl From<LayoutError> for EmitError {
 /// Emit `plan` according to `layout`. Returns the byte stream
 /// that should land at `layout.base_address` plus any
 /// relocations the rewriter needs the linker to apply.
-pub fn emit<I: Isa>(
+pub fn emit<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     layout: &Layout,
     container: Option<&Container>,
@@ -186,7 +198,7 @@ pub fn emit<I: Isa>(
     Ok(output)
 }
 
-fn emit_instruction<I: Isa>(
+fn emit_instruction<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     instr_layout: crate::rewrite::layout::InstructionLayout,
     block_addresses: &[u64],
@@ -204,9 +216,8 @@ fn emit_instruction<I: Isa>(
     // the final image has no linker to apply. In a *relocatable* object, though,
     // a reference that needs a relocation must keep it (the object gets
     // relinked), so only skip verbatim for that case.
-    let is_relocatable = container.is_some_and(|c| {
-        matches!(c.kind, crate::container::ContainerKind::Relocatable)
-    });
+    let is_relocatable =
+        container.is_some_and(|c| matches!(c.kind, crate::container::ContainerKind::Relocatable));
     if !(is_relocatable && reloc.is_some()) && instr_layout.strategy == EmitStrategy::Normal {
         if let Some(raw) = verbatim_bytes::<I>(
             instruction,
@@ -221,7 +232,13 @@ fn emit_instruction<I: Isa>(
     }
 
     if let Some((symbol_id, kind)) = reloc {
-        return emit_with_relocation::<I>(instruction, instr_layout.address, symbol_id, kind, output);
+        return emit_with_relocation::<I>(
+            instruction,
+            instr_layout.address,
+            symbol_id,
+            kind,
+            output,
+        );
     }
 
     match instr_layout.strategy {
@@ -282,7 +299,7 @@ fn emit_instruction<I: Isa>(
 /// when the instruction was changed, originates elsewhere, or can't be placed at
 /// `emit_addr` without invalidating a PC-relative field; the caller then
 /// re-encodes from operands.
-fn verbatim_bytes<I: Isa>(
+fn verbatim_bytes<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     emit_addr: u64,
     reserved: u64,
@@ -339,7 +356,10 @@ fn verbatim_bytes<I: Isa>(
             // original instruction did — the lift symbolized it from this very
             // PC-relative target. (A pass that retargeted it, e.g. a trampoline
             // `b stub`, resolves elsewhere and falls through to re-encode.)
-            RewriteOperand::Branch(t) => match (I::pcrel_kind(d), resolve_target(*t, block_addresses, Some(container))) {
+            RewriteOperand::Branch(t) => match (
+                I::pcrel_kind(d),
+                resolve_target(*t, block_addresses, Some(container)),
+            ) {
                 (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs => true,
                 (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs.wrapping_add(delta) => {
                     displacement_preserved = true;
@@ -374,7 +394,7 @@ fn verbatim_bytes<I: Isa>(
     I::relocate_unmodified(&decoded, source, emit_addr)
 }
 
-fn emit_macro<I: Isa>(
+fn emit_macro<I: RewriteBackend>(
     macro_op: &MacroOp<I>,
     here: u64,
     block_addresses: &[u64],
@@ -404,7 +424,7 @@ fn emit_macro<I: Isa>(
     Ok(())
 }
 
-fn needs_relocation<I: Isa>(
+fn needs_relocation<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     container: Option<&Container>,
     current_section: Option<SectionId>,
@@ -479,7 +499,7 @@ pub(crate) fn symbol_needs_relocation(
     current_section_address == 0
 }
 
-fn emit_with_relocation<I: Isa>(
+fn emit_with_relocation<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     here: u64,
     symbol: SymbolId,
@@ -495,13 +515,12 @@ fn emit_with_relocation<I: Isa>(
         .operands
         .iter()
         .map(|operand| match operand {
-            RewriteOperand::Decoded(d) => d.clone(),
+            RewriteOperand::Decoded(d) => Ok(d.clone()),
             RewriteOperand::Branch(_) => I::make_pcrel_operand(PcRelKind::Branch, here),
-            RewriteOperand::Page(_) => {
-                I::make_pcrel_operand(PcRelKind::Page, here & !0xfff)
-            }
+            RewriteOperand::Page(_) => I::make_pcrel_operand(PcRelKind::Page, here & !0xfff),
         })
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(EmitError::UnsupportedPcRelOperand)?;
 
     let out = I::encode(instruction.mnemonic, &operands, here)
         .map_err(|e| EmitError::Encode(format!("{e:?}")))?;
@@ -516,7 +535,7 @@ fn emit_with_relocation<I: Isa>(
     Ok(())
 }
 
-fn lower_operands<I: Isa>(
+fn lower_operands<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     block_addresses: &[u64],
     container: Option<&Container>,
@@ -528,7 +547,7 @@ fn lower_operands<I: Isa>(
     Ok(out)
 }
 
-fn lower_operand<I: Isa>(
+fn lower_operand<I: RewriteBackend>(
     operand: &RewriteOperand<I>,
     block_addresses: &[u64],
     container: Option<&Container>,
@@ -538,17 +557,19 @@ fn lower_operand<I: Isa>(
         RewriteOperand::Branch(target) => {
             let address =
                 crate::rewrite::layout::resolve_target(*target, block_addresses, container)?;
-            Ok(I::make_pcrel_operand(PcRelKind::Branch, address))
+            I::make_pcrel_operand(PcRelKind::Branch, address)
+                .map_err(EmitError::UnsupportedPcRelOperand)
         }
         RewriteOperand::Page(target) => {
             let address =
                 crate::rewrite::layout::resolve_target(*target, block_addresses, container)?;
-            Ok(I::make_pcrel_operand(PcRelKind::Page, address))
+            I::make_pcrel_operand(PcRelKind::Page, address)
+                .map_err(EmitError::UnsupportedPcRelOperand)
         }
     }
 }
 
-fn lower_operands_with_placeholder<I: Isa>(
+fn lower_operands_with_placeholder<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
 ) -> Vec<I::Operand> {
     instruction

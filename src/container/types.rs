@@ -413,7 +413,7 @@ pub struct Container {
     /// that the neutral types deliberately don't model. Populated by
     /// the reader for [`ContainerKind::SharedObject`] /
     /// [`ContainerKind::Executable`] inputs; consumed by the ELF
-    /// writer (Stage 5) so dynamic-linker-relevant metadata (program
+    /// writer so dynamic-linker-relevant metadata (program
     /// headers, `.dynamic`, GNU hash, version sections, build-ID,
     /// `.eh_frame_hdr`, `.interp`) survives round-trip. `None` for
     /// ET_REL inputs and for non-ELF formats.
@@ -455,12 +455,20 @@ pub enum FileFlags {
 }
 
 impl Container {
-    /// Whether the container uses 64-bit class. ELF: `is_64`
-    /// follows the architecture (Aarch64 → 64-bit; ARMv7 →
-    /// 32-bit). Mach-O containers are always 64-bit in this
-    /// crate (no MH_MAGIC support).
+    /// Whether the container uses a 64-bit class/pointer width.
+    /// ELF and PE follow the architecture (AArch64/x86-64 → 64-bit;
+    /// ARMv7/i386 → 32-bit). Mach-O containers are always 64-bit in
+    /// this crate (no MH_MAGIC support).
     pub fn is_64(&self) -> bool {
-        matches!(self.architecture, Architecture::Aarch64)
+        match self.format {
+            BinaryFormat::Macho => true,
+            BinaryFormat::Elf | BinaryFormat::Pe => {
+                matches!(
+                    self.architecture,
+                    Architecture::Aarch64 | Architecture::X86_64
+                )
+            }
+        }
     }
 
     /// The section with this id.
@@ -500,9 +508,7 @@ impl Container {
     /// Function-kind symbol whose address matches `address`, if any.
     pub fn function_symbol_at(&self, address: u64) -> Option<&Symbol> {
         self.symbols.iter().find(|symbol| {
-            symbol.kind == SymbolKind::Function
-                && symbol.address == address
-                && !symbol.is_undefined
+            symbol.kind == SymbolKind::Function && symbol.address == address && !symbol.is_undefined
         })
     }
 
@@ -580,7 +586,9 @@ impl Container {
                     && matches!(s.binding, SymbolBinding::Global | SymbolBinding::Weak)
                     && match s.flags {
                         // STV_DEFAULT (0) or STV_PROTECTED (3).
-                        Some(SymbolExtraFlags::Elf { st_other, .. }) => matches!(st_other & 3, 0 | 3),
+                        Some(SymbolExtraFlags::Elf { st_other, .. }) => {
+                            matches!(st_other & 3, 0 | 3)
+                        }
                         _ => true,
                     }
             })

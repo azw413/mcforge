@@ -8,13 +8,19 @@
 //!
 //! # Layers
 //!
-//! The crate has four layers; each depends only on those below it.
+//! The crate has four modules in a directed dependency graph. [`container`]
+//! and [`mc`] are independent lower layers; [`isa`] depends on both, and
+//! [`rewrite`] depends on all three. `mc` owns architecture-neutral traits and
+//! analysis algorithms; ISA backends implement those traits. Typed symbolic
+//! machine-instruction IR lives in [`isa::ir`] and is re-exported from
+//! [`rewrite`] (as [`rewrite::RewriteInstruction`], [`rewrite::RewriteOp`],
+//! ...) for rewriting.
 //!
 //! | Module | What it does |
 //! |---|---|
-//! | [`rewrite`] | Symbolic rewrite IR, layout, emit, and the high-level [`rewrite::BinaryEditor`] |
-//! | [`mc`] | Architecture-neutral control flow: basic blocks and the control-flow graph |
-//! | [`isa`] | Per-architecture decode, encode and opcode tables ([`isa::aarch64`], [`isa::armv7`], [`isa::x86`]) |
+//! | [`rewrite`] | Layout, emit, and the high-level [`rewrite::BinaryEditor`] |
+//! | [`isa`] | Per-architecture decode/encode, symbolic machine IR, and opcode tables ([`isa::aarch64`], [`isa::armv7`], [`isa::x86`]) |
+//! | [`mc`] | Architecture-neutral decoded-instruction views, basic blocks, and the control-flow graph |
 //! | [`container`] | Format-neutral binaries ([`container::Container`]) and the format writers |
 //!
 //! Most users start from [`container::Container::from_bytes`] and
@@ -32,17 +38,29 @@
 //! # Ok::<(), aarch64::DecodeError>(())
 //! ```
 //!
-//! x86 decoding is backed by [`iced-x86`](https://crates.io/crates/iced-x86):
+//! x86 decoding uses `iced-x86` internally, but clients never need to depend
+//! on it. [`mc::DecodedInstructionView`] projects the mnemonic, exact input
+//! bytes, immediates, explicit register operands, and rendering through
+//! mcforge-owned types, the same way on every architecture:
 //!
 //! ```
 //! use mcforge::isa::x86::{disassemble_bytes, Bitness};
+//! use mcforge::mc::{DecodedInstructionView, RenderDialect, RenderOptions};
 //!
-//! // push rbp ; mov rbp, rsp ; ret
-//! let insns = disassemble_bytes(0x1000, &[0x55, 0x48, 0x89, 0xe5, 0xc3], Bitness::Bits64)?;
-//! let sizes: Vec<u64> = insns.iter().map(|i| i.size_bytes()).collect();
-//! assert_eq!(sizes, [1, 3, 1]);
+//! // mov eax, 0x12345678
+//! let insns = disassemble_bytes(0x1000, &[0xb8, 0x78, 0x56, 0x34, 0x12], Bitness::Bits64)?;
+//! let insn = &insns[0];
+//! assert_eq!(insn.mnemonic(), "mov");
+//! assert_eq!(DecodedInstructionView::encoded_bytes(insn).as_slice(), &[0xb8, 0x78, 0x56, 0x34, 0x12]);
+//! assert_eq!(DecodedInstructionView::first_immediate(insn).unwrap().value, 0x12345678);
+//! assert!(DecodedInstructionView::explicit_register_uses(insn).iter().any(|use_| use_.register.name == "eax"));
+//! assert!(DecodedInstructionView::render(insn, RenderOptions { dialect: RenderDialect::Intel }).unwrap().starts_with("mov eax"));
 //! # Ok::<(), mcforge::isa::x86::DisassembleError>(())
 //! ```
+//!
+//! Code that genuinely needs iced's own model can opt in through the unstable
+//! [`isa::x86::iced`] module; building x86 code needs no iced types either
+//! (see [`rewrite::x86`]).
 //!
 //! # Inspecting a binary
 //!
@@ -84,12 +102,11 @@
 //!
 //! [`rewrite::BinaryState::add_x86_function`] builds a function in a
 //! standard frame with generated unwind information; bodies are made of
-//! [`isa::x86::synthesized`] instructions.
+//! instructions built with the [`rewrite::x86`] helpers.
 //!
 //! ```no_run
-//! use iced_x86::Register;
 //! use mcforge::container::Container;
-//! use mcforge::isa::x86::{call_through, lea_rip};
+//! use mcforge::rewrite::x86::{call_through, lea_rip, Gpr};
 //! use mcforge::rewrite::RewriteOp;
 //! use mcforge::rewrite::BinaryEditor;
 //!
@@ -102,7 +119,7 @@
 //! let text = editor.binary.add_data("text", b"hello\0", 1)?;
 //! let text = editor.binary.symbol_address(text);
 //! let body = vec![
-//!     RewriteOp::Instruction(lea_rip(Register::RCX, text)?),
+//!     RewriteOp::Instruction(lea_rip(Gpr::Rcx, text)?),
 //!     RewriteOp::Instruction(call_through(strlen)?),
 //! ];
 //! let hook = editor.binary.add_x86_function("hook", 0, body)?;

@@ -9,7 +9,11 @@ impl BinaryEditor {
     /// The symbols defined in the lifted section ([`EditError::NoTextLifted`]
     /// if nothing is lifted).
     pub fn symbols_in_section(&self) -> Result<impl Iterator<Item = &Symbol> + '_, EditError> {
-        let id = self.text.as_ref().ok_or(EditError::NoTextLifted)?.section_id();
+        let id = self
+            .text
+            .as_ref()
+            .ok_or(EditError::NoTextLifted)?
+            .section_id();
         Ok(self
             .binary
             .container

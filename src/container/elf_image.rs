@@ -2,8 +2,9 @@
 //! the neutral [`Container`](super::Container) model deliberately
 //! discards.
 //!
-//! Stage 5's contract is "read a `.so`, round-trip it, dynamic linker
-//! still loads and runs it." A real ET_DYN carries program headers,
+//! The linked-image contract is "read a `.so` or executable, round-trip it,
+//! and keep the dynamic linker loading and running it." A real ET_DYN carries
+//! program headers,
 //! a `.dynamic` tag list, `.gnu.version_d/r/sym` blobs, GNU hash
 //! tables, build-ID notes, an `.interp` string, an `.eh_frame_hdr`
 //! binary-search table, and per-section ordering — none of which the
@@ -14,15 +15,15 @@
 //!
 //! Instead, [`ElfImage`] captures the lot as a side-companion. It's
 //! populated for ET_DYN / ET_EXEC inputs by the reader, and consumed
-//! by the ELF writer (Stage 5.5) which drives `object::write::elf::Writer`
-//! through a reserve/write pipeline against this captured shape.
+//! by the ELF writer, which drives `object::write::elf::Writer` through a
+//! reserve/write pipeline against this captured shape.
 //!
 //! ## Mutability
 //!
-//! Stage 5 treats `ElfImage` as **read-only** — the rewriter doesn't
-//! edit it. Stage 6 (in-place layout policy) will need to update it
-//! when text grows beyond its source extent and a new PT_LOAD is
-//! appended. Until then, the writer reproduces what it was handed.
+//! `ElfImage` is the writer's linked-image source of truth. Identity
+//! round-trips reproduce it closely; append and relocation commit paths may
+//! update it when layout changes (for example when a PT_LOAD is appended or
+//! `.dynamic` is relocated into that segment).
 //!
 //! ## Why the shape varies per field
 //!
@@ -38,10 +39,9 @@
 //!      them as Rust types this stage doesn't need is busywork that
 //!      compounds the bug surface.
 //!
-//! When Stage 6 lands and text starts moving, we'll lift more fields
-//! to typed form — beginning with `.eh_frame_hdr` (its FDE table
-//! references `.eh_frame` PC ranges that shift with text). That work
-//! happens then, not now.
+//! Additional fields can be lifted to typed form as rewrite operations need
+//! to edit their structure — most notably `.eh_frame_hdr`, whose FDE table
+//! references `.eh_frame` PC ranges that shift when text moves.
 
 use crate::container::{SectionId, SymbolId};
 use std::collections::HashMap;
@@ -51,9 +51,9 @@ use std::collections::HashMap;
 /// writer.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ElfImage {
-    /// All program headers from the source, in source order. Stage
-    /// 5's writer reproduces this list as-is; Stage 6 may insert /
-    /// modify entries (e.g. an appended PT_LOAD for grown text).
+    /// Program headers in source order. Writers reproduce this list and may
+    /// insert or modify entries when layout changes (for example an appended
+    /// PT_LOAD or a retargeted PT_DYNAMIC).
     pub program_headers: Vec<ProgramHeader>,
 
     /// Parsed `.dynamic` tag list, in source order. We model each
@@ -62,14 +62,13 @@ pub struct ElfImage {
     /// `write_dynamic` which want the same shape.
     pub dynamic: Vec<DynamicEntry>,
 
-    /// Index of `.dynamic` in the section list, if present. Cached
-    /// here because Stage 5's writer may need to know it without
-    /// re-scanning sections.
+    /// Index of `.dynamic` in the section list, if present. Cached here so
+    /// writers and commit finalizers do not need to re-scan sections.
     pub dynamic_section: Option<SectionId>,
 
-    /// Raw `.gnu.hash` bytes, if present. Stage 5 writes these
-    /// verbatim — the bucket/chain/bloom contents reference dynsym
-    /// indices, not addresses, so they survive identity round-trip.
+    /// Raw `.gnu.hash` bytes, if present. Identity writes can copy these
+    /// because bucket/chain/bloom contents reference dynsym indices, not
+    /// addresses; export-changing commits regenerate the table instead.
     pub gnu_hash: Option<RawSectionBytes>,
 
     /// Raw SysV `.hash` bytes, if present. Older ELFs use this; we
@@ -85,11 +84,9 @@ pub struct ElfImage {
     /// Raw `.gnu.version_r` (verneed) bytes.
     pub gnu_verneed: Option<RawSectionBytes>,
 
-    /// Raw `.eh_frame_hdr` bytes, if present. Stage 5 copies this
-    /// verbatim — it references `.eh_frame` FDE offsets relative to
-    /// itself, which don't shift in an identity round-trip. Stage 7
-    /// will need to regenerate the binary-search table when FDEs
-    /// move.
+    /// Raw `.eh_frame_hdr` bytes, if present. Identity writes can copy this
+    /// because it references `.eh_frame` FDE offsets relative to itself;
+    /// rewrites that move FDEs must regenerate the binary-search table.
     pub eh_frame_hdr: Option<RawSectionBytes>,
 
     /// `.interp` string (the dynamic linker path). Stored without a
@@ -110,8 +107,8 @@ pub struct ElfImage {
     /// `.dynsym` raw bytes. The neutral `Container.symbols` lifts
     /// `.symtab` (or `.dynsym` when no `.symtab` is present); for
     /// ET_DYN inputs both tables exist and the reader hands the
-    /// neutral list `.dynsym` content. Stage 5's writer regenerates
-    /// `.dynsym` from `Container.symbols`, but we keep the raw bytes
+    /// neutral list `.dynsym` content. Writers regenerate `.dynsym` from
+    /// `Container.symbols` when it changes, but we keep the raw bytes
     /// here as a fallback / verification source for the equivalence
     /// checker.
     pub dynsym: Option<RawSectionBytes>,
@@ -153,7 +150,7 @@ pub struct ElfImage {
 
     /// Mapping from program-header index to the list of section ids
     /// that segment contains, derived from PT_LOAD `p_offset` /
-    /// `p_filesz` ranges. Stage 6 needs this to decide where to
+    /// `p_filesz` ranges. Commit placement needs this to decide where to
     /// append text when the rewrite outgrows its source extent.
     pub segment_sections: Vec<Vec<SectionId>>,
 }
@@ -192,8 +189,8 @@ pub struct DynamicEntry {
     /// DT_SONAME, DT_RUNPATH) this is an offset into `.dynstr`; the
     /// writer must re-resolve against the rebuilt string table.
     /// For pointer tags (DT_HASH, DT_STRTAB, DT_SYMTAB, etc.) this
-    /// is a virtual address; Stage 5 carries it through verbatim
-    /// because addresses don't shift in identity round-trip.
+    /// is a virtual address. Identity writes carry it through verbatim;
+    /// commit paths update pointer tags when the structures they name move.
     pub value: u64,
 }
 
@@ -223,7 +220,7 @@ pub struct RawNoteSection {
 /// `image.section_layout[i]` describes `container.sections[i]`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct SectionLayout {
-    /// Source `sh_offset`. Stage 5 places each section at this
+    /// Source `sh_offset`. Identity writes place each section at this
     /// offset in the output via `Writer::reserve_until` so program
     /// header `p_offset` values still point at the right bytes.
     pub sh_offset: u64,
@@ -231,7 +228,7 @@ pub struct SectionLayout {
     /// source file. The neutral [`crate::container::Section::size`]
     /// updates whenever a rewrite shrinks or grows the section's
     /// content; this field preserves the original so the writer
-    /// can detect length-changing edits and react (Stage 6).
+    /// can detect length-changing edits and react.
     pub sh_size: u64,
     /// Source `sh_link` (raw section index from the input). The
     /// writer preserves section ordering 1:1, so this index is also

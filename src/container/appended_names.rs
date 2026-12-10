@@ -1,12 +1,11 @@
 //! Names given to the segments and sections a commit appends.
 //!
 //! The loader ignores these names, but anyone inspecting the output
-//! sees them. A fixed default would act as a sentinel: every rewritten
-//! binary would carry the same string, which would identify the tool
-//! and point straight at the injected code. So the default is a
-//! fresh random set of names per edit, and callers who want specific
-//! names (e.g. to blend in with `.text.hot`, or for reproducible
-//! output) pass their own.
+//! sees them. Editors use a fixed, transparent set of names by default so
+//! output is reproducible. Callers that want names shaped like ordinary
+//! toolchain output can opt into [`AppendedSectionNames::random`], and
+//! callers with specific placement or operational requirements can spell
+//! out every field themselves.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -28,8 +27,9 @@ pub const PE_NAME_MAX: usize = 8;
 /// the appended `LC_SEGMENT_64` and its section. PE output uses
 /// [`Self::pe_code`] for the appended code section.
 ///
-/// There is deliberately no `Default`: use [`Self::random`] (what a new
-/// editor starts with) or spell out the names.
+/// There is deliberately no `Default` implementation because the choice is
+/// operational: use [`Self::deterministic`] (what a new editor starts with),
+/// [`Self::random`], or spell out the names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendedSectionNames {
     /// ELF: name of the appended code segment's section.
@@ -47,12 +47,26 @@ pub struct AppendedSectionNames {
 }
 
 impl AppendedSectionNames {
+    /// Fixed names used by default. These deliberately identify mcforge in
+    /// favour of reproducible output; callers who need non-constant or
+    /// toolchain-looking names can use [`Self::random`] or provide their own.
+    pub fn deterministic() -> Self {
+        Self {
+            code: ".text.mcforge".to_string(),
+            writable: ".data.mcforge".to_string(),
+            macho_segment: "__MCFORGE".to_string(),
+            macho_section: "__mcforge".to_string(),
+            pe_code: ".mcforge".to_string(),
+        }
+    }
+
     /// A fresh set of random names, different on every call, shaped like
     /// ordinary toolchain output: `.text.<id>` / `.data.<id>` for ELF and
     /// `__<ID>` / `__<id>` for Mach-O, and `.<id>` (8 bytes) for PE.
     ///
-    /// The randomness only has to stop the names being a constant; it is
-    /// not cryptographic.
+    /// This is an explicit opt-in for callers that do not want a constant
+    /// appended-section name in output. The randomness only has to stop the
+    /// names being constant; it is not cryptographic.
     pub fn random() -> Self {
         Self {
             code: format!(".text.{}", random_ident(8, false)),
@@ -78,7 +92,9 @@ impl AppendedSectionNames {
                 return Err(format!("appended {field} name is empty"));
             }
             if name.contains('\0') {
-                return Err(format!("appended {field} name {name:?} contains a NUL byte"));
+                return Err(format!(
+                    "appended {field} name {name:?} contains a NUL byte"
+                ));
             }
             if let Some(max) = max {
                 if name.len() > max {
@@ -126,14 +142,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deterministic_names_are_stable_and_valid() {
+        let a = AppendedSectionNames::deterministic();
+        assert_eq!(a, AppendedSectionNames::deterministic());
+        a.validate().expect("deterministic names are valid");
+    }
+
+    #[test]
     fn random_names_differ_and_are_valid() {
         let a = AppendedSectionNames::random();
         let b = AppendedSectionNames::random();
         assert_ne!(a, b);
         a.validate().expect("random names are valid");
-        assert!(a.code.starts_with(".text.") && a.writable.starts_with(".data."), "{a:?}");
-        assert!(a.macho_segment.starts_with("__") && a.macho_segment.len() <= MACHO_NAME_MAX, "{a:?}");
-        assert!(a.pe_code.starts_with('.') && a.pe_code.len() == PE_NAME_MAX, "{a:?}");
+        assert!(
+            a.code.starts_with(".text.") && a.writable.starts_with(".data."),
+            "{a:?}"
+        );
+        assert!(
+            a.macho_segment.starts_with("__") && a.macho_segment.len() <= MACHO_NAME_MAX,
+            "{a:?}"
+        );
+        assert!(
+            a.pe_code.starts_with('.') && a.pe_code.len() == PE_NAME_MAX,
+            "{a:?}"
+        );
     }
 
     #[test]

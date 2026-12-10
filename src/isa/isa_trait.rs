@@ -1,10 +1,14 @@
-//! The [`Isa`] trait — the rewrite layer is generic over it.
+//! The [`Isa`] machine-code trait and the narrower [`RewriteBackend`]
+//! interface consumed by the rewrite layer.
 //!
-//! Once the crate supports more than one ISA (AArch64 plus
-//! ARMv7's two modes), the rewrite pipeline (lift → edit →
-//! lay out → emit) needs to call into per-ISA logic without
-//! hardcoding any specific ISA's mnemonic / operand / register
-//! types. The trait carries:
+//! The rewrite pipeline (lift → edit → lay out → emit) calls into per-ISA
+//! logic without hardcoding any specific ISA's mnemonic / operand / register
+//! types. The typed symbolic IR those methods consume and produce is defined
+//! in [`crate::isa::ir`], so implementing this trait does not make an ISA
+//! backend depend upward on the rewrite layer. Macro fusion and macro emission
+//! are modelled by [`RewriteBackend`], a supertrait of [`Isa`]: fusion
+//! recognises architectural idioms during lift, and emission encodes those
+//! idioms back to bytes and relocations. [`Isa`] itself carries:
 //!
 //! - **Type associations** — `Mnemonic`, `Operand`, `Register`,
 //!   `EncodeError`, `MacroKind`. The rewrite layer's IR types
@@ -20,9 +24,9 @@
 //! - **Relocation kind mapping** — which ISA-specific
 //!   `RelocationKind`s correspond to PC-relative operands and
 //!   the inverse.
-//! - **Macro fusion** — `fuse_macros` recognises
-//!   multi-instruction idioms (`adrp+add` on AArch64,
-//!   `movw+movt` on ARMv7).
+//!
+//! [`RewriteBackend`] adds macro fusion, macro sizing, and macro emission for
+//! rewrite-pipeline implementors.
 
 use crate::container::{Container, RelocationKind};
 use crate::mc::BasicBlockId;
@@ -49,10 +53,78 @@ pub enum PcRelKind {
     Page,
 }
 
+/// Why a PC-relative operand could not be constructed.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[non_exhaustive]
+pub enum PcRelOperandError {
+    /// The instruction set has no operand form for this PC-relative kind.
+    UnsupportedKind(PcRelKind),
+}
+
+impl std::fmt::Display for PcRelOperandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedKind(kind) => {
+                write!(
+                    f,
+                    "instruction set has no {kind:?} PC-relative operand form"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for PcRelOperandError {}
+
+/// Why a widened PC-relative data-address sequence could not be encoded.
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum WidenedPcRelDataError<E> {
+    /// The instruction set has no widenable PC-relative data form.
+    UnsupportedForm,
+    /// The instruction set supports widening, but not for this mnemonic.
+    UnsupportedMnemonic,
+    /// The original-instruction operands did not contain the register template
+    /// needed to build the widened sequence.
+    InvalidOperandTemplate,
+    /// One instruction in the widened sequence could not be encoded.
+    Encode(E),
+}
+
+impl<E: Debug> std::fmt::Display for WidenedPcRelDataError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedForm => {
+                write!(f, "instruction set has no widenable PC-relative data form")
+            }
+            Self::UnsupportedMnemonic => {
+                write!(f, "mnemonic has no widened PC-relative data form")
+            }
+            Self::InvalidOperandTemplate => {
+                write!(
+                    f,
+                    "operands do not describe the widened value's destination register"
+                )
+            }
+            Self::Encode(err) => write!(f, "can't encode widened PC-relative data: {err:?}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for WidenedPcRelDataError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Encode(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
 /// Per-instruction relocation summary used during lift +
-/// fusion. The IR layer builds a `HashMap<u64, FusionRelocationInfo>`
+/// fusion. The rewrite layer's lift phase builds a
+/// `HashMap<u64, FusionRelocationInfo>`
 /// keyed by instruction address and passes it to
-/// [`Isa::fuse_macros`].
+/// [`RewriteBackend::fuse_macros`].
 #[derive(Debug, Clone)]
 pub struct FusionRelocationInfo {
     /// The relocation's kind.
@@ -197,10 +269,15 @@ pub trait Isa: 'static + Sized + Debug {
 
     /// Construct a fresh PC-relative operand of the given
     /// kind pointing at `address`. Used by the emit pass to
-    /// rebuild operands from a symbolic [`Target`](crate::rewrite::ir::Target)
+    /// rebuild operands from a symbolic [`Target`](crate::isa::ir::Target)
     /// when no template-operand is available in the
-    /// instruction's operand list.
-    fn make_pcrel_operand(kind: PcRelKind, address: u64) -> Self::Operand;
+    /// instruction's operand list. Returns an error rather than panicking or
+    /// silently choosing the wrong operand form when the ISA has no encoding
+    /// for `kind` (for example `Page` outside AArch64).
+    fn make_pcrel_operand(
+        kind: PcRelKind,
+        address: u64,
+    ) -> Result<Self::Operand, PcRelOperandError>;
 
     // --- Branch / widening geometry ------------------------
 
@@ -282,26 +359,22 @@ pub trait Isa: 'static + Sized + Debug {
     /// target operand is a placeholder — implementations use
     /// `far_target` instead. Only called for mnemonics where
     /// [`is_widenable_pcrel_data`](Isa::is_widenable_pcrel_data)
-    /// holds; the default panics, mirroring the expectation
-    /// that the layout pass never selects the strategy then.
+    /// holds. The default reports [`WidenedPcRelDataError::UnsupportedForm`].
     fn encode_widened_pcrel_data(
         mnemonic: Self::Mnemonic,
         operands_template: &[Self::Operand],
         here: u64,
         far_target: u64,
-    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
+    ) -> Result<IsaEncodeOutput, WidenedPcRelDataError<Self::EncodeError>> {
         let _ = (mnemonic, operands_template, here, far_target);
-        unimplemented!("encode_widened_pcrel_data: ISA has no widenable PC-relative data form")
+        Err(WidenedPcRelDataError::UnsupportedForm)
     }
 
     // --- Relocation mapping --------------------------------
 
     /// Container relocation kind for an instruction whose
     /// PC-relative operand targets an undefined symbol.
-    fn relocation_kind_for(
-        mnemonic: Self::Mnemonic,
-        kind: PcRelKind,
-    ) -> Option<RelocationKind>;
+    fn relocation_kind_for(mnemonic: Self::Mnemonic, kind: PcRelKind) -> Option<RelocationKind>;
 
     /// True iff this relocation targets a PC-relative operand
     /// the lift pass should reinterpret as `Target::Symbol`.
@@ -312,22 +385,39 @@ pub trait Isa: 'static + Sized + Debug {
     /// companion kinds (e.g. AArch64 `PageOffset12`).
     fn is_lift_relevant_relocation(kind: RelocationKind) -> bool;
 
+    /// Source-byte size of a singleton instruction. Aarch64
+    /// is always 4; variable-width ISAs override based on
+    /// the mnemonic.
+    fn instruction_source_size(_mnemonic: Self::Mnemonic) -> u64 {
+        4
+    }
+}
+
+/// Rewrite-facing machine-code backend operations.
+///
+/// [`Isa`] is the lower instruction-interface contract: decode accessors,
+/// operand/encoding geometry, and machine-code encoding. This trait is the
+/// narrower interface used by the rewrite pipeline for symbolic macro fusion
+/// and macro emission. It is separate so consumers of decoding/encoding do
+/// not inherit rewrite-pipeline operations, while rewrite code can require
+/// both with `I: RewriteBackend`.
+pub trait RewriteBackend: Isa {
     // --- Macro fusion --------------------------------------
 
     /// Recognise multi-instruction idioms in `instructions`
-    /// and emit a fused [`crate::rewrite::ir::RewriteOp`]
+    /// and emit a fused [`crate::isa::ir::RewriteOp`]
     /// stream. Default: no fusion (every instruction passes
     /// through as a singleton).
     fn fuse_macros(
-        instructions: Vec<crate::rewrite::ir::RewriteInstruction<Self>>,
+        instructions: Vec<crate::isa::ir::RewriteInstruction<Self>>,
         block_at_address: &HashMap<u64, BasicBlockId>,
         container: Option<&Container>,
         relocations: &HashMap<u64, FusionRelocationInfo>,
-    ) -> Vec<crate::rewrite::ir::RewriteOp<Self>> {
+    ) -> Vec<crate::isa::ir::RewriteOp<Self>> {
         let _ = (block_at_address, container, relocations);
         instructions
             .into_iter()
-            .map(crate::rewrite::ir::RewriteOp::Instruction)
+            .map(crate::isa::ir::RewriteOp::Instruction)
             .collect()
     }
 
@@ -337,29 +427,28 @@ pub trait Isa: 'static + Sized + Debug {
     /// `original_instructions`. Default: sum of each
     /// instruction's source size.
     fn macro_source_size(
-        original_instructions: &[crate::rewrite::ir::RewriteInstruction<Self>],
+        original_instructions: &[crate::isa::ir::RewriteInstruction<Self>],
     ) -> u64 {
-        original_instructions.iter().map(|i| i.source_byte_size()).sum()
+        original_instructions
+            .iter()
+            .map(|i| i.source_byte_size())
+            .sum()
     }
 
     /// Bytes the layout pass reserves for the macro. Default: sum of
     /// each instruction's layout size.
     fn macro_layout_size(
-        original_instructions: &[crate::rewrite::ir::RewriteInstruction<Self>],
+        original_instructions: &[crate::isa::ir::RewriteInstruction<Self>],
     ) -> u64 {
-        original_instructions.iter().map(|i| i.layout_byte_size()).sum()
-    }
-
-    /// Source-byte size of a singleton instruction. Aarch64
-    /// is always 4; variable-width ISAs override based on
-    /// the mnemonic.
-    fn instruction_source_size(_mnemonic: Self::Mnemonic) -> u64 {
-        4
+        original_instructions
+            .iter()
+            .map(|i| i.layout_byte_size())
+            .sum()
     }
 
     // --- Macro emission ------------------------------------
 
-    /// Emit a fused [`crate::rewrite::ir::MacroOp`] back into
+    /// Emit a fused [`crate::isa::ir::MacroOp`] back into
     /// bytes (and any required relocations). The default
     /// implementation expands the macro back into its
     /// `original_instructions` verbatim — appropriate for
@@ -367,7 +456,7 @@ pub trait Isa: 'static + Sized + Debug {
     /// AArch64 overrides to handle `adrp+add`/`adrp+ldr/str`
     /// rebinding; ARMv7 overrides for `movw+movt`.
     fn emit_macro(
-        macro_op: &crate::rewrite::ir::MacroOp<Self>,
+        macro_op: &crate::isa::ir::MacroOp<Self>,
         here: u64,
         block_addresses: &[u64],
         container: Option<&Container>,
@@ -379,19 +468,19 @@ pub trait Isa: 'static + Sized + Debug {
         // Default: re-emit each original instruction verbatim.
         let mut current = here;
         for original in &macro_op.original_instructions {
-            // Operand re-projection: drop symbolic Branch/Page
-            // operands by substituting placeholder addresses.
-            let operands: Vec<Self::Operand> = original
+            // The fallback expansion only knows how to pass decoded operands
+            // back to the encoder. Symbolic Branch/Page operands require the
+            // ISA-specific macro emitter, so report a malformed use instead of
+            // guessing a placeholder address or panicking.
+            let operands: Option<Vec<Self::Operand>> = original
                 .operands
                 .iter()
                 .map(|o| match o {
-                    crate::rewrite::ir::RewriteOperand::Decoded(d) => d.clone(),
-                    // For symbolic operands in fallback macro
-                    // emit there's no good answer; a default
-                    // ISA wouldn't have them anyway.
-                    _ => return_first_decoded_or_clone::<Self>(&original.operands),
+                    crate::isa::ir::RewriteOperand::Decoded(d) => Some(d.clone()),
+                    _ => None,
                 })
                 .collect();
+            let operands = operands.ok_or(MacroEmitError::Malformed)?;
             let out = Self::encode(original.mnemonic, &operands, current)
                 .map_err(MacroEmitError::Encode)?;
             current = current.wrapping_add(out.bytes.len() as u64);
@@ -399,20 +488,6 @@ pub trait Isa: 'static + Sized + Debug {
         }
         Ok(())
     }
-}
-
-fn return_first_decoded_or_clone<I: Isa>(
-    operands: &[crate::rewrite::ir::RewriteOperand<I>],
-) -> I::Operand {
-    operands
-        .iter()
-        .find_map(|o| match o {
-            crate::rewrite::ir::RewriteOperand::Decoded(d) => Some(d.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            panic!("default emit_macro saw a fully-symbolic operand list with no Decoded")
-        })
 }
 
 /// Relocation a macro wants the emit pass to record.
@@ -428,7 +503,7 @@ pub struct MacroEmittedRelocation {
     pub addend: i64,
 }
 
-/// Error from [`Isa::emit_macro`].
+/// Error from [`RewriteBackend::emit_macro`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MacroEmitError<E> {

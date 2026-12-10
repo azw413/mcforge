@@ -1,6 +1,7 @@
 //! Constructing an editor and lifting a text section; edits on a lifted section.
 
 use super::*;
+use crate::isa::RewriteBackend;
 
 impl BinaryEditor {
     /// Construct a new editor over `container` without lifting any
@@ -21,7 +22,8 @@ impl BinaryEditor {
                 macho_raw_byte_overrides: Vec::new(),
                 reserved_text_region: None,
                 pending_text_grow: None,
-                appended_names: AppendedSectionNames::random(),
+                appended_names: AppendedSectionNames::deterministic(),
+                requires_writer_commit: false,
             },
             text: None,
         })
@@ -56,10 +58,15 @@ impl BinaryEditor {
             .ok_or_else(|| EditError::SectionNotFound(name.to_string()))?;
         let (base, code) = section
             .for_disassembly()
-            .ok_or_else(|| EditError::SectionNotText { name: name.to_string() })?;
+            .ok_or_else(|| EditError::SectionNotText {
+                name: name.to_string(),
+            })?;
         let section_id = section.id;
         let container = &self.binary.container;
-        let unsupported = |operation| EditError::UnsupportedArchitecture { operation, architecture };
+        let unsupported = |operation| EditError::UnsupportedArchitecture {
+            operation,
+            architecture,
+        };
         let mut report = LiftReport::default();
 
         let lifted = match (architecture, options.mode) {
@@ -72,7 +79,12 @@ impl BinaryEditor {
                 } else {
                     aarch64::disassemble_bytes(base, code)?
                 };
-                LiftedTextSectionAny::Aarch64(lift_decoded(section_id, base, instructions, container))
+                LiftedTextSectionAny::Aarch64(lift_decoded(
+                    section_id,
+                    base,
+                    instructions,
+                    container,
+                ))
             }
             (Architecture::Arm, LiftMode::Auto | LiftMode::Thumb) => {
                 let instructions = crate::isa::armv7::sweep::disassemble_bytes(base, code)?;
@@ -132,14 +144,20 @@ impl BinaryEditor {
     /// ```
     pub fn text<I: LiftedIsa>(&self) -> Result<&LiftedTextSection<I>, EditError> {
         let any = self.text.as_ref().ok_or(EditError::NoTextLifted)?;
-        I::view(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted: any.isa_name() })
+        I::view(any).ok_or(EditError::LiftedIsaMismatch {
+            requested: I::NAME,
+            lifted: any.isa_name(),
+        })
     }
 
     /// Mutable [`Self::text`].
     pub fn text_mut<I: LiftedIsa>(&mut self) -> Result<&mut LiftedTextSection<I>, EditError> {
         let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
         let lifted = any.isa_name();
-        I::view_mut(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted })
+        I::view_mut(any).ok_or(EditError::LiftedIsaMismatch {
+            requested: I::NAME,
+            lifted,
+        })
     }
 
     /// The whole-binary state and the lifted section at once, for code that
@@ -159,15 +177,20 @@ impl BinaryEditor {
     ) -> Result<(&mut BinaryState, &mut LiftedTextSection<I>), EditError> {
         let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
         let lifted = any.isa_name();
-        let text =
-            I::view_mut(any).ok_or(EditError::LiftedIsaMismatch { requested: I::NAME, lifted })?;
+        let text = I::view_mut(any).ok_or(EditError::LiftedIsaMismatch {
+            requested: I::NAME,
+            lifted,
+        })?;
         Ok((&mut self.binary, text))
     }
 
     /// The lifted x86 section; errors as [`Self::text`].
     pub fn x86_text(&self) -> Result<&X86LiftedTextSection, EditError> {
         let any = self.text.as_ref().ok_or(EditError::NoTextLifted)?;
-        any.x86().ok_or(EditError::LiftedIsaMismatch { requested: "x86", lifted: any.isa_name() })
+        any.x86().ok_or(EditError::LiftedIsaMismatch {
+            requested: "x86",
+            lifted: any.isa_name(),
+        })
     }
 
     /// Mutable [`Self::x86_text`].
@@ -181,7 +204,10 @@ impl BinaryEditor {
     ) -> Result<(&mut BinaryState, &mut X86LiftedTextSection), EditError> {
         let any = self.text.as_mut().ok_or(EditError::NoTextLifted)?;
         let lifted = any.isa_name();
-        let text = any.x86_mut().ok_or(EditError::LiftedIsaMismatch { requested: "x86", lifted })?;
+        let text = any.x86_mut().ok_or(EditError::LiftedIsaMismatch {
+            requested: "x86",
+            lifted,
+        })?;
         Ok((&mut self.binary, text))
     }
 
@@ -198,7 +224,7 @@ impl BinaryEditor {
 }
 
 /// Build the CFG and plan for a freshly decoded section.
-fn lift_decoded<I: Isa>(
+fn lift_decoded<I: RewriteBackend>(
     section_id: SectionId,
     base_address: u64,
     instructions: Vec<I::DecodedInstruction>,
@@ -279,7 +305,7 @@ pub struct LiftReport {
     pub undecodable: Vec<(u64, u32)>,
 }
 
-impl<I: Isa> LiftedTextSection<I> {
+impl<I: RewriteBackend> LiftedTextSection<I> {
     /// Direct access to the underlying [`RewritePlan`]. Use this
     /// when you need to inspect or mutate the plan beyond what
     /// the editor's proxy methods expose.

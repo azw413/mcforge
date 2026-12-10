@@ -17,7 +17,9 @@
 //! disambiguation drift, raw-vs-unwrapped field reporting, and arithmetic
 //! that depends on the alias mnemonic.
 
-use crate::isa::aarch64::{decode_instruction, encode_instruction, DecodedOperand, InstructionTemplate};
+use crate::isa::aarch64::{
+    decode_instruction, encode_instruction, DecodedOperand, InstructionTemplate,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct Expected {
@@ -45,19 +47,35 @@ fn predict_alias(base: &str, sf: u32, immr: u32, imms: u32) -> Expected {
         "ubfm" => {
             // Exact-match: uxtb (sf=0, immr=0, imms=7), uxth (sf=0, immr=0, imms=15).
             if sf == 0 && immr == 0 && imms == 7 {
-                return Expected { mnemonic: "uxtb", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "uxtb",
+                    lsb: None,
+                    width: None,
+                };
             }
             if sf == 0 && immr == 0 && imms == 15 {
-                return Expected { mnemonic: "uxth", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "uxth",
+                    lsb: None,
+                    width: None,
+                };
             }
             // LSL alias: imms != max && imms + 1 == immr.
             if imms != max && imms + 1 == immr {
                 let shift = (max - imms) as i64;
-                return Expected { mnemonic: "lsl", lsb: Some(shift), width: None };
+                return Expected {
+                    mnemonic: "lsl",
+                    lsb: Some(shift),
+                    width: None,
+                };
             }
             // LSR alias: imms == max.
             if imms == max {
-                return Expected { mnemonic: "lsr", lsb: Some(immr as i64), width: None };
+                return Expected {
+                    mnemonic: "lsr",
+                    lsb: Some(immr as i64),
+                    width: None,
+                };
             }
             if imms >= immr {
                 Expected {
@@ -75,23 +93,47 @@ fn predict_alias(base: &str, sf: u32, immr: u32, imms: u32) -> Expected {
         }
         "sbfm" => {
             if sf == 1 && immr == 0 && imms == 7 {
-                return Expected { mnemonic: "sxtb", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "sxtb",
+                    lsb: None,
+                    width: None,
+                };
             }
             if sf == 1 && immr == 0 && imms == 15 {
-                return Expected { mnemonic: "sxth", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "sxth",
+                    lsb: None,
+                    width: None,
+                };
             }
             if sf == 1 && immr == 0 && imms == 31 {
-                return Expected { mnemonic: "sxtw", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "sxtw",
+                    lsb: None,
+                    width: None,
+                };
             }
             if sf == 0 && immr == 0 && imms == 7 {
-                return Expected { mnemonic: "sxtb", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "sxtb",
+                    lsb: None,
+                    width: None,
+                };
             }
             if sf == 0 && immr == 0 && imms == 15 {
-                return Expected { mnemonic: "sxth", lsb: None, width: None };
+                return Expected {
+                    mnemonic: "sxth",
+                    lsb: None,
+                    width: None,
+                };
             }
             // ASR: imms == max.
             if imms == max {
-                return Expected { mnemonic: "asr", lsb: Some(immr as i64), width: None };
+                return Expected {
+                    mnemonic: "asr",
+                    lsb: Some(immr as i64),
+                    width: None,
+                };
             }
             if imms >= immr {
                 Expected {
@@ -167,7 +209,8 @@ fn check_one(base: &str, sf: u32, immr: u32, imms: u32) {
 
     let actual_mnemonic = decoded.format_mnemonic();
     assert_eq!(
-        actual_mnemonic, expected.mnemonic,
+        actual_mnemonic,
+        expected.mnemonic,
         "mnemonic mismatch for {base} sf={sf} immr={immr} imms={imms} word={word:#010x} \
          (expected {}, got {actual_mnemonic} with operands {})",
         expected.mnemonic,
@@ -186,7 +229,8 @@ fn check_one(base: &str, sf: u32, immr: u32, imms: u32) {
             .next()
             .unwrap_or_else(|| panic!("missing lsb for {base} sf={sf} immr={immr} imms={imms}"));
         assert_eq!(
-            got, want_lsb,
+            got,
+            want_lsb,
             "lsb mismatch for {base} sf={sf} immr={immr} imms={imms} word={word:#010x} \
              ({} {})",
             actual_mnemonic,
@@ -194,11 +238,12 @@ fn check_one(base: &str, sf: u32, immr: u32, imms: u32) {
         );
     }
     if let Some(want_width) = expected.width {
-        let got = imm_iter.next().unwrap_or_else(|| {
-            panic!("missing width for {base} sf={sf} immr={immr} imms={imms}")
-        });
+        let got = imm_iter
+            .next()
+            .unwrap_or_else(|| panic!("missing width for {base} sf={sf} immr={immr} imms={imms}"));
         assert_eq!(
-            got, want_width,
+            got,
+            want_width,
             "width mismatch for {base} sf={sf} immr={immr} imms={imms} word={word:#010x} \
              ({} {})",
             actual_mnemonic,
@@ -221,7 +266,8 @@ fn check_one(base: &str, sf: u32, immr: u32, imms: u32) {
         )
     });
     assert_eq!(
-        encoded, word,
+        encoded,
+        word,
         "roundtrip word mismatch for {base} sf={sf} immr={immr} imms={imms} \
          (original {word:#010x}, re-encoded {encoded:#010x}, alias {actual_mnemonic} {})",
         decoded.format_operands(),

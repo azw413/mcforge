@@ -4,9 +4,9 @@
 //! This is the first piece of the LLVM-style abstraction over per-ISA
 //! instruction info: a single `ControlFlow` value collapses what LLVM splits
 //! across `isCall`, `isReturn`, `isBranch`, `isUnconditional`, `isIndirect`,
-//! and `getBranchTargetOpValue`. Higher layers (basic-block discovery,
-//! control-flow graph construction) consume this directly and never need to
-//! know which architecture produced it.
+//! and `getBranchTargetOpValue`. `mc` is the interface/analysis layer these
+//! definitions belong to: ISA backends depend downward on it to implement the
+//! traits, while higher layers consume the interface generically.
 
 /// What an instruction does to the program counter.
 ///
@@ -82,9 +82,7 @@ impl ControlFlow {
             | ControlFlow::Call { .. }
             | ControlFlow::IndirectCall { .. }
             | ControlFlow::Trap => true,
-            ControlFlow::Jump { .. }
-            | ControlFlow::Return
-            | ControlFlow::IndirectJump => false,
+            ControlFlow::Jump { .. } | ControlFlow::Return | ControlFlow::IndirectJump => false,
         }
     }
 

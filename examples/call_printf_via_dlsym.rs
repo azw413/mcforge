@@ -60,7 +60,12 @@ fn main() -> ExitCode {
     // Confirm libgreet.so does NOT import printf — that's the
     // whole point of this demo.
     let printf_already_present = container.symbols.iter().any(|s| {
-        s.is_undefined && s.name.split_once('@').map(|(b, _)| b).unwrap_or(s.name.as_str()) == "printf"
+        s.is_undefined
+            && s.name
+                .split_once('@')
+                .map(|(b, _)| b)
+                .unwrap_or(s.name.as_str())
+                == "printf"
     });
     if printf_already_present {
         eprintln!(
@@ -86,11 +91,7 @@ fn main() -> ExitCode {
         .expect("add_data printf_name");
     let format_id = editor
         .binary
-        .add_data(
-            "greet_printf_format",
-            b"appended printf says n=%d\n\0",
-            1,
-        )
+        .add_data("greet_printf_format", b"appended printf says n=%d\n\0", 1)
         .expect("add_data format");
 
     // Body:
@@ -114,7 +115,9 @@ fn main() -> ExitCode {
     //   ret
     let words = |words: &[u32]| aarch64::words(words).expect("valid instruction words");
     let load_address = |xd: u8, target: Target| {
-        aarch64::load_address(Register::x(xd), target).expect("valid register").to_vec()
+        aarch64::load_address(Register::x(xd), target)
+            .expect("valid register")
+            .to_vec()
     };
     let body = [
         words(&[

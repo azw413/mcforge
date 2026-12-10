@@ -418,7 +418,9 @@ fn decode_imports(
     let imports_end_abs = imports_abs + imports_count * entry_size;
     let symbols_abs = fixups_base + symbols_offset;
     if imports_end_abs > fixups_end || symbols_abs > fixups_end {
-        return Err(ObjCReadError::Truncated("imports/strings past file end".into()));
+        return Err(ObjCReadError::Truncated(
+            "imports/strings past file end".into(),
+        ));
     }
     let symbols_pool = &bytes[symbols_abs..fixups_end];
 
@@ -520,9 +522,7 @@ fn walk_segment_chains(
             // parse — the entries we already collected are still
             // valid, and downstream lookups will simply miss
             // anything past this point.
-            if chain_file_off + 8 > seg_end_file_off
-                || chain_file_off as usize + 8 > bytes.len()
-            {
+            if chain_file_off + 8 > seg_end_file_off || chain_file_off as usize + 8 > bytes.len() {
                 break;
             }
             let raw = u64_le(&bytes[chain_file_off as usize..chain_file_off as usize + 8]);
@@ -616,9 +616,7 @@ fn decode_chained_pointer(
                 };
                 let ordinal = (raw & ordinal_bits) as usize;
                 let imp = imports.get(ordinal).ok_or_else(|| {
-                    ObjCReadError::Truncated(format!(
-                        "arm64e bind ordinal {ordinal} out of range"
-                    ))
+                    ObjCReadError::Truncated(format!("arm64e bind ordinal {ordinal} out of range"))
                 })?;
                 let addend = if auth {
                     0
@@ -738,9 +736,8 @@ impl<'a> WalkCtx<'a> {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let slot_vaddr = sect.vaddr + (i as u64) * 8;
-            match self.resolve_pointer(slot_vaddr) {
-                Some(ResolvedPointer::Vaddr(v)) => out.push(v),
-                _ => {}
+            if let Some(ResolvedPointer::Vaddr(v)) = self.resolve_pointer(slot_vaddr) {
+                out.push(v);
             }
         }
         Some(out)
@@ -780,17 +777,16 @@ impl<'a> WalkCtx<'a> {
 
     fn read_u32_at_vaddr(&self, vaddr: u64) -> Option<u32> {
         let off = self.image.layout.file_offset_for_vaddr(vaddr)? as usize;
-        self.image
-            .raw_bytes
-            .get(off..off + 4)
-            .map(|s| u32_le(s))
+        self.image.raw_bytes.get(off..off + 4).map(u32_le)
     }
 
     fn read_cstr_at_vaddr(&self, vaddr: u64) -> Option<String> {
         let off = self.image.layout.file_offset_for_vaddr(vaddr)? as usize;
         let tail = self.image.raw_bytes.get(off..)?;
         let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-        std::str::from_utf8(&tail[..end]).ok().map(|s| s.to_string())
+        std::str::from_utf8(&tail[..end])
+            .ok()
+            .map(|s| s.to_string())
     }
 
     fn read_image_info(&self) -> Option<ObjCImageInfo> {
@@ -798,7 +794,11 @@ impl<'a> WalkCtx<'a> {
             .image
             .layout
             .section("__DATA", "__objc_imageinfo")
-            .or_else(|| self.image.layout.section("__DATA_CONST", "__objc_imageinfo"))?;
+            .or_else(|| {
+                self.image
+                    .layout
+                    .section("__DATA_CONST", "__objc_imageinfo")
+            })?;
         if s.size < 8 || s.file_offset == 0 {
             return None;
         }
@@ -891,14 +891,12 @@ impl<'a> WalkCtx<'a> {
     ///   const uint8_t *weakIvarLayout,
     ///   const property_list_t *baseProperties
     fn read_class_ro(&self, ro_vaddr: u64) -> Result<ClassRo, ObjCReadError> {
-        let off = self
-            .image
-            .layout
-            .file_offset_for_vaddr(ro_vaddr)
-            .ok_or(ObjCReadError::UnresolvedPointer {
+        let off = self.image.layout.file_offset_for_vaddr(ro_vaddr).ok_or(
+            ObjCReadError::UnresolvedPointer {
                 at_file_offset: 0,
                 raw: ro_vaddr,
-            })? as usize;
+            },
+        )? as usize;
         let buf = self.image.raw_bytes.get(off..off + 16).ok_or_else(|| {
             ObjCReadError::Truncated(format!("class_ro_t header at vaddr {ro_vaddr:#x}"))
         })?;
@@ -1069,9 +1067,7 @@ impl<'a> WalkCtx<'a> {
                 Some(ResolvedPointer::Vaddr(v)) => self.read_cstr_at_vaddr(v).unwrap_or_default(),
                 _ => String::new(),
             };
-            let alignment = self
-                .read_u32_at_vaddr(entry_vaddr + 24)
-                .unwrap_or(0);
+            let alignment = self.read_u32_at_vaddr(entry_vaddr + 24).unwrap_or(0);
             let size = self.read_u32_at_vaddr(entry_vaddr + 28).unwrap_or(0);
             let offset = if offset_ptr != 0 {
                 self.read_u32_at_vaddr(offset_ptr).unwrap_or(0)
@@ -1341,19 +1337,34 @@ mod tests {
             Some("NSObject"),
             "superclass via bind"
         );
-        let method_names: Vec<&str> =
-            greet.instance_methods.iter().map(|m| m.name.as_str()).collect();
-        assert!(method_names.contains(&"hello"), "missing -hello: {method_names:?}");
-        assert!(method_names.contains(&"bye"), "missing -bye: {method_names:?}");
+        let method_names: Vec<&str> = greet
+            .instance_methods
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert!(
+            method_names.contains(&"hello"),
+            "missing -hello: {method_names:?}"
+        );
+        assert!(
+            method_names.contains(&"bye"),
+            "missing -bye: {method_names:?}"
+        );
         // +shared lives on the metaclass and lands in class_methods.
-        let class_method_names: Vec<&str> =
-            greet.class_methods.iter().map(|m| m.name.as_str()).collect();
+        let class_method_names: Vec<&str> = greet
+            .class_methods
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
         assert!(
             class_method_names.contains(&"shared"),
             "missing +shared: {class_method_names:?}"
         );
         // One ivar, one property.
-        assert!(greet.ivars.iter().any(|i| i.name == "_count"), "ivar _count");
+        assert!(
+            greet.ivars.iter().any(|i| i.name == "_count"),
+            "ivar _count"
+        );
         assert!(
             greet.properties.iter().any(|p| p.name == "count"),
             "property count"
@@ -1377,8 +1388,11 @@ mod tests {
             .iter()
             .find(|c| c.name == "Util")
             .expect("category `Util` parsed");
-        let names: Vec<&str> =
-            util.instance_methods.iter().map(|m| m.name.as_str()).collect();
+        let names: Vec<&str> = util
+            .instance_methods
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
         assert!(
             names.contains(&"util_value"),
             "missing -util_value in category: {names:?}",
@@ -1402,8 +1416,11 @@ mod tests {
             .iter()
             .find(|p| p.name == "Greeter")
             .expect("protocol `Greeter` parsed");
-        let required: Vec<&str> =
-            greeter.instance_methods.iter().map(|m| m.name.as_str()).collect();
+        let required: Vec<&str> = greeter
+            .instance_methods
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
         let optional: Vec<&str> = greeter
             .optional_instance_methods
             .iter()
@@ -1434,4 +1451,3 @@ mod tests {
         let _ = info.flags;
     }
 }
-

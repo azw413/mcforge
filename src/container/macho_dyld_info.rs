@@ -53,7 +53,11 @@ pub const EXPORT_FIELD_OFFSET: usize = 40;
 /// Locate `LC_DYLD_INFO[_ONLY]` in a 64-bit Mach-O image.
 pub fn find(bytes: &[u8]) -> Option<DyldInfo> {
     use object::macho;
-    let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let u32_at = |o: usize| {
+        bytes
+            .get(o..o + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
     let sizeofcmds = u32_at(20)? as usize;
     let end = 32 + sizeofcmds;
     let mut cursor = 32;
@@ -120,7 +124,9 @@ pub fn rebase_locations(opcodes: &[u8]) -> Result<Vec<RebaseLocation>, String> {
                 offset = uleb(opcodes, &mut at)?;
             }
             REBASE_OPCODE_ADD_ADDR_ULEB => offset = offset.wrapping_add(uleb(opcodes, &mut at)?),
-            REBASE_OPCODE_ADD_ADDR_IMM_SCALED => offset = offset.wrapping_add(imm as u64 * POINTER_SIZE),
+            REBASE_OPCODE_ADD_ADDR_IMM_SCALED => {
+                offset = offset.wrapping_add(imm as u64 * POINTER_SIZE)
+            }
             REBASE_OPCODE_DO_REBASE_IMM_TIMES => {
                 for _ in 0..imm {
                     emit(segment, offset, kind)?;
@@ -135,7 +141,9 @@ pub fn rebase_locations(opcodes: &[u8]) -> Result<Vec<RebaseLocation>, String> {
             }
             REBASE_OPCODE_DO_REBASE_ADD_ADDR_ULEB => {
                 emit(segment, offset, kind)?;
-                offset = offset.wrapping_add(uleb(opcodes, &mut at)?).wrapping_add(POINTER_SIZE);
+                offset = offset
+                    .wrapping_add(uleb(opcodes, &mut at)?)
+                    .wrapping_add(POINTER_SIZE);
             }
             REBASE_OPCODE_DO_REBASE_ULEB_TIMES_SKIPPING_ULEB => {
                 let count = uleb(opcodes, &mut at)?;
@@ -165,7 +173,9 @@ pub fn shift_rebased_pointers(
     // The growth point is a file offset inside __TEXT; targets are vmaddrs.
     let text = segments
         .iter()
-        .find(|s| s.filesize > 0 && s.fileoff <= growth_point && growth_point < s.fileoff + s.filesize)
+        .find(|s| {
+            s.filesize > 0 && s.fileoff <= growth_point && growth_point < s.fileoff + s.filesize
+        })
         .ok_or("rebase shift: growth point is not inside a file-backed segment")?;
     let growth_va = text.vmaddr + (growth_point - text.fileoff);
     let mut shifted = 0;
@@ -180,7 +190,11 @@ pub fn shift_rebased_pointers(
             ));
         }
         let original = seg.fileoff + loc.offset;
-        let at = if original >= growth_point { original + delta } else { original } as usize;
+        let at = if original >= growth_point {
+            original + delta
+        } else {
+            original
+        } as usize;
         let slot = bytes
             .get_mut(at..at + POINTER_SIZE as usize)
             .ok_or("rebase shift: location past end of image")?;
@@ -214,26 +228,44 @@ mod tests {
     fn decodes_every_rebase_opcode_form() {
         let ops = [
             REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER,
-            REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB | 2, 0x10, // seg 2 @ 0x10
-            REBASE_OPCODE_DO_REBASE_IMM_TIMES | 2,                // 0x10, 0x18
-            REBASE_OPCODE_ADD_ADDR_IMM_SCALED | 1,                // skip 8 → 0x28
-            REBASE_OPCODE_DO_REBASE_ADD_ADDR_ULEB, 0x08,          // 0x28, then +16 → 0x38
-            REBASE_OPCODE_DO_REBASE_ULEB_TIMES_SKIPPING_ULEB, 2, 8, // 0x38, 0x48 → 0x58
-            REBASE_OPCODE_ADD_ADDR_ULEB, 0x08,                    // 0x60
-            REBASE_OPCODE_DO_REBASE_ULEB_TIMES, 1,                // 0x60
+            REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB | 2,
+            0x10,                                  // seg 2 @ 0x10
+            REBASE_OPCODE_DO_REBASE_IMM_TIMES | 2, // 0x10, 0x18
+            REBASE_OPCODE_ADD_ADDR_IMM_SCALED | 1, // skip 8 → 0x28
+            REBASE_OPCODE_DO_REBASE_ADD_ADDR_ULEB,
+            0x08, // 0x28, then +16 → 0x38
+            REBASE_OPCODE_DO_REBASE_ULEB_TIMES_SKIPPING_ULEB,
+            2,
+            8, // 0x38, 0x48 → 0x58
+            REBASE_OPCODE_ADD_ADDR_ULEB,
+            0x08, // 0x60
+            REBASE_OPCODE_DO_REBASE_ULEB_TIMES,
+            1, // 0x60
             REBASE_OPCODE_DONE,
-            REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1,                // after DONE: ignored
+            REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1, // after DONE: ignored
         ];
-        let offsets: Vec<u64> = rebase_locations(&ops).unwrap().iter().map(|l| l.offset).collect();
+        let offsets: Vec<u64> = rebase_locations(&ops)
+            .unwrap()
+            .iter()
+            .map(|l| l.offset)
+            .collect();
         assert_eq!(offsets, vec![0x10, 0x18, 0x28, 0x38, 0x48, 0x60]);
-        assert!(rebase_locations(&ops).unwrap().iter().all(|l| l.segment == 2));
+        assert!(rebase_locations(&ops)
+            .unwrap()
+            .iter()
+            .all(|l| l.segment == 2));
     }
 
     #[test]
     fn rejects_streams_it_cannot_model() {
         assert!(rebase_locations(&[REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1]).is_err());
-        assert!(rebase_locations(&[REBASE_OPCODE_SET_TYPE_IMM | 2,
-            REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB | 1, 0, REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1]).is_err());
+        assert!(rebase_locations(&[
+            REBASE_OPCODE_SET_TYPE_IMM | 2,
+            REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB | 1,
+            0,
+            REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1
+        ])
+        .is_err());
         assert!(rebase_locations(&[REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB | 1, 0x80]).is_err());
     }
 
@@ -247,11 +279,17 @@ mod tests {
             seg("__DATA", 0x1_0000_1000, 0x1000, 0x100),
         ];
         let mut grown = vec![0u8; 0x5100];
-        let put = |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        let put =
+            |b: &mut Vec<u8>, at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
         put(&mut grown, 0x5000, 0x1_0000_0100); // header region: before the growth point
         put(&mut grown, 0x5008, 0x1_0000_0900); // __text: moved
         put(&mut grown, 0x5010, 0x1_0000_1040); // __DATA itself: moved
-        let locs: Vec<_> = (0..3).map(|i| RebaseLocation { segment: 2, offset: i * 8 }).collect();
+        let locs: Vec<_> = (0..3)
+            .map(|i| RebaseLocation {
+                segment: 2,
+                offset: i * 8,
+            })
+            .collect();
         let n = shift_rebased_pointers(&mut grown, &segments, &locs, 0x800, 0x4000).unwrap();
         assert_eq!(n, 2);
         let get = |at: usize| u64::from_le_bytes(grown[at..at + 8].try_into().unwrap());

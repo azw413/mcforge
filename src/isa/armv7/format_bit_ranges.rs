@@ -37,6 +37,8 @@
 //! So bit 0..16 = hw2, bit 16..32 = hw1. ARM-mode rows are
 //! plain 0..32.
 
+#![allow(clippy::single_range_in_vec_init)]
+
 use std::ops::Range;
 
 /// Walk `format` and return one `Vec<Range<u8>>` per operand
@@ -122,19 +124,14 @@ pub fn extract_operand_bit_ranges(format: &str, width_bytes: usize) -> Vec<Vec<R
         //                        unmodelled (push empty Vec)
         //   None               → display-only, no operand
         let consumed = decode_operand_code(code, bitfield, width_bytes);
-        match consumed {
-            Some(ranges) => out.push(ranges),
-            None => {} // display-only, no operand
+        if let Some(ranges) = consumed {
+            out.push(ranges);
         }
     }
     out
 }
 
-fn decode_operand_code(
-    code: u8,
-    bitfield: &str,
-    width_bytes: usize,
-) -> Option<Vec<Range<u8>>> {
+fn decode_operand_code(code: u8, bitfield: &str, width_bytes: usize) -> Option<Vec<Range<u8>>> {
     match code {
         // Bitfielded register / immediate / etc. codes: the
         // bitfield carries the bit range explicitly.
@@ -178,9 +175,7 @@ fn decode_operand_code(
         // Thumb 16-bit conditional B (T1): cond bits 8..12 +
         // imm8 bits 0..8. Cond is taken by %c; this code is
         // the imm8 only.
-        b'b' if !bitfield.is_empty() && width_bytes == 2 => {
-            Some(bitfield_to_ranges(bitfield))
-        }
+        b'b' if !bitfield.is_empty() && width_bytes == 2 => Some(bitfield_to_ranges(bitfield)),
 
         // Condition operand:
         //   ARM-mode (width=4, no bitfield): bits 28..32.
@@ -220,33 +215,23 @@ fn decode_operand_code(
         // imm4:imm12. For ARM rows this is bits 0..12 | 16..20.
         // For Thumb-2 movw/movt the encoding is the same as
         // %J below.
-        b'V' if bitfield.is_empty() && width_bytes == 4 => {
-            Some(vec![0..12, 16..20])
-        }
+        b'V' if bitfield.is_empty() && width_bytes == 4 => Some(vec![0..12, 16..20]),
 
         // %J — Thumb-2 16-bit movw/movt immediate scattered
         // hw1[3:0] : hw1[10] : hw2[14:12] : hw2[7:0].
         // On hw1<<16|hw2: bits 0..8, 12..15, 16..20 cont? let me
         // recompute. hw2[7:0] = bits 0..8; hw2[14:12] = bits
         // 12..15; hw1[10] = bit 26; hw1[3:0] = bits 16..20.
-        b'J' if bitfield.is_empty() && width_bytes == 4 => {
-            Some(vec![0..8, 12..15, 16..20, 26..27])
-        }
+        b'J' if bitfield.is_empty() && width_bytes == 4 => Some(vec![0..8, 12..15, 16..20, 26..27]),
         // %I — Thumb-2 12-bit imm: hw1[10] : hw2[14:12] :
         // hw2[7:0]. Bits: 0..8, 12..15, 26..27.
-        b'I' if bitfield.is_empty() && width_bytes == 4 => {
-            Some(vec![0..8, 12..15, 26..27])
-        }
+        b'I' if bitfield.is_empty() && width_bytes == 4 => Some(vec![0..8, 12..15, 26..27]),
         // %M (Thumb-2 ThumbExpandImm): same bit layout as %I
         // — the scattered 12 bits — but with rotation
         // semantics applied at decode.
-        b'M' if bitfield.is_empty() && width_bytes == 4 => {
-            Some(vec![0..8, 12..15, 26..27])
-        }
+        b'M' if bitfield.is_empty() && width_bytes == 4 => Some(vec![0..8, 12..15, 26..27]),
         // 16-bit %M (register list): bits 0..8.
-        b'M' if bitfield.is_empty() && width_bytes == 2 => {
-            Some(vec![0..8])
-        }
+        b'M' if bitfield.is_empty() && width_bytes == 2 => Some(vec![0..8]),
         // 16-bit %N / %O (register list with optional PC/LR
         // bit): low byte + a high bit. We model only the low
         // byte; the high bit is taken by `%24'something` or

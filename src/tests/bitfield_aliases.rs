@@ -1,3 +1,5 @@
+#![allow(clippy::identity_op)]
+
 //! Regression tests for the bitfield-family alias decoder
 //! (UBFM / SBFM / BFM and their aliases). Covers three previously broken
 //! cases — sbfx width, insert-alias lsb wraparound, and sbfx/sbfiz alias

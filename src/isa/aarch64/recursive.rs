@@ -38,7 +38,7 @@
 //!   misclassification per such site, never code lost.
 
 use crate::isa::aarch64::{decode_instruction, DecodedInstruction};
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
 const INSTRUCTION_BYTES: usize = 4;
@@ -81,9 +81,8 @@ impl Disassembly {
     /// Iterate over instructions and data ranges in a single
     /// address-ordered timeline. Useful for printing.
     pub fn timeline(&self) -> impl Iterator<Item = TimelineEntry<'_>> {
-        let mut entries: Vec<(u64, TimelineEntry<'_>)> = Vec::with_capacity(
-            self.instructions.len() + self.data_ranges.len(),
-        );
+        let mut entries: Vec<(u64, TimelineEntry<'_>)> =
+            Vec::with_capacity(self.instructions.len() + self.data_ranges.len());
         for instruction in &self.instructions {
             entries.push((instruction.address, TimelineEntry::Instruction(instruction)));
         }
@@ -109,18 +108,14 @@ pub enum TimelineEntry<'a> {
 /// `base_address`), starting from each address in `entry_points`. Returns
 /// the reached instructions plus a classification of every byte not
 /// reached.
-pub fn disassemble_recursive(
-    base_address: u64,
-    bytes: &[u8],
-    entry_points: &[u64],
-) -> Disassembly {
+pub fn disassemble_recursive(base_address: u64, bytes: &[u8], entry_points: &[u64]) -> Disassembly {
     let aligned_len = bytes.len() & !(INSTRUCTION_BYTES - 1);
     let aligned_end = base_address + aligned_len as u64;
 
     let in_range = |address: u64| {
         address >= base_address
             && address < aligned_end
-            && (address - base_address) % INSTRUCTION_BYTES as u64 == 0
+            && (address - base_address).is_multiple_of(INSTRUCTION_BYTES as u64)
     };
 
     let mut status: BTreeMap<u64, Status> = BTreeMap::new();
@@ -288,7 +283,14 @@ fn accumulate(
     data_ranges: &mut Vec<DataRange>,
 ) {
     if data_reason.is_some() && *data_reason != Some(reason) {
-        flush_data(bytes, base_address, address, data_start, data_reason, data_ranges);
+        flush_data(
+            bytes,
+            base_address,
+            address,
+            data_start,
+            data_reason,
+            data_ranges,
+        );
     }
     if data_start.is_none() {
         *data_start = Some(address);

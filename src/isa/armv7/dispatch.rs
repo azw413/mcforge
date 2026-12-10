@@ -13,12 +13,8 @@
 //! function at this address."
 
 use crate::container::Container;
-use crate::isa::armv7::arm::recursive::{
-    disassemble_recursive as arm_recursive, ArmDisassembly,
-};
-use crate::isa::armv7::recursive::{
-    disassemble_recursive as thumb_recursive, ThumbDisassembly,
-};
+use crate::isa::armv7::arm::recursive::{disassemble_recursive as arm_recursive, ArmDisassembly};
+use crate::isa::armv7::recursive::{disassemble_recursive as thumb_recursive, ThumbDisassembly};
 
 /// Which ARMv7 mode an address denotes.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
@@ -75,10 +71,7 @@ impl FunctionDisassembly {
 /// control (multiple entry points, custom data classification,
 /// or working with raw bytes) use the per-mode `recursive`
 /// modules directly.
-pub fn disassemble_function_at(
-    container: &Container,
-    address: u64,
-) -> Option<FunctionDisassembly> {
+pub fn disassemble_function_at(container: &Container, address: u64) -> Option<FunctionDisassembly> {
     let mode = if address & 1 == 1 {
         Mode::Thumb
     } else {
@@ -184,7 +177,9 @@ mod tests {
 
     fn libtool_checker_path() -> PathBuf {
         let manifest = env!("CARGO_MANIFEST_DIR");
-        PathBuf::from(manifest).join("tests").join("libtool-checker.so")
+        PathBuf::from(manifest)
+            .join("tests")
+            .join("libtool-checker.so")
     }
 
     #[test]
@@ -240,7 +235,7 @@ mod tests {
         // (0xf84..0xf84+440).
         for &stub_addr in image.plt_stubs.values() {
             assert!(
-                stub_addr >= 0xf84 && stub_addr < 0xf84 + 440,
+                (0xf84..0xf84 + 440).contains(&stub_addr),
                 "stub at 0x{stub_addr:x} outside .plt",
             );
         }
@@ -371,15 +366,24 @@ mod tests {
             !image.section_layout.is_empty(),
             "section_layout should be populated"
         );
-        assert!(!image.dynamic.is_empty(), "dynamic entries should be populated");
-        assert!(image.dynamic_section.is_some(), "dynamic_section id should be set");
+        assert!(
+            !image.dynamic.is_empty(),
+            "dynamic entries should be populated"
+        );
+        assert!(
+            image.dynamic_section.is_some(),
+            "dynamic_section id should be set"
+        );
         assert!(image.dynsym.is_some(), ".dynsym bytes should be present");
         assert!(image.dynstr.is_some(), ".dynstr bytes should be present");
         // libtool-checker is a SONAME=_libtool-checker.so build,
         // so .gnu.hash and .interp may or may not be present —
         // this is binary-specific. Check only sections we
         // verified exist via the dump output.
-        assert!(image.gnu_hash.is_some(), ".gnu.hash bytes should be present");
+        assert!(
+            image.gnu_hash.is_some(),
+            ".gnu.hash bytes should be present"
+        );
         assert!(image.sysv_hash.is_some(), ".hash bytes should be present");
         // The build-id note is in `.note.gnu.build-id`.
         assert!(image.build_id.is_some(), "build_id should be extracted");

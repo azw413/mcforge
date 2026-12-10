@@ -65,7 +65,7 @@ impl BinaryState {
     ///   functions encode with the low bit *set* via the
     ///   symbol address (not the entry vaddr) — that's a
     ///   caller responsibility.
-    pub fn add_function<I: Isa>(
+    pub fn add_function<I: RewriteBackend>(
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
@@ -76,7 +76,7 @@ impl BinaryState {
 
     /// [`Self::add_function`] without the architecture check, for internal
     /// callers that build their own bodies.
-    pub(super) fn add_function_impl<I: Isa>(
+    pub(super) fn add_function_impl<I: RewriteBackend>(
         &mut self,
         name: &str,
         instructions: Vec<RewriteInstruction<I>>,
@@ -134,7 +134,7 @@ impl BinaryState {
                 items: Vec::new(),
                 pe_base_relocs: Vec::new(),
                 pe_runtime_functions: Vec::new(),
-            pe_tls_callbacks: Vec::new(),
+                pe_tls_callbacks: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -195,7 +195,9 @@ impl BinaryState {
             plan: wrap_retained_plan(plan),
         });
         state.pe_base_relocs.extend(pe_fixups.base_relocs);
-        state.pe_runtime_functions.extend(pe_fixups.runtime_functions);
+        state
+            .pe_runtime_functions
+            .extend(pe_fixups.runtime_functions);
         state.bytes.extend_from_slice(&output.bytes);
 
         Ok(symbol_id)
@@ -212,7 +214,7 @@ impl BinaryState {
     /// [`RewritePlan::lift`])
     /// with its control flow intact. Same ET_DYN/ET_EXEC requirement as
     /// `add_function`.
-    pub fn add_function_from_plan<I: Isa>(
+    pub fn add_function_from_plan<I: RewriteBackend>(
         &mut self,
         name: &str,
         plan: RewritePlan<I>,
@@ -223,7 +225,21 @@ impl BinaryState {
 
     /// Refuse instructions of ISA `I` unless they run on the container's
     /// architecture.
-    pub(super) fn check_isa<I: Isa>(&self, operation: &'static str) -> Result<(), EditError> {
+    pub(super) fn check_isa<I: RewriteBackend>(
+        &self,
+        operation: &'static str,
+    ) -> Result<(), EditError> {
+        use std::any::TypeId;
+        let supported = TypeId::of::<I>() == TypeId::of::<Aarch64Isa>()
+            || TypeId::of::<I>() == TypeId::of::<ThumbIsa>()
+            || TypeId::of::<I>() == TypeId::of::<ArmIsa>()
+            || TypeId::of::<I>() == TypeId::of::<crate::isa::x86::X86Isa>();
+        if !supported {
+            return Err(EditError::UnsupportedInstructionSet {
+                operation,
+                instruction_set: std::any::type_name::<I>(),
+            });
+        }
         if I::runs_on(self.container.architecture) {
             Ok(())
         } else {
@@ -237,7 +253,7 @@ impl BinaryState {
     /// [`Self::add_function_from_plan`], where `own_unwind` says the caller
     /// will register unwind information for the function itself (so the PE
     /// guard against code that calls without any doesn't apply).
-    pub(super) fn add_function_from_plan_impl<I: Isa>(
+    pub(super) fn add_function_from_plan_impl<I: RewriteBackend>(
         &mut self,
         name: &str,
         plan: RewritePlan<I>,
@@ -280,7 +296,7 @@ impl BinaryState {
                 items: Vec::new(),
                 pe_base_relocs: Vec::new(),
                 pe_runtime_functions: Vec::new(),
-            pe_tls_callbacks: Vec::new(),
+                pe_tls_callbacks: Vec::new(),
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
@@ -345,7 +361,9 @@ impl BinaryState {
             plan: wrap_retained_plan(plan),
         });
         state.pe_base_relocs.extend(pe_fixups.base_relocs);
-        state.pe_runtime_functions.extend(pe_fixups.runtime_functions);
+        state
+            .pe_runtime_functions
+            .extend(pe_fixups.runtime_functions);
         state.bytes.extend_from_slice(&output.bytes);
 
         Ok(symbol_id)
@@ -354,7 +372,11 @@ impl BinaryState {
     /// Overwrite bytes already appended (at absolute `address`), e.g. to
     /// retarget an instruction once the address it refers to is known. The
     /// length can't change.
-    pub(super) fn overwrite_appended(&mut self, address: u64, bytes: &[u8]) -> Result<(), EditError> {
+    pub(super) fn overwrite_appended(
+        &mut self,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), EditError> {
         let state = self
             .appended
             .as_mut()
@@ -386,17 +408,29 @@ impl BinaryState {
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         if let Some(image) = &container.pe_image {
             if let Some(export) = image.exports.iter().find(|e| inside(e.address)) {
-                return Some(format!("export {:?} points into it", export.name.as_deref().unwrap_or("?")));
+                return Some(format!(
+                    "export {:?} points into it",
+                    export.name.as_deref().unwrap_or("?")
+                ));
             }
-            for reloc in image.base_relocs.iter().filter(|r| r.typ == crate::container::pe_writer::IMAGE_REL_BASED_DIR64) {
-                if let Some(value) = read(reloc.address, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())) {
+            for reloc in image
+                .base_relocs
+                .iter()
+                .filter(|r| r.typ == crate::container::pe_writer::IMAGE_REL_BASED_DIR64)
+            {
+                if let Some(value) =
+                    read(reloc.address, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+                {
                     if inside(value) {
                         return Some(format!("a pointer at {:#x} points into it", reloc.address));
                     }
                 }
             }
             ranges.extend(image.runtime_functions.iter().map(|rf| {
-                (image.image_base + rf.begin as u64, image.image_base + rf.end as u64)
+                (
+                    image.image_base + rf.begin as u64,
+                    image.image_base + rf.end as u64,
+                )
             }));
         } else {
             ranges.extend(
@@ -408,10 +442,14 @@ impl BinaryState {
             );
         }
         for (start, stop) in ranges.into_iter().filter(|&(a, b)| b <= entry || a >= end) {
-            let Some(code) = read(start, (stop - start) as usize) else { continue };
+            let Some(code) = read(start, (stop - start) as usize) else {
+                continue;
+            };
             let mut offset = 0;
             while offset < code.len() {
-                let Some(insn) = X86Isa::decode(start + offset as u64, &code[offset..]) else { break };
+                let Some(insn) = X86Isa::decode(start + offset as u64, &code[offset..]) else {
+                    break;
+                };
                 if let Some(crate::isa::x86::X86Operand::Branch(target)) = insn.operands.first() {
                     if inside(*target) {
                         return Some(format!("a branch at {:#x} jumps into it", insn.address));
@@ -428,7 +466,11 @@ impl BinaryState {
     pub(super) fn function_extent(&self, entry: u64) -> Option<u64> {
         if let Some(image) = &self.container.pe_image {
             let rva = entry.checked_sub(image.image_base)?;
-            if let Some(rf) = image.runtime_functions.iter().find(|rf| rf.begin as u64 == rva) {
+            if let Some(rf) = image
+                .runtime_functions
+                .iter()
+                .find(|rf| rf.begin as u64 == rva)
+            {
                 return Some(image.image_base + rf.end as u64);
             }
         }

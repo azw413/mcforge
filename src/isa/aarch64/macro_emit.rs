@@ -3,12 +3,11 @@
 
 use super::isa_impl::{Aarch64Isa, AarchMacroKind};
 use super::{
-    encode_instruction, Aarch64Mnemonic, DecodedOperand, EncodeError, InstructionTemplate,
-    Register,
+    encode_instruction, Aarch64Mnemonic, DecodedOperand, EncodeError, InstructionTemplate, Register,
 };
 use crate::container::{Container, RelocationKind, SectionId, SymbolId, SymbolKind};
+use crate::isa::ir::{MacroOp, RewriteInstruction, RewriteOperand, Target};
 use crate::isa::{MacroEmitError, MacroEmittedRelocation};
-use crate::rewrite::ir::{MacroOp, RewriteInstruction, RewriteOperand, Target};
 
 pub(super) fn emit_macro(
     macro_op: &MacroOp<Aarch64Isa>,
@@ -38,9 +37,14 @@ pub(super) fn emit_macro(
             bytes,
             relocations,
         ),
-        AarchMacroKind::AccessValue => {
-            emit_access_value(macro_op, here, container, current_section, bytes, relocations)
-        }
+        AarchMacroKind::AccessValue => emit_access_value(
+            macro_op,
+            here,
+            container,
+            current_section,
+            bytes,
+            relocations,
+        ),
     }
 }
 
@@ -61,9 +65,8 @@ fn emit_load_address(
     };
 
     if target_needs_relocation {
-        let symbol_id = match macro_op.target {
-            Target::Symbol(id) => id,
-            _ => unreachable!(),
+        let Target::Symbol(symbol_id) = macro_op.target else {
+            return Err(MacroEmitError::Malformed);
         };
         let adrp_offset = bytes.len() as u64;
         let adrp_template = build_adrp_template(&macro_op.register, here & !0xfff, here);
@@ -124,9 +127,8 @@ fn emit_access_value(
     };
 
     if target_needs_relocation {
-        let symbol_id = match macro_op.target {
-            Target::Symbol(id) => id,
-            _ => unreachable!(),
+        let Target::Symbol(symbol_id) = macro_op.target else {
+            return Err(MacroEmitError::Malformed);
         };
         let adrp_offset = bytes.len() as u64;
         let adrp_template = build_adrp_template(&macro_op.register, here & !0xfff, here);
@@ -184,8 +186,7 @@ fn emit_access_value(
             .map(decoded_from_rewrite_operand)
             .collect(),
     };
-    let companion_word =
-        encode_instruction(&companion_template).map_err(MacroEmitError::Encode)?;
+    let companion_word = encode_instruction(&companion_template).map_err(MacroEmitError::Encode)?;
     bytes.extend_from_slice(&companion_word.to_le_bytes());
     Ok(())
 }
@@ -203,9 +204,7 @@ fn ldst_access_width_bytes(instruction: &RewriteInstruction<Aarch64Isa>) -> Opti
     }
 }
 
-fn decoded_from_rewrite_operand(
-    operand: &RewriteOperand<Aarch64Isa>,
-) -> DecodedOperand {
+fn decoded_from_rewrite_operand(operand: &RewriteOperand<Aarch64Isa>) -> DecodedOperand {
     match operand {
         RewriteOperand::Decoded(d) => d.clone(),
         RewriteOperand::Branch(_) => DecodedOperand::BranchTarget(0),

@@ -23,10 +23,7 @@ impl BinaryState {
     /// match for dyld to accept the binary.
     ///
     /// Mach-O only — ELF doesn't have chained fixups.
-    pub fn commit_chained_fixups(
-        &mut self,
-        blob: &[u8],
-    ) -> Result<(), EditError> {
+    pub fn commit_chained_fixups(&mut self, blob: &[u8]) -> Result<(), EditError> {
         let image = self
             .container
             .macho_image
@@ -134,7 +131,7 @@ impl BinaryState {
             .container
             .macho_image
             .as_ref()
-            .ok_or(EditError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingMachoImage)?;
         let regions = image.layout.segment_free_regions(segname);
         // Best-fit: smallest region that holds the payload.
         let region = regions
@@ -182,7 +179,7 @@ impl BinaryState {
             .container
             .macho_image
             .as_ref()
-            .ok_or(EditError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingMachoImage)?;
 
         // Segment list as it will look post-grow: segments at/after the
         // insert move by `delta`; the straddling __TEXT keeps its base

@@ -20,8 +20,8 @@ use super::isa_impl::{ThumbIsa, ThumbMacroKind};
 use super::operand::{DecodedOperand, EncodeError, Register};
 use super::table_generated::{ThumbMnemonicGenerated, THUMB_OPCODE_TABLE_GENERATED};
 use crate::container::{Container, RelocationKind, SectionId, SymbolId, SymbolKind};
+use crate::isa::ir::{MacroOp, Target};
 use crate::isa::{MacroEmitError, MacroEmittedRelocation};
-use crate::rewrite::ir::{MacroOp, Target};
 
 pub(super) fn emit_macro(
     macro_op: &MacroOp<ThumbIsa>,
@@ -62,9 +62,8 @@ fn emit_movw_movt(
     };
 
     if target_needs_relocation {
-        let symbol_id = match macro_op.target {
-            Target::Symbol(id) => id,
-            _ => unreachable!(),
+        let Target::Symbol(symbol_id) = macro_op.target else {
+            return Err(MacroEmitError::Malformed);
         };
         let movw_offset = bytes.len() as u64;
         encode_movw(&macro_op.register, 0, bytes)?;
@@ -97,28 +96,36 @@ fn emit_movw_movt(
     Ok(())
 }
 
-fn encode_movw(rd: &Register, imm16: u16, bytes: &mut Vec<u8>) -> Result<(), MacroEmitError<EncodeError>> {
-    let row = find_row(0xf2400000, 0xfbf08000)
-        .expect("Thumb movw (T3) must be in the opcode table");
+fn encode_movw(
+    rd: &Register,
+    imm16: u16,
+    bytes: &mut Vec<u8>,
+) -> Result<(), MacroEmitError<EncodeError>> {
+    let row =
+        find_row(0xf2400000, 0xfbf08000).expect("Thumb movw (T3) must be in the opcode table");
     let operands = vec![
         DecodedOperand::Register(rd.clone()),
         DecodedOperand::Immediate(imm16 as i64),
     ];
-    let (word, _w) = super::encode::encode_with_row(row, &operands, 0)
-        .map_err(MacroEmitError::Encode)?;
+    let (word, _w) =
+        super::encode::encode_with_row(row, &operands, 0).map_err(MacroEmitError::Encode)?;
     push_word_thumb(bytes, word);
     Ok(())
 }
 
-fn encode_movt(rd: &Register, imm16: u16, bytes: &mut Vec<u8>) -> Result<(), MacroEmitError<EncodeError>> {
-    let row = find_row(0xf2c00000, 0xfbf08000)
-        .expect("Thumb movt (T1) must be in the opcode table");
+fn encode_movt(
+    rd: &Register,
+    imm16: u16,
+    bytes: &mut Vec<u8>,
+) -> Result<(), MacroEmitError<EncodeError>> {
+    let row =
+        find_row(0xf2c00000, 0xfbf08000).expect("Thumb movt (T1) must be in the opcode table");
     let operands = vec![
         DecodedOperand::Register(rd.clone()),
         DecodedOperand::Immediate(imm16 as i64),
     ];
-    let (word, _w) = super::encode::encode_with_row(row, &operands, 0)
-        .map_err(MacroEmitError::Encode)?;
+    let (word, _w) =
+        super::encode::encode_with_row(row, &operands, 0).map_err(MacroEmitError::Encode)?;
     push_word_thumb(bytes, word);
     Ok(())
 }
@@ -203,7 +210,7 @@ mod tests {
     use super::*;
     use crate::isa::armv7::operand::{Register, RegisterClass};
     use crate::isa::armv7::sweep::disassemble_bytes;
-    use crate::rewrite::ir::{MacroOp, Target};
+    use crate::isa::ir::{MacroOp, Target};
 
     fn r(index: u8) -> Register {
         Register {
@@ -231,8 +238,7 @@ mod tests {
         let op = movw_movt_op(target, 2);
         let mut bytes = Vec::new();
         let mut relocs = Vec::new();
-        emit_macro(&op, 0x1000, &[], None, None, &mut bytes, &mut relocs)
-            .expect("emit movw/movt");
+        emit_macro(&op, 0x1000, &[], None, None, &mut bytes, &mut relocs).expect("emit movw/movt");
         assert!(relocs.is_empty(), "absolute target must not emit relocs");
         assert_eq!(bytes.len(), 8, "movw+movt must be 8 bytes");
 
@@ -274,8 +280,16 @@ mod tests {
         };
         let mut bytes = Vec::new();
         let mut relocs = Vec::new();
-        emit_macro(&op, 0x100, &block_addresses, None, None, &mut bytes, &mut relocs)
-            .expect("emit");
+        emit_macro(
+            &op,
+            0x100,
+            &block_addresses,
+            None,
+            None,
+            &mut bytes,
+            &mut relocs,
+        )
+        .expect("emit");
         assert!(relocs.is_empty());
 
         let decoded = disassemble_bytes(0x100, &bytes).expect("decode");
@@ -291,7 +305,7 @@ mod tests {
 
     #[test]
     fn movw_movt_constant_target_is_unsupported() {
-        use crate::rewrite::ir::ConstantId;
+        use crate::isa::ir::ConstantId;
         let op = MacroOp {
             kind: ThumbMacroKind::MovwMovt,
             register: r(0),

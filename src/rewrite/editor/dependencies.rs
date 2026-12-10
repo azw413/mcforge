@@ -24,10 +24,9 @@ impl BinaryState {
     ///
     /// ## Limits
     ///
-    /// - Each new dependency consumes one trailing `DT_NULL`
-    ///   slot in `.dynamic`. If there aren't enough,
-    ///   [`EditError::DynamicTooFull`] is returned.
-    ///   Growing `.dynamic` itself is future work.
+    /// - Each new dependency consumes one `DT_NULL` slot in `.dynamic`.
+    ///   When there isn't enough trailing room, the commit path moves
+    ///   `.dynamic` into the appended segment with additional headroom.
     /// - The library is added unconditionally to
     ///   `DT_NEEDED`; there's no way to express weak deps,
     ///   `RUNPATH`/`RPATH` overrides, or version requirements
@@ -40,10 +39,7 @@ impl BinaryState {
     /// doesn't touch the text section. The editor has
     /// outgrown its name; treat it as a binary-level editor
     /// that's reached via a text-section entry point.
-    pub fn add_library_dependency(
-        &mut self,
-        library_name: &str,
-    ) -> Result<(), EditError> {
+    pub fn add_library_dependency(&mut self, library_name: &str) -> Result<(), EditError> {
         if !matches!(
             self.container.kind,
             crate::container::ContainerKind::SharedObject
@@ -73,15 +69,11 @@ impl BinaryState {
         // means the reader couldn't parse the input enough
         // for the commit-time work to succeed.
         match self.container.format {
-            crate::container::BinaryFormat::Elf
-                if self.container.elf_image.is_none() =>
-            {
+            crate::container::BinaryFormat::Elf if self.container.elf_image.is_none() => {
                 return Err(EditError::AppendMissingElfImage);
             }
-            crate::container::BinaryFormat::Macho
-                if self.container.macho_image.is_none() =>
-            {
-                return Err(EditError::AppendMissingElfImage);
+            crate::container::BinaryFormat::Macho if self.container.macho_image.is_none() => {
+                return Err(EditError::AppendMissingMachoImage);
             }
             _ => {}
         }
@@ -143,14 +135,9 @@ impl BinaryState {
     ///
     /// On ELF, undefined symbols carry no per-library
     /// reference, so this caveat doesn't apply.
-    pub fn remove_library_dependency(
-        &mut self,
-        library_name: &str,
-    ) -> Result<(), EditError> {
+    pub fn remove_library_dependency(&mut self, library_name: &str) -> Result<(), EditError> {
         match self.container.format {
-            crate::container::BinaryFormat::Elf => {
-                self.remove_library_dependency_elf(library_name)
-            }
+            crate::container::BinaryFormat::Elf => self.remove_library_dependency_elf(library_name),
             crate::container::BinaryFormat::Macho => {
                 self.remove_library_dependency_macho(library_name)
             }
@@ -180,16 +167,13 @@ impl BinaryState {
             .bytes
             .clone();
 
-        let (new_entries, removed) = dx::remove_dynamic_entries(
-            &image.dynamic,
-            DT_NEEDED as u64,
-            |value| {
+        let (new_entries, removed) =
+            dx::remove_dynamic_entries(&image.dynamic, DT_NEEDED as u64, |value| {
                 matches!(
                     dx::read_dynstr_at(&dynstr, value as u32),
                     Some(s) if s == library_name,
                 )
-            },
-        );
+            });
         if removed == 0 {
             return Err(EditError::LibraryDependencyNotFound(
                 library_name.to_string(),
@@ -233,7 +217,7 @@ impl BinaryState {
             .container
             .macho_image
             .as_mut()
-            .ok_or(EditError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingMachoImage)?;
         let removed = crate::container::macho_writer::strip_lc_load_dylib(
             &mut image.raw_bytes,
             library_name,
@@ -250,6 +234,10 @@ impl BinaryState {
         let raw = std::mem::take(&mut image.raw_bytes);
         let reparsed = crate::container::MachOImage::parse(raw)?;
         *image = reparsed;
+        // Neutral `Container` has no model of the Mach-O load-command list,
+        // so returning it from `commit()` would omit this edit even though
+        // `commit_to_bytes()` can serialize it through the format writer.
+        self.requires_writer_commit = true;
         Ok(())
     }
 
@@ -281,10 +269,7 @@ impl BinaryState {
         // A statically-linked executable has no `.dynamic` section at all. With
         // no `.dynamic` to grow there is nothing to finalize — the appended
         // segment stands on its own (pure code/data, no dynamic tags).
-        let Some(dynamic_index) = container
-            .sections
-            .iter()
-            .position(|s| s.name == ".dynamic")
+        let Some(dynamic_index) = container.sections.iter().position(|s| s.name == ".dynamic")
         else {
             return Ok(existing_segment_bytes);
         };
@@ -307,8 +292,8 @@ impl BinaryState {
                 // would be malformed, but original_size and
                 // override length are both multiples of 16 by
                 // construction.
-                debug_assert!(needed_padding % 16 == 0);
-                padded.extend(std::iter::repeat(0u8).take(needed_padding));
+                debug_assert!(needed_padding.is_multiple_of(16));
+                padded.extend(std::iter::repeat_n(0u8, needed_padding));
                 overrides.insert(dynamic_index, padded);
             }
             return Ok(existing_segment_bytes);
@@ -338,8 +323,7 @@ impl BinaryState {
         let mut segment_bytes = existing_segment_bytes;
         // .dynamic entries are 8-byte aligned (Elf64_Dyn = 8B
         // tag + 8B value); align to 8 in the segment.
-        let new_dynamic_vaddr =
-            pack(&mut segment_bytes, segment_vaddr, &relocated_bytes, 8);
+        let new_dynamic_vaddr = pack(&mut segment_bytes, segment_vaddr, &relocated_bytes, 8);
         let new_dynamic_filesz = relocated_bytes.len() as u64;
 
         // Patch PT_DYNAMIC's p_vaddr/p_memsz/p_filesz/p_offset.
@@ -408,5 +392,105 @@ impl BinaryState {
         overrides.remove(&dynamic_index);
 
         Ok(segment_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::dynsym_extension::{encode_dynamic, parse_dynamic};
+    use crate::container::{
+        Architecture, BinaryFormat, Container, ContainerKind, DynamicEntry, ElfImage,
+        RawSectionBytes, Section, SectionId, SectionKind,
+    };
+    use object::elf::{DT_NEEDED, DT_NULL};
+
+    /// Minimal ELF64-shaped dynamic metadata for an x86-64 shared object.
+    /// The full writer needs much more layout information, but dependency
+    /// removal itself only needs `.dynamic` plus `.dynstr`.
+    fn x86_64_dynamic_container() -> Container {
+        let dynamic = vec![
+            DynamicEntry {
+                tag: DT_NEEDED as u64,
+                value: 1, // offset of "libm.so" in dynstr below
+            },
+            DynamicEntry {
+                tag: DT_NULL as u64,
+                value: 0,
+            },
+        ];
+        let dynamic_bytes = encode_dynamic(&dynamic, true);
+        let dynamic_len = dynamic_bytes.len() as u64;
+        let dynstr = b"\0libm.so\0".to_vec();
+        let dynstr_len = dynstr.len() as u64;
+
+        let mut image = ElfImage::new();
+        image.dynamic = dynamic;
+        image.dynamic_section = Some(SectionId(0));
+        image.dynstr = Some(RawSectionBytes {
+            section: SectionId(1),
+            bytes: dynstr.clone(),
+        });
+
+        Container {
+            format: BinaryFormat::Elf,
+            architecture: Architecture::X86_64,
+            kind: ContainerKind::SharedObject,
+            sections: vec![
+                Section {
+                    id: SectionId(0),
+                    name: ".dynamic".to_string(),
+                    address: 0x2000,
+                    size: dynamic_len,
+                    bytes: dynamic_bytes,
+                    kind: SectionKind::Data,
+                    align: 8,
+                    flags: None,
+                    raw_sh_type: None,
+                },
+                Section {
+                    id: SectionId(1),
+                    name: ".dynstr".to_string(),
+                    address: 0x2100,
+                    size: dynstr_len,
+                    bytes: dynstr,
+                    kind: SectionKind::Data,
+                    align: 1,
+                    flags: None,
+                    raw_sh_type: None,
+                },
+            ],
+            symbols: Vec::new(),
+            relocations: Vec::new(),
+            file_flags: None,
+            elf_image: Some(image),
+            macho_image: None,
+            pe_image: None,
+            dwarf: None,
+        }
+    }
+
+    #[test]
+    fn remove_library_dependency_on_x86_64_elf_preserves_elf64_dynamic_entries() {
+        let container = x86_64_dynamic_container();
+        assert!(
+            container.is_64(),
+            "x86-64 ELF must use ELF64 dynamic entries"
+        );
+
+        let mut editor = BinaryEditor::new(&container).expect("editor");
+        editor
+            .binary
+            .remove_library_dependency("libm.so")
+            .expect("remove libm.so");
+
+        let dynamic = &editor.binary.container.sections[0];
+        assert_eq!(dynamic.bytes.len(), 32, "two 16-byte Elf64_Dyn entries");
+        let entries = parse_dynamic(&dynamic.bytes, true).expect("Elf64 dynamic parses");
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries.iter().all(|entry| entry.tag == DT_NULL as u64),
+            "removed DT_NEEDED should be padded with DT_NULL, got {entries:?}"
+        );
     }
 }

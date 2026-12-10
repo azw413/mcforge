@@ -76,12 +76,17 @@ pub struct AppendedSegment {
 }
 
 impl AppendedSegment {
-    /// A segment with random names (see
-    /// [`AppendedSectionNames::random`](crate::container::AppendedSectionNames::random)),
-    /// so no fixed name marks the output; set the name fields to override.
+    /// A segment with the deterministic default names; set the name fields to
+    /// override or use [`AppendedSectionNames::random`](crate::container::AppendedSectionNames::random)
+    /// explicitly for non-reproducible toolchain-looking names.
     pub fn new(vaddr: u64, bytes: Vec<u8>) -> Self {
-        let names = crate::container::AppendedSectionNames::random();
-        Self { vaddr, bytes, segment_name: names.macho_segment, section_name: names.macho_section }
+        let names = crate::container::AppendedSectionNames::deterministic();
+        Self {
+            vaddr,
+            bytes,
+            segment_name: names.macho_segment,
+            section_name: names.macho_section,
+        }
     }
 }
 
@@ -160,7 +165,7 @@ pub fn write_with_options(
 /// Apply caller-staged absolute-file-offset byte overrides.
 /// Each override must fit entirely within the current output.
 fn apply_raw_byte_overrides(
-    out: &mut Vec<u8>,
+    out: &mut [u8],
     overrides: &[(u64, Vec<u8>)],
 ) -> Result<(), ContainerWriteError> {
     for (offset, payload) in overrides {
@@ -300,56 +305,6 @@ fn sign_ad_hoc(bytes: &mut Vec<u8>) -> Result<(), ContainerWriteError> {
     Ok(())
 }
 
-/// Build a Mach-O byte stream that copies the input verbatim,
-/// applies any pending section-byte overrides, then adds a new
-/// `LC_SEGMENT_64` covering the bytes in `appended`. Re-signs at
-/// the end.
-///
-/// Mechanics:
-///
-/// 1. Splice a new 152-byte load command (one
-///    `segment_command_64` + one `section_64`) into the
-///    load-command list, right before any
-///    `LC_CODE_SIGNATURE` entry (so signing remains the last
-///    load command).
-/// 2. Patch `mach_header_64.ncmds` (+= 1) and `sizeofcmds`
-///    (+= 152).
-/// 3. Write the appended segment bytes at a page-aligned file
-///    offset past the input's last byte of content.
-/// 4. Run `codesign --force` to invalidate-and-replace the
-///    existing signature.
-///
-/// The new segment's permissions are R-X-W (matches the ELF
-/// append-segment permissions and supports both code and
-/// initialiser-style writable data; tighter permissions are a
-/// later optimisation).
-///
-/// Errors when:
-///
-/// - `image.layout` isn't populated (caller's input wasn't a
-///   well-formed Mach-O the reader could parse);
-/// - the input's headerpad room is too small for the new load
-///   command (typically means the source was built without
-///   `-Wl,-headerpad,0x1000`; the error message tells the
-///   caller how to rebuild);
-/// - `appended.vaddr` collides with an existing segment.
-pub fn write_with_appended_segment(
-    container: &Container,
-    appended: AppendedSegment,
-    section_overrides: &[(usize, Vec<u8>)],
-    exports: &[MachOExportRequest],
-    library_deps: &[String],
-) -> Result<Vec<u8>, ContainerWriteError> {
-    write_with_appended_segment_opts(
-        container,
-        appended,
-        section_overrides,
-        exports,
-        library_deps,
-        &MachOWriteOptions::signed_default(),
-    )
-}
-
 /// Same as [`write_with_appended_segment`] but with explicit
 /// options. Lets callers skip signing or splice raw-byte
 /// overrides into the output past the append-segment writer.
@@ -414,8 +369,7 @@ pub fn write_with_appended_segment_opts(
         .sum();
     let new_lc_size = choose_append_lc_size(layout.headerpad(), reclaimed, dep_lc_total)
         .ok_or_else(|| {
-            let usable =
-                (layout.headerpad() + reclaimed).saturating_sub(CODE_SIGNATURE_LC_SIZE);
+            let usable = (layout.headerpad() + reclaimed).saturating_sub(CODE_SIGNATURE_LC_SIZE);
             ContainerWriteError::ObjectWrite(format!(
                 "Mach-O append: not enough headerpad room ({usable} bytes, need {}). \
                  Rebuild the input with `-Wl,-headerpad,0x1000` (or larger) so the \
@@ -512,8 +466,7 @@ pub fn write_with_appended_segment_opts(
     new_bytes[appended_file_offset as usize..appended_file_end as usize]
         .copy_from_slice(&appended.bytes);
     // Copy __LINKEDIT to its new (shifted) location.
-    let old_linkedit_end =
-        (linkedit_old_fileoff + linkedit_old_filesize) as usize;
+    let old_linkedit_end = (linkedit_old_fileoff + linkedit_old_filesize) as usize;
     new_bytes
         [new_linkedit_fileoff as usize..(new_linkedit_fileoff + linkedit_old_filesize) as usize]
         .copy_from_slice(&bytes[linkedit_old_fileoff as usize..old_linkedit_end]);
@@ -526,8 +479,7 @@ pub fn write_with_appended_segment_opts(
 
     // Build the new load command (segment_command_64, with a
     // section_64 iff `new_lc_size` is the with-section size).
-    let new_lc =
-        build_segment_command_64(&appended, appended_file_offset, new_lc_size)?;
+    let new_lc = build_segment_command_64(&appended, appended_file_offset, new_lc_size)?;
     debug_assert_eq!(new_lc.len(), new_lc_size_usize);
 
     // Splice the new LC into the existing load-command list.
@@ -611,7 +563,7 @@ pub fn write_with_appended_segment_opts(
 /// each by `shift`. Call this after physically moving
 /// __LINKEDIT's bytes in the file but before re-signing.
 fn shift_linkedit_offsets(
-    bytes: &mut [u8],
+    bytes: &mut Vec<u8>,
     layout: &crate::container::macho_image::MachOLayout,
     linkedit_old_fileoff: u64,
     shift: u64,
@@ -622,16 +574,15 @@ fn shift_linkedit_offsets(
     // Returns true if the value was non-zero (so we don't
     // accidentally promote zero to shift, which is meaningful
     // — zero means "no data").
-    let shift_u32 = |bytes: &mut [u8], offset: usize| {
+    let shift_u32 = |bytes: &mut Vec<u8>, offset: usize| {
         let v = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
         if v != 0 {
             let new_v = (v as u64) + shift;
-            bytes[offset..offset + 4]
-                .copy_from_slice(&(new_v as u32).to_le_bytes());
+            bytes[offset..offset + 4].copy_from_slice(&(new_v as u32).to_le_bytes());
         }
     };
     // Helper: u64 variant for segment fileoff.
-    let shift_u64 = |bytes: &mut [u8], offset: usize| {
+    let shift_u64 = |bytes: &mut Vec<u8>, offset: usize| {
         let v = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
         if v != 0 {
             let new_v = v + shift;
@@ -661,9 +612,8 @@ fn shift_linkedit_offsets(
                 // Patch fileoff iff this segment's fileoff
                 // matches __LINKEDIT.
                 let fileoff_off = cursor + 40;
-                let fileoff = u64::from_le_bytes(
-                    bytes[fileoff_off..fileoff_off + 8].try_into().unwrap(),
-                );
+                let fileoff =
+                    u64::from_le_bytes(bytes[fileoff_off..fileoff_off + 8].try_into().unwrap());
                 if fileoff == linkedit_old_fileoff {
                     shift_u64(bytes, fileoff_off);
                 }
@@ -677,7 +627,7 @@ fn shift_linkedit_offsets(
                 //   u32 lazy_bind_off, lazy_bind_size,
                 //   u32 export_off, export_size
                 if cmdsize >= 48 {
-                    shift_u32(bytes, cursor + 8);  // rebase_off
+                    shift_u32(bytes, cursor + 8); // rebase_off
                     shift_u32(bytes, cursor + 16); // bind_off
                     shift_u32(bytes, cursor + 24); // weak_bind_off
                     shift_u32(bytes, cursor + 32); // lazy_bind_off
@@ -699,7 +649,7 @@ fn shift_linkedit_offsets(
                 // symtab_command: u32 cmd, cmdsize, u32 symoff,
                 // nsyms, stroff, strsize.
                 if cmdsize >= 24 {
-                    shift_u32(bytes, cursor + 8);  // symoff
+                    shift_u32(bytes, cursor + 8); // symoff
                     shift_u32(bytes, cursor + 16); // stroff
                 }
             }
@@ -734,10 +684,7 @@ fn shift_linkedit_offsets(
 /// Patches `mach_header_64.ncmds` (+= deps.len()) and
 /// `sizeofcmds` (+= total dylib_command bytes), and consumes
 /// the same byte count of headerpad zeros after the LC list.
-fn inject_lc_load_dylibs(
-    bytes: &mut Vec<u8>,
-    deps: &[String],
-) -> Result<(), ContainerWriteError> {
+fn inject_lc_load_dylibs(bytes: &mut Vec<u8>, deps: &[String]) -> Result<(), ContainerWriteError> {
     if bytes.len() < 24 {
         return Err(ContainerWriteError::ObjectWrite(
             "Mach-O dep: input too short for mach_header_64".into(),
@@ -838,6 +785,7 @@ fn build_dylib_command(path: &str) -> Vec<u8> {
 /// the same `dylib_command` layout (cmd, cmdsize, name.offset,
 /// timestamp, current_version, compatibility_version, then the
 /// inline path string).
+#[allow(clippy::ptr_arg)] // Removes/inserts load-command bytes, so length mutation requires Vec.
 pub fn strip_lc_load_dylib(
     bytes: &mut Vec<u8>,
     path: &str,
@@ -876,8 +824,7 @@ pub fn strip_lc_load_dylib(
             // start). The path is a NUL-terminated string
             // starting at `cursor + name_off`.
             let name_off =
-                u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap())
-                    as usize;
+                u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap()) as usize;
             if name_off >= cmdsize {
                 cursor += cmdsize;
                 continue;
@@ -925,36 +872,6 @@ pub struct IntraTextAppend {
     /// Bytes to write. Must fit within the free region's
     /// remaining space.
     pub bytes: Vec<u8>,
-}
-
-/// Build a Mach-O byte stream that writes `appended.bytes`
-/// into a free region inside the existing `__TEXT` segment,
-/// applies any pending section-byte overrides, then re-signs
-/// the result ad-hoc via `codesign`. Crucially does NOT add
-/// a new `LC_SEGMENT_64` — App Store submissions reject
-/// dylibs / executables with more than one R-X segment, so
-/// this path is the iOS-compatible one.
-///
-/// Caller responsibilities:
-///
-/// - `appended.vaddr` and `appended.file_offset` must come
-///   from a successful
-///   [`MachOLayout::allocate_in_text`] call; otherwise the
-///   bytes may overlap existing section content.
-/// - `appended.bytes` is laid out at the given vmaddr — the
-///   caller's rewriter pipeline must have resolved
-///   PC-relative operands against that address.
-pub fn write_with_intra_text_append(
-    container: &Container,
-    appended: IntraTextAppend,
-    section_overrides: &[(usize, Vec<u8>)],
-) -> Result<Vec<u8>, ContainerWriteError> {
-    write_with_intra_text_append_opts(
-        container,
-        appended,
-        section_overrides,
-        &MachOWriteOptions::signed_default(),
-    )
 }
 
 /// Same as [`write_with_intra_text_append`] but with explicit
@@ -1196,9 +1113,11 @@ pub fn write_with_text_growth_opts(
     if let Some(info) = dyld_info {
         let (off, size) = info.rebase;
         if size > 0 {
-            let opcodes = raw.get(off as usize..(off + size) as usize).ok_or_else(|| {
-                ContainerWriteError::ObjectWrite("grow: rebase opcodes out of bounds".into())
-            })?;
+            let opcodes = raw
+                .get(off as usize..(off + size) as usize)
+                .ok_or_else(|| {
+                    ContainerWriteError::ObjectWrite("grow: rebase opcodes out of bounds".into())
+                })?;
             let locations = crate::container::macho_dyld_info::rebase_locations(opcodes)
                 .map_err(ContainerWriteError::ObjectWrite)?;
             crate::container::macho_dyld_info::shift_rebased_pointers(
@@ -1224,9 +1143,11 @@ pub fn write_with_text_growth_opts(
         } else {
             sec.file_offset
         } as usize;
-        let section = bytes.get_mut(start..start + sec.size as usize).ok_or_else(|| {
-            ContainerWriteError::ObjectWrite("grow: __unwind_info out of bounds".into())
-        })?;
+        let section = bytes
+            .get_mut(start..start + sec.size as usize)
+            .ok_or_else(|| {
+                ContainerWriteError::ObjectWrite("grow: __unwind_info out of bounds".into())
+            })?;
         crate::container::macho_unwind::shift_unwind_info(section, growth_point, delta)
             .map_err(|e| ContainerWriteError::ObjectWrite(format!("grow: {e}")))?;
     }
@@ -1240,10 +1161,17 @@ pub fn write_with_text_growth_opts(
     // of __LINKEDIT (grown) and repoint LC_DYLD_EXPORTS_TRIE. (`apply_growth...`
     // already shifted the LC's dataoff by delta; relocation overrides that.)
     let export_blob = match (layout.exports_trie, dyld_info) {
-        (Some(t), _) => Some((object::macho::LC_DYLD_EXPORTS_TRIE, 8, t.dataoff, t.datasize)),
+        (Some(t), _) => Some((
+            object::macho::LC_DYLD_EXPORTS_TRIE,
+            8,
+            t.dataoff,
+            t.datasize,
+        )),
         (None, Some(info)) => {
             let cmd = u32::from_le_bytes(
-                raw[info.command_offset..info.command_offset + 4].try_into().unwrap(),
+                raw[info.command_offset..info.command_offset + 4]
+                    .try_into()
+                    .unwrap(),
             );
             Some((
                 cmd,
@@ -1388,7 +1316,8 @@ fn canonicalize_linkedit(bytes: &mut Vec<u8>) -> Result<(), ContainerWriteError>
             return Ok(());
         }
         let cmd = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap());
-        let cmdsize = u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
+        let cmdsize =
+            u32::from_le_bytes(bytes[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
         if cmdsize < 8 || cursor + cmdsize > lc_end {
             return Ok(());
         }
@@ -1405,9 +1334,9 @@ fn canonicalize_linkedit(bytes: &mut Vec<u8>) -> Result<(), ContainerWriteError>
             macho::LC_SYMTAB => sym_lc = Some(cursor),
             macho::LC_DYSYMTAB => dys_lc = Some(cursor),
             // Shapes we don't model — leave the image untouched.
-            macho::LC_DYLD_INFO
-            | macho::LC_DYLD_INFO_ONLY
-            | macho::LC_SEGMENT_SPLIT_INFO => return Ok(()),
+            macho::LC_DYLD_INFO | macho::LC_DYLD_INFO_ONLY | macho::LC_SEGMENT_SPLIT_INFO => {
+                return Ok(())
+            }
             macho::LC_CODE_SIGNATURE => {
                 // A live code signature must be the last __LINKEDIT blob; the
                 // grow strips it before relocation, so a non-zero one here means
@@ -1495,14 +1424,14 @@ fn canonicalize_linkedit(bytes: &mut Vec<u8>) -> Result<(), ContainerWriteError>
     let mut new_le: Vec<u8> = Vec::new();
     let mut patches: Vec<(usize, usize, u32)> = Vec::new();
     for (lc, field, data) in &blobs {
-        while new_le.len() % 8 != 0 {
+        while !new_le.len().is_multiple_of(8) {
             new_le.push(0);
         }
         let new_off = le_fileoff + new_le.len();
         new_le.extend_from_slice(data);
         patches.push((*lc, *field, new_off as u32));
     }
-    while new_le.len() % 8 != 0 {
+    while !new_le.len().is_multiple_of(8) {
         new_le.push(0);
     }
 
@@ -1571,7 +1500,12 @@ mod canonicalize_tests {
         // Blobs laid out NON-canonically in the file:
         //   export-trie @0x100 (8B, 0xEE), nlist @0x108 (16B, 0x11),
         //   strtab @0x118 (8B, 0x77), chained-fixups @0x120 (8B, 0xCC).
-        for (off, len, fill) in [(0x100, 8, 0xEE), (0x108, 16, 0x11), (0x118, 8, 0x77), (0x120, 8, 0xCC)] {
+        for (off, len, fill) in [
+            (0x100, 8, 0xEE),
+            (0x108, 16, 0x11),
+            (0x118, 8, 0x77),
+            (0x120, 8, 0xCC),
+        ] {
             for x in &mut b[off..off + len] {
                 *x = fill;
             }
@@ -1610,19 +1544,41 @@ mod canonicalize_tests {
         let stroff = r32(&b, sym + 16) as usize;
 
         // Canonical: fixups + export-trie precede the symtab tables.
-        assert!(cf_off < symoff && cf_off < stroff, "chained-fixups before symtab");
-        assert!(et_off < symoff && et_off < stroff, "export-trie before symtab");
+        assert!(
+            cf_off < symoff && cf_off < stroff,
+            "chained-fixups before symtab"
+        );
+        assert!(
+            et_off < symoff && et_off < stroff,
+            "export-trie before symtab"
+        );
         assert_eq!(cf_off, LE, "chained-fixups is now first in __LINKEDIT");
 
         // Every blob's bytes survived the move at its new offset.
-        assert!(b[cf_off..cf_off + 8].iter().all(|&x| x == 0xCC), "chained-fixups bytes intact");
-        assert!(b[et_off..et_off + 8].iter().all(|&x| x == 0xEE), "export-trie bytes intact");
-        assert!(b[symoff..symoff + 16].iter().all(|&x| x == 0x11), "nlist bytes intact");
-        assert!(b[stroff..stroff + 8].iter().all(|&x| x == 0x77), "strtab bytes intact");
+        assert!(
+            b[cf_off..cf_off + 8].iter().all(|&x| x == 0xCC),
+            "chained-fixups bytes intact"
+        );
+        assert!(
+            b[et_off..et_off + 8].iter().all(|&x| x == 0xEE),
+            "export-trie bytes intact"
+        );
+        assert!(
+            b[symoff..symoff + 16].iter().all(|&x| x == 0x11),
+            "nlist bytes intact"
+        );
+        assert!(
+            b[stroff..stroff + 8].iter().all(|&x| x == 0x77),
+            "strtab bytes intact"
+        );
 
         // __LINKEDIT filesize recomputed to cover the tightly-packed blobs.
         let filesize = u64::from_le_bytes(b[seg + 48..seg + 56].try_into().unwrap());
-        assert_eq!(filesize, (stroff + 8 - LE) as u64, "filesize covers all blobs");
+        assert_eq!(
+            filesize,
+            (stroff + 8 - LE) as u64,
+            "filesize covers all blobs"
+        );
     }
 
     /// A tight, already-canonical image keeps its blob offsets (idempotent) and
@@ -1685,7 +1641,7 @@ mod canonicalize_tests {
 /// Every `__LINKEDIT` sub-table offset (which lives past `growth_point`)
 /// also shifts by `delta`.
 fn apply_growth_to_load_commands(
-    bytes: &mut [u8],
+    bytes: &mut Vec<u8>,
     layout: &crate::container::macho_image::MachOLayout,
     growth_point: u64,
     delta: u64,
@@ -1694,13 +1650,13 @@ fn apply_growth_to_load_commands(
 
     // Add `delta` to a non-zero little-endian field. Zero means "no
     // data" (e.g. a zerofill section's file offset), so it's left alone.
-    let add_u64 = |bytes: &mut [u8], off: usize| {
+    let add_u64 = |bytes: &mut Vec<u8>, off: usize| {
         let v = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
         if v != 0 {
             bytes[off..off + 8].copy_from_slice(&(v + delta).to_le_bytes());
         }
     };
-    let add_u32 = |bytes: &mut [u8], off: usize| {
+    let add_u32 = |bytes: &mut Vec<u8>, off: usize| {
         let v = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         if v != 0 {
             bytes[off..off + 4].copy_from_slice(&((v as u64 + delta) as u32).to_le_bytes());
@@ -1889,25 +1845,19 @@ fn extend_exports_in_place(
     // LC_DYSYMTAB in the input. (We don't yet support
     // LC_DYLD_INFO_ONLY-style export-tries; those live in a
     // different place but the same shape.)
-    let exports_trie_orig = layout
-        .exports_trie
-        .ok_or_else(|| {
-            ContainerWriteError::ObjectWrite(
-                "Mach-O export: input has no LC_DYLD_EXPORTS_TRIE; \
+    let exports_trie_orig = layout.exports_trie.ok_or_else(|| {
+        ContainerWriteError::ObjectWrite(
+            "Mach-O export: input has no LC_DYLD_EXPORTS_TRIE; \
                  LC_DYLD_INFO_ONLY-style export tries aren't yet \
                  supported"
-                    .into(),
-            )
-        })?;
-    let symtab_orig = layout.symtab.ok_or_else(|| {
-        ContainerWriteError::ObjectWrite(
-            "Mach-O export: input has no LC_SYMTAB".into(),
+                .into(),
         )
     })?;
+    let symtab_orig = layout.symtab.ok_or_else(|| {
+        ContainerWriteError::ObjectWrite("Mach-O export: input has no LC_SYMTAB".into())
+    })?;
     let dysymtab_orig = layout.dysymtab.ok_or_else(|| {
-        ContainerWriteError::ObjectWrite(
-            "Mach-O export: input has no LC_DYSYMTAB".into(),
-        )
+        ContainerWriteError::ObjectWrite("Mach-O export: input has no LC_DYSYMTAB".into())
     })?;
 
     // Read the existing trie + symtab + strtab from their
@@ -2128,11 +2078,13 @@ fn extend_linkedit_segment(
         }
         if cmd == macho::LC_SEGMENT_64 && cmdsize >= 24 {
             let segname = &bytes[cursor + 8..cursor + 24];
-            let end = segname.iter().position(|&b| b == 0).unwrap_or(segname.len());
+            let end = segname
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(segname.len());
             if std::str::from_utf8(&segname[..end]).unwrap_or("") == "__LINKEDIT" {
-                let fileoff = u64::from_le_bytes(
-                    bytes[cursor + 40..cursor + 48].try_into().unwrap(),
-                );
+                let fileoff =
+                    u64::from_le_bytes(bytes[cursor + 40..cursor + 48].try_into().unwrap());
                 // Set filesize/vmsize to cover exactly [fileoff, new_file_end).
                 // The sole caller only ever grows (append), so this is
                 // behaviour-preserving there; it also lets the grow's trie
@@ -2181,6 +2133,7 @@ fn strip_trailing_code_signature(bytes: &mut Vec<u8>) -> Result<(), ContainerWri
 /// `field_off` is where the blob's `(u32 off, u32 size)` pair sits inside
 /// its load command: 8 for `linkedit_data_command`s,
 /// [`macho_dyld_info::EXPORT_FIELD_OFFSET`] for the `LC_DYLD_INFO` export trie.
+#[allow(clippy::too_many_arguments)] // Byte-writer plumbing; a writer-input struct is part of the commit-backend refactor.
 fn place_or_relocate_linkedit_blob(
     bytes: &mut Vec<u8>,
     load_commands_offset: u64,
@@ -2199,7 +2152,7 @@ fn place_or_relocate_linkedit_blob(
         }
     } else {
         strip_trailing_code_signature(bytes)?;
-        while bytes.len() % 8 != 0 {
+        while !bytes.len().is_multiple_of(8) {
             bytes.push(0);
         }
         let new_off = bytes.len() as u64;
@@ -2214,10 +2167,7 @@ fn place_or_relocate_linkedit_blob(
 /// Find a load command by `cmd` ID and return its offset in
 /// the byte buffer (byte position of the start of the
 /// load_command struct).
-fn find_load_command(
-    bytes: &[u8],
-    cmd_id: u32,
-) -> Result<Option<usize>, ContainerWriteError> {
+fn find_load_command(bytes: &[u8], cmd_id: u32) -> Result<Option<usize>, ContainerWriteError> {
     if bytes.len() < 32 {
         return Err(ContainerWriteError::ObjectWrite(
             "Mach-O export: input too short".into(),
@@ -2292,12 +2242,10 @@ fn strip_load_command(bytes: &mut Vec<u8>, cmd: u32) -> Result<u64, ContainerWri
             // back the same number of zero bytes at the new
             // lc_end — they become extra headerpad.
             let new_lc_end = lc_end - cmdsize;
-            bytes.splice(new_lc_end..new_lc_end, std::iter::repeat(0u8).take(cmdsize));
+            bytes.splice(new_lc_end..new_lc_end, std::iter::repeat_n(0u8, cmdsize));
             // Update ncmds / sizeofcmds.
             bytes[16..20].copy_from_slice(&(ncmds - 1).to_le_bytes());
-            bytes[20..24].copy_from_slice(
-                &((sizeofcmds - cmdsize) as u32).to_le_bytes(),
-            );
+            bytes[20..24].copy_from_slice(&((sizeofcmds - cmdsize) as u32).to_le_bytes());
             return Ok(cmdsize as u64);
         }
         cursor += cmdsize;
@@ -2346,8 +2294,7 @@ fn find_segment_lc_offset(
             "Mach-O writer: input too short for mach_header_64 sizeofcmds".into(),
         ));
     }
-    let sizeofcmds =
-        u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+    let sizeofcmds = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
     let lc_end = lc_start + sizeofcmds;
 
     let mut cursor = lc_start;
@@ -2454,7 +2401,7 @@ mod headerpad_tests {
     fn reserves_codesign_lc_and_rejects_tight_headerpad() {
         assert_eq!(choose_append_lc_size(32, 48, 0), None);
         // Sanity: without the reservation it would (wrongly) have fit.
-        assert!(32 + 48 >= SEGMENT_LC_SIZE_NO_SECTION);
+        const { assert!(32 + 48 >= SEGMENT_LC_SIZE_NO_SECTION) };
     }
 
     #[test]
@@ -2534,8 +2481,7 @@ fn build_segment_command_64(
     out.extend_from_slice(&(cmdsize as u32).to_le_bytes());
     let mut name_field = [0u8; 16];
     let bytes_seg = segname.as_bytes();
-    name_field[..bytes_seg.len().min(16)]
-        .copy_from_slice(&bytes_seg[..bytes_seg.len().min(16)]);
+    name_field[..bytes_seg.len().min(16)].copy_from_slice(&bytes_seg[..bytes_seg.len().min(16)]);
     out.extend_from_slice(&name_field);
     out.extend_from_slice(&appended.vaddr.to_le_bytes());
     out.extend_from_slice(&seg_size.to_le_bytes()); // vmsize (page-aligned)
@@ -2560,8 +2506,8 @@ fn build_segment_command_64(
         out.extend_from_slice(&2u32.to_le_bytes()); // align 2^2 = 4
         out.extend_from_slice(&0u32.to_le_bytes()); // reloff
         out.extend_from_slice(&0u32.to_le_bytes()); // nreloc
-        // S_REGULAR section type with S_ATTR_SOME_INSTRUCTIONS so
-        // disassemblers know this region holds code.
+                                                    // S_REGULAR section type with S_ATTR_SOME_INSTRUCTIONS so
+                                                    // disassemblers know this region holds code.
         out.extend_from_slice(&macho::S_ATTR_SOME_INSTRUCTIONS.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // reserved1
         out.extend_from_slice(&0u32.to_le_bytes()); // reserved2

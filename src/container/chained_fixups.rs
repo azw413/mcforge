@@ -100,10 +100,7 @@ impl PointerFormat {
     pub fn stride(self) -> u32 {
         match self {
             Self::Ptr64 | Self::Ptr64Offset => 4,
-            Self::Arm64e
-            | Self::Arm64eKernel
-            | Self::Arm64eUserland
-            | Self::Arm64eUserland24 => 8,
+            Self::Arm64e | Self::Arm64eKernel | Self::Arm64eUserland | Self::Arm64eUserland24 => 8,
         }
     }
 
@@ -112,10 +109,7 @@ impl PointerFormat {
     pub fn next_bits(self) -> u32 {
         match self {
             Self::Ptr64 | Self::Ptr64Offset => 12,
-            Self::Arm64e
-            | Self::Arm64eKernel
-            | Self::Arm64eUserland
-            | Self::Arm64eUserland24 => 11,
+            Self::Arm64e | Self::Arm64eKernel | Self::Arm64eUserland | Self::Arm64eUserland24 => 11,
         }
     }
 
@@ -444,8 +438,7 @@ impl ChainedFixups {
                 "starts_in_image header".into(),
             ));
         }
-        let seg_count =
-            u32_le(&bytes[starts_in_image_abs..starts_in_image_abs + 4]) as usize;
+        let seg_count = u32_le(&bytes[starts_in_image_abs..starts_in_image_abs + 4]) as usize;
         let seg_offsets_base = starts_in_image_abs + 4;
         if seg_offsets_base + seg_count * 4 > end {
             return Err(ChainedFixupsError::Truncated(
@@ -458,9 +451,9 @@ impl ChainedFixups {
         let mut segments: Vec<SegmentFixups> = Vec::new();
         let mut chosen_pointer_format: Option<PointerFormat> = None;
         for seg_idx in 0..seg_count {
-            let off_field = u32_le(
-                &bytes[seg_offsets_base + seg_idx * 4..seg_offsets_base + seg_idx * 4 + 4],
-            ) as usize;
+            let off_field =
+                u32_le(&bytes[seg_offsets_base + seg_idx * 4..seg_offsets_base + seg_idx * 4 + 4])
+                    as usize;
             if off_field == 0 {
                 continue;
             }
@@ -661,9 +654,8 @@ fn walk_one_segment(
 
     let mut out = Vec::new();
     for page_idx in 0..page_count {
-        let page_start = u16_le(
-            &bytes[page_start_base + page_idx * 2..page_start_base + page_idx * 2 + 2],
-        );
+        let page_start =
+            u16_le(&bytes[page_start_base + page_idx * 2..page_start_base + page_idx * 2 + 2]);
         if page_start == DYLD_CHAINED_PTR_START_NONE {
             continue;
         }
@@ -671,9 +663,7 @@ fn walk_one_segment(
         loop {
             let chain_vaddr = seg.vmaddr + off_in_seg;
             let chain_file_off = seg.fileoff + off_in_seg;
-            if chain_file_off + 8 > seg_end_file_off
-                || chain_file_off as usize + 8 > bytes.len()
-            {
+            if chain_file_off + 8 > seg_end_file_off || chain_file_off as usize + 8 > bytes.len() {
                 break;
             }
             let raw = u64_le(&bytes[chain_file_off as usize..chain_file_off as usize + 8]);
@@ -748,8 +738,7 @@ fn decode_imports(
                 let lib_ordinal = sign_extend_16(raw & 0xffff);
                 let weak = (raw >> 16) & 1 != 0;
                 let name_offset = u32_le(&bytes[e + 4..e + 8]) as usize;
-                let addend =
-                    i64::from_le_bytes(bytes[e + 8..e + 16].try_into().unwrap());
+                let addend = i64::from_le_bytes(bytes[e + 8..e + 16].try_into().unwrap());
                 (lib_ordinal, weak, name_offset, addend)
             }
             _ => unreachable!(),
@@ -881,12 +870,13 @@ impl ChainedFixups {
         // 1. Validate every fixup's alignment + segment
         //    membership + bind import index.
         for sf in &self.segments {
-            let seg = segments
-                .get(sf.segment_index)
-                .ok_or_else(|| ChainedFixupsError::FixupOutsideSegment {
-                    vaddr: 0,
-                    segment_index: sf.segment_index,
-                })?;
+            let seg =
+                segments
+                    .get(sf.segment_index)
+                    .ok_or(ChainedFixupsError::FixupOutsideSegment {
+                        vaddr: 0,
+                        segment_index: sf.segment_index,
+                    })?;
             let stride = self.pointer_format.stride() as u64;
             for fx in &sf.fixups {
                 if fx.vaddr % stride != 0 {
@@ -917,7 +907,10 @@ impl ChainedFixups {
         //    symbol pool byte-for-byte. Otherwise repack into
         //    a fresh pool, possibly promoting to ADDEND64.
         let (imports_format, imports_blob) = if self.unchanged_imports() {
-            (self.on_disk_imports_format, self.original_imports_bytes.clone())
+            (
+                self.on_disk_imports_format,
+                self.original_imports_bytes.clone(),
+            )
         } else {
             build_imports_blob(&self.imports, self.on_disk_imports_format)?
         };
@@ -987,14 +980,14 @@ impl ChainedFixups {
         out[16..20].copy_from_slice(&(imports_count as u32).to_le_bytes());
         out[20..24].copy_from_slice(&imports_format.to_le_bytes());
         out[24..28].copy_from_slice(&0u32.to_le_bytes()); // symbols_format = uncompressed
-        // bytes 28..32 reserved.
+                                                          // bytes 28..32 reserved.
 
         // starts_in_image.
         let sii = starts_in_image_off as usize;
         out[sii..sii + 4].copy_from_slice(&(seg_count as u32).to_le_bytes());
-        for idx in 0..seg_count {
+        for (idx, segment_offset) in starts_in_seg_offsets.iter().enumerate() {
             let off = sii + 4 + idx * 4;
-            out[off..off + 4].copy_from_slice(&starts_in_seg_offsets[idx].to_le_bytes());
+            out[off..off + 4].copy_from_slice(&segment_offset.to_le_bytes());
         }
 
         // starts_in_segment payloads.
@@ -1055,12 +1048,13 @@ impl ChainedFixups {
     ) -> Result<Vec<(u64, [u8; 8])>, ChainedFixupsError> {
         let mut out = Vec::new();
         for sf in &self.segments {
-            let seg = segments
-                .get(sf.segment_index)
-                .ok_or_else(|| ChainedFixupsError::FixupOutsideSegment {
-                    vaddr: 0,
-                    segment_index: sf.segment_index,
-                })?;
+            let seg =
+                segments
+                    .get(sf.segment_index)
+                    .ok_or(ChainedFixupsError::FixupOutsideSegment {
+                        vaddr: 0,
+                        segment_index: sf.segment_index,
+                    })?;
             let mut fixups = sf.fixups.clone();
             fixups.sort_by_key(|f| f.vaddr);
             fixups.dedup_by_key(|f| f.vaddr);
@@ -1084,12 +1078,7 @@ impl ChainedFixups {
                         0
                     };
                     let next_units = next_delta_bytes / self.pointer_format.stride() as u64;
-                    let raw = encode_one(
-                        fx,
-                        self.pointer_format,
-                        next_units as u32,
-                        seg.vmaddr,
-                    )?;
+                    let raw = encode_one(fx, self.pointer_format, next_units as u32, seg.vmaddr)?;
                     let file_off = seg.fileoff + (fx.vaddr - seg.vmaddr);
                     out.push((file_off, raw.to_le_bytes()));
                 }
@@ -1134,7 +1123,9 @@ fn build_imports_blob(
     let max_name_offset_short = (1u64 << 23) - 1;
     let need_promote_to_addend = imports.iter().any(|i| i.addend != 0);
     let need_long_name_offset = symbols_pool.len() as u64 > max_name_offset_short;
-    let want_lib_ordinal_16 = imports.iter().any(|i| i.lib_ordinal < -128 || i.lib_ordinal > 127);
+    let want_lib_ordinal_16 = imports
+        .iter()
+        .any(|i| i.lib_ordinal < -128 || i.lib_ordinal > 127);
 
     let mut format = requested_format;
     if format == DYLD_CHAINED_IMPORT && need_promote_to_addend {
@@ -1176,7 +1167,7 @@ fn build_imports_blob(
                         max: max_name_offset_short,
                     });
                 }
-                let ord = (imp.lib_ordinal as i32 as u32) & 0xff;
+                let ord = (imp.lib_ordinal as u32) & 0xff;
                 let weak = if imp.weak { 1u32 } else { 0 };
                 let packed = ord | (weak << 8) | ((name_off & 0x007f_ffff) << 9);
                 blob[e..e + 4].copy_from_slice(&packed.to_le_bytes());
@@ -1188,14 +1179,14 @@ fn build_imports_blob(
                         max: max_name_offset_short,
                     });
                 }
-                let ord = (imp.lib_ordinal as i32 as u32) & 0xff;
+                let ord = (imp.lib_ordinal as u32) & 0xff;
                 let weak = if imp.weak { 1u32 } else { 0 };
                 let packed = ord | (weak << 8) | ((name_off & 0x007f_ffff) << 9);
                 blob[e..e + 4].copy_from_slice(&packed.to_le_bytes());
                 blob[e + 4..e + 8].copy_from_slice(&(imp.addend as i32).to_le_bytes());
             }
             DYLD_CHAINED_IMPORT_ADDEND64 => {
-                let ord = (imp.lib_ordinal as i32 as u32) & 0xffff;
+                let ord = (imp.lib_ordinal as u32) & 0xffff;
                 let weak = if imp.weak { 1u32 } else { 0 };
                 let packed = ord | (weak << 16);
                 blob[e..e + 4].copy_from_slice(&packed.to_le_bytes());
@@ -1322,7 +1313,7 @@ fn build_starts_in_segment(
 
     // page_count must cover the whole segment so dyld knows
     // every page is accounted for. Round vmsize up.
-    let page_count = ((seg.vmsize + page_size - 1) / page_size) as usize;
+    let page_count = seg.vmsize.div_ceil(page_size) as usize;
     let mut page_starts = vec![DYLD_CHAINED_PTR_START_NONE; page_count];
 
     // Group fixups by page; record first-fixup offset within
@@ -1337,12 +1328,13 @@ fn build_starts_in_segment(
                 stride: stride as u32,
             });
         }
-        let page_off = fx.vaddr.checked_sub(seg.vmaddr).ok_or_else(|| {
-            ChainedFixupsError::FixupOutsideSegment {
-                vaddr: fx.vaddr,
-                segment_index: sf.segment_index,
-            }
-        })?;
+        let page_off =
+            fx.vaddr
+                .checked_sub(seg.vmaddr)
+                .ok_or(ChainedFixupsError::FixupOutsideSegment {
+                    vaddr: fx.vaddr,
+                    segment_index: sf.segment_index,
+                })?;
         let page_idx = (page_off / page_size) as usize;
         by_page.entry(page_idx).or_default().push(fx.vaddr);
     }
@@ -1420,7 +1412,9 @@ fn encode_one(
                     let stored = match pointer_format {
                         PointerFormat::Arm64eUserland
                         | PointerFormat::Arm64eUserland24
-                        | PointerFormat::Arm64eKernel => target_vaddr.saturating_sub(seg_vmaddr_base),
+                        | PointerFormat::Arm64eKernel => {
+                            target_vaddr.saturating_sub(seg_vmaddr_base)
+                        }
                         _ => *target_vaddr,
                     };
                     word |= stored & 0x0000_000f_ffff_ffff;
@@ -1437,8 +1431,8 @@ fn encode_one(
                     };
                     word |= (*import_index as u64) & ordinal_mask;
                     // 19-bit signed addend
-                    let a = *addend as i64;
-                    if a < -(1 << 18) || a >= (1 << 18) {
+                    let a = *addend;
+                    if !(-(1 << 18)..(1 << 18)).contains(&a) {
                         return Err(ChainedFixupsError::AddendOverflow {
                             import_index: *import_index,
                             addend: a,
@@ -1530,8 +1524,7 @@ mod tests {
         // _objc_msgSend should be present.
         assert!(
             cf.imports.iter().any(|i| {
-                i.symbol.contains("OBJC_CLASS_$_NSObject")
-                    || i.symbol.contains("_objc_msgSend")
+                i.symbol.contains("OBJC_CLASS_$_NSObject") || i.symbol.contains("_objc_msgSend")
             }),
             "no ObjC bind in imports: {:?}",
             cf.imports.iter().map(|i| &i.symbol).collect::<Vec<_>>(),
@@ -1547,8 +1540,8 @@ mod tests {
         // The semantic view's to_map() should agree with the
         // legacy build_chained_fixup_map() entry by entry.
         let new_map = cf.to_map();
-        let legacy = crate::container::macho_objc::build_chained_fixup_map(&img)
-            .expect("legacy parser ok");
+        let legacy =
+            crate::container::macho_objc::build_chained_fixup_map(&img).expect("legacy parser ok");
         assert_eq!(
             new_map.len(),
             legacy.len(),
@@ -1567,7 +1560,9 @@ mod tests {
                 ) => assert_eq!(a, b, "rebase target at {vaddr:#x}"),
                 (
                     ResolvedTarget::Bind { symbol_name: a, .. },
-                    crate::container::macho_objc::ChainedFixupTarget::Bind { symbol_name: b, .. },
+                    crate::container::macho_objc::ChainedFixupTarget::Bind {
+                        symbol_name: b, ..
+                    },
                 ) => assert_eq!(a, b, "bind symbol at {vaddr:#x}"),
                 _ => panic!(
                     "kind mismatch at {vaddr:#x}: new={:?} legacy={:?}",

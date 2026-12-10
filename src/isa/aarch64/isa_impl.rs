@@ -5,13 +5,14 @@ use super::{
     DecodedOperand, EncodeError, InstructionTemplate, Register,
 };
 use crate::container::{Container, RelocationKind, SectionId};
-use crate::isa::{
-    FusionRelocationInfo, Isa, IsaEncodeOutput, MacroEmitError, MacroEmittedRelocation, PcRelKind,
-};
-use crate::mc::BasicBlockId;
-use crate::rewrite::ir::{
+use crate::isa::ir::{
     MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, Target,
 };
+use crate::isa::{
+    FusionRelocationInfo, Isa, IsaEncodeOutput, MacroEmitError, MacroEmittedRelocation, PcRelKind,
+    PcRelOperandError, RewriteBackend, WidenedPcRelDataError,
+};
+use crate::mc::BasicBlockId;
 use std::collections::HashMap;
 
 /// Marker type implementing [`Isa`] for AArch64.
@@ -41,7 +42,6 @@ impl Isa for Aarch64Isa {
     fn runs_on(architecture: crate::container::Architecture) -> bool {
         architecture == crate::container::Architecture::Aarch64
     }
-
 
     fn decoded_address(insn: &Self::DecodedInstruction) -> u64 {
         insn.address
@@ -76,10 +76,13 @@ impl Isa for Aarch64Isa {
         }
     }
 
-    fn make_pcrel_operand(kind: PcRelKind, address: u64) -> Self::Operand {
+    fn make_pcrel_operand(
+        kind: PcRelKind,
+        address: u64,
+    ) -> Result<Self::Operand, PcRelOperandError> {
         match kind {
-            PcRelKind::Branch => DecodedOperand::BranchTarget(address),
-            PcRelKind::Page => DecodedOperand::PageTarget(address),
+            PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
+            PcRelKind::Page => Ok(DecodedOperand::PageTarget(address)),
         }
     }
 
@@ -121,8 +124,8 @@ impl Isa for Aarch64Isa {
         here: u64,
         far_target: u64,
     ) -> Result<IsaEncodeOutput, Self::EncodeError> {
-        let inverted = invert_conditional_branch(mnemonic)
-            .expect("widening called on non-conditional branch");
+        let inverted =
+            invert_conditional_branch(mnemonic).expect("widening called on non-conditional branch");
         let skip = here.wrapping_add(8);
         // Build the inverted-cond instruction targeting skip.
         let mut inv_operands: Vec<DecodedOperand> = operands_template
@@ -179,11 +182,10 @@ impl Isa for Aarch64Isa {
         operands_template: &[Self::Operand],
         here: u64,
         far_target: u64,
-    ) -> Result<IsaEncodeOutput, Self::EncodeError> {
-        assert!(
-            mnemonic == Aarch64Mnemonic::Adr,
-            "widened PC-relative data encoding only applies to adr"
-        );
+    ) -> Result<IsaEncodeOutput, WidenedPcRelDataError<Self::EncodeError>> {
+        if mnemonic != Aarch64Mnemonic::Adr {
+            return Err(WidenedPcRelDataError::UnsupportedMnemonic);
+        }
         // The original adr is `adr <Xd>, <target>` — the
         // destination register is operand 0. Reuse it verbatim
         // so the widened sequence writes the same register.
@@ -191,14 +193,15 @@ impl Isa for Aarch64Isa {
             .first()
             .filter(|o| matches!(o, DecodedOperand::Register(_)))
             .cloned()
-            .expect("adr operands_template missing destination register");
+            .ok_or(WidenedPcRelDataError::InvalidOperandTemplate)?;
         let page = far_target & !0xfff;
         let page_offset = (far_target & 0xfff) as i64;
         let adrp_word = encode_instruction(&InstructionTemplate {
             address: here,
             mnemonic: Aarch64Mnemonic::Adrp,
             operands: vec![register.clone(), DecodedOperand::PageTarget(page)],
-        })?;
+        })
+        .map_err(WidenedPcRelDataError::Encode)?;
         let add_word = encode_instruction(&InstructionTemplate {
             address: here.wrapping_add(4),
             mnemonic: Aarch64Mnemonic::Add,
@@ -207,26 +210,22 @@ impl Isa for Aarch64Isa {
                 register,
                 DecodedOperand::Immediate(page_offset),
             ],
-        })?;
+        })
+        .map_err(WidenedPcRelDataError::Encode)?;
         let mut bytes = Vec::with_capacity(8);
         bytes.extend_from_slice(&adrp_word.to_le_bytes());
         bytes.extend_from_slice(&add_word.to_le_bytes());
         Ok(IsaEncodeOutput { bytes })
     }
 
-    fn relocation_kind_for(
-        mnemonic: Self::Mnemonic,
-        kind: PcRelKind,
-    ) -> Option<RelocationKind> {
+    fn relocation_kind_for(mnemonic: Self::Mnemonic, kind: PcRelKind) -> Option<RelocationKind> {
         match kind {
             PcRelKind::Page => match mnemonic {
                 Aarch64Mnemonic::Adrp => Some(RelocationKind::AdrpPage21),
                 _ => None,
             },
             PcRelKind::Branch => match mnemonic {
-                Aarch64Mnemonic::B | Aarch64Mnemonic::Bl => {
-                    Some(RelocationKind::Branch26)
-                }
+                Aarch64Mnemonic::B | Aarch64Mnemonic::Bl => Some(RelocationKind::Branch26),
                 Aarch64Mnemonic::Beq
                 | Aarch64Mnemonic::Bne
                 | Aarch64Mnemonic::Bcs
@@ -271,6 +270,11 @@ impl Isa for Aarch64Isa {
         )
     }
 
+    // instruction_source_size + macro_source_size: defaults
+    // are correct for AArch64 (4 bytes per instruction).
+}
+
+impl RewriteBackend for Aarch64Isa {
     fn fuse_macros(
         instructions: Vec<RewriteInstruction<Self>>,
         block_at_address: &HashMap<u64, BasicBlockId>,
@@ -299,12 +303,9 @@ impl Isa for Aarch64Isa {
             relocations,
         )
     }
-
-    // instruction_source_size + macro_source_size: defaults
-    // are correct for AArch64 (4 bytes per instruction).
 }
 
-// Suppress unused-import lint for crate::rewrite::ir types
+// Suppress unused-import lint for crate::isa::ir types
 // the trait impl re-exports indirectly.
 #[allow(dead_code)]
 fn _phantom_use(
@@ -313,4 +314,23 @@ fn _phantom_use(
     _t: Target,
     _m: MacroOp<Aarch64Isa>,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widened_pcrel_data_rejects_wrong_mnemonic_without_panicking() {
+        let err = Aarch64Isa::encode_widened_pcrel_data(Aarch64Mnemonic::Add, &[], 0x1000, 0x2000)
+            .expect_err("only adr widens to adrp+add");
+        assert!(matches!(err, WidenedPcRelDataError::UnsupportedMnemonic));
+    }
+
+    #[test]
+    fn widened_pcrel_data_rejects_missing_register_template_without_panicking() {
+        let err = Aarch64Isa::encode_widened_pcrel_data(Aarch64Mnemonic::Adr, &[], 0x1000, 0x2000)
+            .expect_err("the widened sequence needs the original destination register");
+        assert!(matches!(err, WidenedPcRelDataError::InvalidOperandTemplate));
+    }
 }

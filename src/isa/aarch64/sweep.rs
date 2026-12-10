@@ -69,7 +69,7 @@ pub fn disassemble_bytes(
     base_address: u64,
     bytes: &[u8],
 ) -> Result<Vec<DecodedInstruction>, DisassembleError> {
-    if bytes.len() % INSTRUCTION_BYTES != 0 {
+    if !bytes.len().is_multiple_of(INSTRUCTION_BYTES) {
         return Err(DisassembleError::UnalignedLength {
             length: bytes.len(),
         });
@@ -110,11 +110,16 @@ pub fn disassemble_bytes(
 /// `(address, word)` (leave it native / verbatim). The original `word` is
 /// returned (and retained on the placeholder) so callers can diagnose what was
 /// skipped.
+/// Instructions plus the undecodable `(address, word)` placeholders encountered
+/// during a tolerant sweep.
+pub type TolerantDisassembly = (Vec<DecodedInstruction>, Vec<(u64, Word)>);
+
+/// Tolerant variant of [`disassemble_bytes`].
 pub fn disassemble_bytes_tolerant(
     base_address: u64,
     bytes: &[u8],
-) -> Result<(Vec<DecodedInstruction>, Vec<(u64, Word)>), DisassembleError> {
-    if bytes.len() % INSTRUCTION_BYTES != 0 {
+) -> Result<TolerantDisassembly, DisassembleError> {
+    if !bytes.len().is_multiple_of(INSTRUCTION_BYTES) {
         return Err(DisassembleError::UnalignedLength {
             length: bytes.len(),
         });

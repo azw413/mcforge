@@ -88,13 +88,12 @@ fn main() -> ExitCode {
     // final ctor only.
     let user_body_id = editor
         .binary
-        .add_initialiser(
-            "greet_appended_init",
-            body,
-            InitialiserPosition::First,
-        )
+        .add_initialiser("greet_appended_init", body, InitialiserPosition::First)
         .expect("add_initialiser");
-    println!("added user body greet_appended_init__body as SymbolId({})", user_body_id.0);
+    println!(
+        "added user body greet_appended_init__body as SymbolId({})",
+        user_body_id.0
+    );
 
     let rewritten = editor.commit_to_bytes().expect("commit_to_bytes");
     let out_path = PathBuf::from("/tmp/libgreet_with_init.so");

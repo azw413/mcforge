@@ -330,11 +330,7 @@ impl MachOLayout {
     /// `align_to`) inside `__TEXT`'s free regions. Returns
     /// the chosen `(vaddr, file_offset)`, or `None` if no
     /// single region is large enough.
-    pub fn allocate_in_text(
-        &self,
-        bytes_needed: u64,
-        align_to: u64,
-    ) -> Option<(u64, u64)> {
+    pub fn allocate_in_text(&self, bytes_needed: u64, align_to: u64) -> Option<(u64, u64)> {
         let regions = self.text_free_regions();
         // Best-fit: pick the smallest region that has enough
         // post-alignment room.
@@ -410,11 +406,13 @@ pub struct MachOSection {
     ///   - `S_SYMBOL_STUBS` / `S_LAZY_SYMBOL_POINTERS` /
     ///     `S_NON_LAZY_SYMBOL_POINTERS`: index into the indirect
     ///     symbol table for the section's first entry.
+    ///
     /// Captured so the stub-address → SymbolId map can be built
     /// without re-parsing the file.
     pub reserved1: u32,
     /// `section_64.reserved2`. Type-dependent:
     ///   - `S_SYMBOL_STUBS`: stub size in bytes (12 for arm64).
+    ///
     /// Captured to walk `__stubs` in strides without hard-coding
     /// per-arch sizes.
     pub reserved2: u32,
@@ -525,12 +523,12 @@ impl MachOLayout {
                             "Mach-O image: LC_DYLD_EXPORTS_TRIE cmdsize < 16".into(),
                         ));
                     }
-                    let dataoff = u32::from_le_bytes(
-                        bytes[cursor + 8..cursor + 12].try_into().unwrap(),
-                    ) as u64;
-                    let datasize = u32::from_le_bytes(
-                        bytes[cursor + 12..cursor + 16].try_into().unwrap(),
-                    ) as u64;
+                    let dataoff =
+                        u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap())
+                            as u64;
+                    let datasize =
+                        u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().unwrap())
+                            as u64;
                     exports_trie = Some(MachOLinkeditData { dataoff, datasize });
                 }
                 macho::LC_SYMTAB => {
@@ -541,18 +539,16 @@ impl MachOLayout {
                             "Mach-O image: LC_SYMTAB cmdsize < 24".into(),
                         ));
                     }
-                    let symoff = u32::from_le_bytes(
-                        bytes[cursor + 8..cursor + 12].try_into().unwrap(),
-                    ) as u64;
-                    let nsyms = u32::from_le_bytes(
-                        bytes[cursor + 12..cursor + 16].try_into().unwrap(),
-                    );
-                    let stroff = u32::from_le_bytes(
-                        bytes[cursor + 16..cursor + 20].try_into().unwrap(),
-                    ) as u64;
-                    let strsize = u32::from_le_bytes(
-                        bytes[cursor + 20..cursor + 24].try_into().unwrap(),
-                    );
+                    let symoff =
+                        u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap())
+                            as u64;
+                    let nsyms =
+                        u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().unwrap());
+                    let stroff =
+                        u32::from_le_bytes(bytes[cursor + 16..cursor + 20].try_into().unwrap())
+                            as u64;
+                    let strsize =
+                        u32::from_le_bytes(bytes[cursor + 20..cursor + 24].try_into().unwrap());
                     symtab = Some(MachOSymtab {
                         symoff,
                         nsyms,
@@ -566,33 +562,25 @@ impl MachOLayout {
                             "Mach-O image: LC_DYSYMTAB cmdsize < 80".into(),
                         ));
                     }
-                    let ilocalsym = u32::from_le_bytes(
-                        bytes[cursor + 8..cursor + 12].try_into().unwrap(),
-                    );
-                    let nlocalsym = u32::from_le_bytes(
-                        bytes[cursor + 12..cursor + 16].try_into().unwrap(),
-                    );
-                    let iextdefsym = u32::from_le_bytes(
-                        bytes[cursor + 16..cursor + 20].try_into().unwrap(),
-                    );
-                    let nextdefsym = u32::from_le_bytes(
-                        bytes[cursor + 20..cursor + 24].try_into().unwrap(),
-                    );
-                    let iundefsym = u32::from_le_bytes(
-                        bytes[cursor + 24..cursor + 28].try_into().unwrap(),
-                    );
-                    let nundefsym = u32::from_le_bytes(
-                        bytes[cursor + 28..cursor + 32].try_into().unwrap(),
-                    );
+                    let ilocalsym =
+                        u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap());
+                    let nlocalsym =
+                        u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().unwrap());
+                    let iextdefsym =
+                        u32::from_le_bytes(bytes[cursor + 16..cursor + 20].try_into().unwrap());
+                    let nextdefsym =
+                        u32::from_le_bytes(bytes[cursor + 20..cursor + 24].try_into().unwrap());
+                    let iundefsym =
+                        u32::from_le_bytes(bytes[cursor + 24..cursor + 28].try_into().unwrap());
+                    let nundefsym =
+                        u32::from_le_bytes(bytes[cursor + 28..cursor + 32].try_into().unwrap());
                     // `dysymtab_command` continues with toc/modtab/
                     // extrefsym pairs (24 bytes), then the indirect
                     // symbol table pair at offsets 56/60.
-                    let indirectsymoff = u32::from_le_bytes(
-                        bytes[cursor + 56..cursor + 60].try_into().unwrap(),
-                    );
-                    let nindirectsyms = u32::from_le_bytes(
-                        bytes[cursor + 60..cursor + 64].try_into().unwrap(),
-                    );
+                    let indirectsymoff =
+                        u32::from_le_bytes(bytes[cursor + 56..cursor + 60].try_into().unwrap());
+                    let nindirectsyms =
+                        u32::from_le_bytes(bytes[cursor + 60..cursor + 64].try_into().unwrap());
                     dysymtab = Some(MachODysymtab {
                         ilocalsym,
                         nlocalsym,
@@ -645,15 +633,12 @@ impl MachOLayout {
                             "Mach-O image: LC_BUILD_VERSION cmdsize < 24".into(),
                         ));
                     }
-                    let platform = u32::from_le_bytes(
-                        bytes[cursor + 8..cursor + 12].try_into().unwrap(),
-                    );
-                    let minos = u32::from_le_bytes(
-                        bytes[cursor + 12..cursor + 16].try_into().unwrap(),
-                    );
-                    let sdk = u32::from_le_bytes(
-                        bytes[cursor + 16..cursor + 20].try_into().unwrap(),
-                    );
+                    let platform =
+                        u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap());
+                    let minos =
+                        u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().unwrap());
+                    let sdk =
+                        u32::from_le_bytes(bytes[cursor + 16..cursor + 20].try_into().unwrap());
                     // LC_BUILD_VERSION wins over any legacy
                     // LC_VERSION_MIN_* command if both appear.
                     build_version = Some(MachOBuildVersion {
@@ -675,12 +660,10 @@ impl MachOLayout {
                         ));
                     }
                     if build_version.is_none() {
-                        let minos = u32::from_le_bytes(
-                            bytes[cursor + 8..cursor + 12].try_into().unwrap(),
-                        );
-                        let sdk = u32::from_le_bytes(
-                            bytes[cursor + 12..cursor + 16].try_into().unwrap(),
-                        );
+                        let minos =
+                            u32::from_le_bytes(bytes[cursor + 8..cursor + 12].try_into().unwrap());
+                        let sdk =
+                            u32::from_le_bytes(bytes[cursor + 12..cursor + 16].try_into().unwrap());
                         let platform = match cmd {
                             macho::LC_VERSION_MIN_MACOSX => macho::PLATFORM_MACOS,
                             macho::LC_VERSION_MIN_IPHONEOS => macho::PLATFORM_IOS,
@@ -807,7 +790,9 @@ impl MachOLayout {
     /// Returns an empty vec when `LC_DYSYMTAB` was absent or the
     /// table's declared range extends past the file.
     pub fn read_indirect_symtab(&self, bytes: &[u8]) -> Vec<u32> {
-        let Some(dyn_) = self.dysymtab else { return Vec::new() };
+        let Some(dyn_) = self.dysymtab else {
+            return Vec::new();
+        };
         let off = dyn_.indirectsymoff as usize;
         let n = dyn_.nindirectsyms as usize;
         let end = off.saturating_add(n.saturating_mul(4));
@@ -817,7 +802,9 @@ impl MachOLayout {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let base = off + i * 4;
-            out.push(u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap()));
+            out.push(u32::from_le_bytes(
+                bytes[base..base + 4].try_into().unwrap(),
+            ));
         }
         out
     }
@@ -850,7 +837,10 @@ impl MachOLayout {
             let count = (sec.size / stride) as u32;
             let base_idx = sec.reserved1;
             for i in 0..count {
-                let slot = match base_idx.checked_add(i).and_then(|j| indirect.get(j as usize)) {
+                let slot = match base_idx
+                    .checked_add(i)
+                    .and_then(|j| indirect.get(j as usize))
+                {
                     Some(&v) => v,
                     None => break,
                 };
@@ -888,7 +878,10 @@ impl MachOLayout {
             let count = (sec.size / PTR_SIZE) as u32;
             let base_idx = sec.reserved1;
             for i in 0..count {
-                let slot = match base_idx.checked_add(i).and_then(|j| indirect.get(j as usize)) {
+                let slot = match base_idx
+                    .checked_add(i)
+                    .and_then(|j| indirect.get(j as usize))
+                {
                     Some(&v) => v,
                     None => break,
                 };
@@ -969,8 +962,7 @@ fn parse_segment_64(
         let sect_segname = read_fixed_name(&bytes[s + 16..s + 32]);
         let addr = u64::from_le_bytes(bytes[s + 32..s + 40].try_into().unwrap());
         let size = u64::from_le_bytes(bytes[s + 40..s + 48].try_into().unwrap());
-        let file_offset =
-            u32::from_le_bytes(bytes[s + 48..s + 52].try_into().unwrap()) as u64;
+        let file_offset = u32::from_le_bytes(bytes[s + 48..s + 52].try_into().unwrap()) as u64;
         let sect_flags = u32::from_le_bytes(bytes[s + 64..s + 68].try_into().unwrap());
         let reserved1 = u32::from_le_bytes(bytes[s + 68..s + 72].try_into().unwrap());
         let reserved2 = u32::from_le_bytes(bytes[s + 72..s + 76].try_into().unwrap());
@@ -1010,6 +1002,10 @@ fn read_fixed_name(field: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn version_triple(major: u32, minor: u32, patch: u32) -> u32 {
+        (major << 16) | (minor << 8) | patch
+    }
     use object::macho;
 
     /// Build a minimal valid 64-bit Mach-O byte stream with the
@@ -1049,7 +1045,7 @@ mod tests {
         let mut out = Vec::with_capacity(72);
         out.extend_from_slice(&macho::LC_SEGMENT_64.to_le_bytes());
         out.extend_from_slice(&72u32.to_le_bytes()); // cmdsize
-        // 16-byte segname, NUL-padded.
+                                                     // 16-byte segname, NUL-padded.
         let mut name = [0u8; 16];
         let bytes = segname.as_bytes();
         name[..bytes.len().min(16)].copy_from_slice(&bytes[..bytes.len().min(16)]);
@@ -1180,9 +1176,7 @@ mod tests {
 
     #[test]
     fn parse_captures_single_segment() {
-        let bytes = synth_macho(&[segment_64(
-            "__TEXT", 0x0, 0x4000, 0x0, 0x4000, 5, 5,
-        )]);
+        let bytes = synth_macho(&[segment_64("__TEXT", 0x0, 0x4000, 0x0, 0x4000, 5, 5)]);
         let layout = MachOLayout::parse(&bytes).expect("parse");
         assert_eq!(layout.ncmds, 1);
         assert_eq!(layout.sizeofcmds, 72);
@@ -1226,8 +1220,8 @@ mod tests {
     #[test]
     fn parse_captures_build_version() {
         // platform=PLATFORM_MACOS, minos=14.0.0, sdk=14.5.0.
-        let minos = (14u32 << 16) | (0 << 8) | 0;
-        let sdk = (14u32 << 16) | (5 << 8) | 0;
+        let minos = version_triple(14, 0, 0);
+        let sdk = version_triple(14, 5, 0);
         let bytes = synth_macho(&[
             segment_64("__TEXT", 0x0, 0x4000, 0x0, 0x4000, 5, 5),
             build_version_cmd(macho::PLATFORM_MACOS, minos, sdk),
@@ -1241,8 +1235,8 @@ mod tests {
 
     #[test]
     fn parse_falls_back_to_legacy_version_min() {
-        let minos = (10u32 << 16) | (14 << 8) | 0;
-        let sdk = (10u32 << 16) | (15 << 8) | 0;
+        let minos = version_triple(10, 14, 0);
+        let sdk = version_triple(10, 15, 0);
         let bytes = synth_macho(&[
             segment_64("__TEXT", 0x0, 0x4000, 0x0, 0x4000, 5, 5),
             version_min_macosx(minos, sdk),
@@ -1256,8 +1250,8 @@ mod tests {
 
     #[test]
     fn lc_build_version_wins_over_legacy_version_min() {
-        let new_minos = (14u32 << 16) | (0 << 8) | 0;
-        let old_minos = (10u32 << 16) | (14 << 8) | 0;
+        let new_minos = version_triple(14, 0, 0);
+        let old_minos = version_triple(10, 14, 0);
         let bytes = synth_macho(&[
             segment_64("__TEXT", 0x0, 0x4000, 0x0, 0x4000, 5, 5),
             version_min_macosx(old_minos, 0),
@@ -1295,9 +1289,7 @@ mod tests {
     fn headerpad_falls_back_to_segment_fileoff_when_no_sections() {
         // Segment with no sections, fileoff=0x500, no content
         // at 0x0. headerpad = 0x500 - (32 + 72).
-        let bytes = synth_macho(&[segment_64(
-            "__TEXT", 0x0, 0x4000, 0x500, 0x100, 5, 5,
-        )]);
+        let bytes = synth_macho(&[segment_64("__TEXT", 0x0, 0x4000, 0x500, 0x100, 5, 5)]);
         let layout = MachOLayout::parse(&bytes).expect("parse");
         assert_eq!(layout.headerpad(), 0x500 - (32 + 72));
     }
@@ -1393,9 +1385,7 @@ mod tests {
         // starts at file 0x1100 (already 4-aligned), so the
         // returned (vaddr, file_offset) should be (0x1100,
         // 0x1100).
-        let (vaddr, file_offset) = layout
-            .allocate_in_text(0x100, 4)
-            .expect("should fit");
+        let (vaddr, file_offset) = layout.allocate_in_text(0x100, 4).expect("should fit");
         assert_eq!(vaddr, 0x1100);
         assert_eq!(file_offset, 0x1100);
     }
@@ -1439,7 +1429,7 @@ mod tests {
         let mut out = Vec::with_capacity(80);
         out.extend_from_slice(&macho::LC_DYSYMTAB.to_le_bytes());
         out.extend_from_slice(&80u32.to_le_bytes()); // cmdsize
-        // 6 × u32 symbol-range counts.
+                                                     // 6 × u32 symbol-range counts.
         for _ in 0..6 {
             out.extend_from_slice(&0u32.to_le_bytes());
         }
@@ -1477,8 +1467,7 @@ mod tests {
         out.extend_from_slice(&macho::LC_SEGMENT_64.to_le_bytes());
         out.extend_from_slice(&152u32.to_le_bytes());
         let mut name = [0u8; 16];
-        name[..segname.len().min(16)]
-            .copy_from_slice(&segname.as_bytes()[..segname.len().min(16)]);
+        name[..segname.len().min(16)].copy_from_slice(&segname.as_bytes()[..segname.len().min(16)]);
         out.extend_from_slice(&name);
         out.extend_from_slice(&0u64.to_le_bytes()); // vmaddr
         out.extend_from_slice(&0x4000u64.to_le_bytes()); // vmsize
@@ -1591,9 +1580,27 @@ mod tests {
         let layout = MachOLayout::parse(&bytes).expect("parse");
         let stubs = layout.stub_entries(&bytes);
         assert_eq!(stubs.len(), 3);
-        assert_eq!(stubs[0], MachOStubEntry { address: 0x1000, symtab_index: 7 });
-        assert_eq!(stubs[1], MachOStubEntry { address: 0x100c, symtab_index: 8 });
-        assert_eq!(stubs[2], MachOStubEntry { address: 0x1018, symtab_index: 9 });
+        assert_eq!(
+            stubs[0],
+            MachOStubEntry {
+                address: 0x1000,
+                symtab_index: 7
+            }
+        );
+        assert_eq!(
+            stubs[1],
+            MachOStubEntry {
+                address: 0x100c,
+                symtab_index: 8
+            }
+        );
+        assert_eq!(
+            stubs[2],
+            MachOStubEntry {
+                address: 0x1018,
+                symtab_index: 9
+            }
+        );
     }
 
     #[test]

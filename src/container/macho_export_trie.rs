@@ -127,8 +127,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<MachOExport>, ContainerWriteError> {
         cursor += 1;
         // Push children in REVERSE order so the stack pops
         // them in original order.
-        let mut children: Vec<(String, usize)> =
-            Vec::with_capacity(child_count as usize);
+        let mut children: Vec<(String, usize)> = Vec::with_capacity(child_count as usize);
         for _ in 0..child_count {
             let edge = read_cstring(bytes, &mut cursor)?;
             let child_off = read_uleb128(bytes, &mut cursor)?;
@@ -179,8 +178,8 @@ pub fn build(exports: &[MachOExport]) -> Vec<u8> {
     for _ in 0..16 {
         let mut new_offsets = vec![0usize; n];
         let mut cursor = 0usize;
-        for i in 0..n {
-            new_offsets[i] = cursor;
+        for (i, slot) in new_offsets.iter_mut().enumerate() {
+            *slot = cursor;
             cursor += encoded_node_size(&tree.nodes[i], &offsets);
         }
         if new_offsets == offsets {
@@ -276,10 +275,7 @@ impl Tree {
 }
 
 fn common_prefix_len(a: &str, b: &str) -> usize {
-    a.bytes()
-        .zip(b.bytes())
-        .take_while(|(x, y)| x == y)
-        .count()
+    a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
 }
 
 /// Compute the encoded size of a single node given the current
@@ -382,9 +378,7 @@ fn read_cstring(bytes: &[u8], cursor: &mut usize) -> Result<String, ContainerWri
         ));
     }
     let s = std::str::from_utf8(&bytes[start..*cursor])
-        .map_err(|_| {
-            ContainerWriteError::ObjectWrite("C-string: non-UTF8 bytes".into())
-        })?
+        .map_err(|_| ContainerWriteError::ObjectWrite("C-string: non-UTF8 bytes".into()))?
         .to_string();
     *cursor += 1; // skip NUL
     Ok(s)
@@ -463,11 +457,9 @@ mod tests {
             // (terminal_size=3, flags=0, address=0x1408).
             0x03, 0x00, 0x88, 0x28, 0x00,
             // 0x25..: interior node `_greet_` with 4 children.
-            0x00, 0x04,
-            b'b', b'a', b's', b'e', 0x00, 0x0f,
-            b'c', b't', b'o', b'r', b'_', b'm', b'a', b'r', b'k', b'e', b'r', 0x00, 0x15,
-            b'd', b'o', b'u', b'b', b'l', b'e', 0x00, 0x1b,
-            b'o', b'f', b'f', b's', b'e', b't', 0x00, 0x20,
+            0x00, 0x04, b'b', b'a', b's', b'e', 0x00, 0x0f, b'c', b't', b'o', b'r', b'_', b'm',
+            b'a', b'r', b'k', b'e', b'r', 0x00, 0x15, b'd', b'o', b'u', b'b', b'l', b'e', 0x00,
+            0x1b, b'o', b'f', b'f', b's', b'e', b't', 0x00, 0x20,
             // padding to 80 bytes total.
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         ];

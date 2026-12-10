@@ -124,10 +124,9 @@ pub enum DynParseError {
 impl std::fmt::Display for DynParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DynParseError::MisalignedDynsym { len } => write!(
-                f,
-                ".dynsym byte length {len} is not a multiple of 24"
-            ),
+            DynParseError::MisalignedDynsym { len } => {
+                write!(f, ".dynsym byte length {len} is not a multiple of 24")
+            }
             DynParseError::MisalignedDynamic { len, entry_size } => write!(
                 f,
                 ".dynamic byte length {len} is not a multiple of {entry_size}"
@@ -143,7 +142,7 @@ impl std::error::Error for DynParseError {}
 /// multiple of 24 (`Elf64_Sym` width), so malformed input is a
 /// caught error rather than a panic.
 pub fn parse_dynsym(bytes: &[u8]) -> Result<Vec<DynsymEntry>, DynParseError> {
-    if bytes.len() % 24 != 0 {
+    if !bytes.len().is_multiple_of(24) {
         return Err(DynParseError::MisalignedDynsym { len: bytes.len() });
     }
     let mut out = Vec::with_capacity(bytes.len() / 24);
@@ -300,7 +299,7 @@ pub fn parse_dynamic(
 ) -> Result<Vec<crate::container::DynamicEntry>, DynParseError> {
     use crate::container::DynamicEntry;
     let entry_size = if is_64 { 16 } else { 8 };
-    if bytes.len() % entry_size != 0 {
+    if !bytes.len().is_multiple_of(entry_size) {
         return Err(DynParseError::MisalignedDynamic {
             len: bytes.len(),
             entry_size,
@@ -384,10 +383,7 @@ where
 /// to u32 (which is safe — tags are well within u32 and the
 /// values are either string-table offsets or vaddrs, also
 /// always within the 32-bit address space for ELF32 inputs).
-pub fn encode_dynamic(
-    entries: &[crate::container::DynamicEntry],
-    is_64: bool,
-) -> Vec<u8> {
+pub fn encode_dynamic(entries: &[crate::container::DynamicEntry], is_64: bool) -> Vec<u8> {
     let entry_size = if is_64 { 16 } else { 8 };
     let mut out = Vec::with_capacity(entries.len() * entry_size);
     for entry in entries {
@@ -496,22 +492,33 @@ mod tests {
         use crate::container::DynamicEntry;
         use object::elf::{DT_NEEDED, DT_NULL, DT_STRTAB};
         let source = vec![
-            DynamicEntry { tag: DT_NEEDED as u64, value: 1 },   // libc
-            DynamicEntry { tag: DT_NEEDED as u64, value: 11 },  // libdep (to drop)
-            DynamicEntry { tag: DT_STRTAB as u64, value: 0x100 },
-            DynamicEntry { tag: DT_NULL as u64, value: 0 },
-            DynamicEntry { tag: DT_NULL as u64, value: 0 },
+            DynamicEntry {
+                tag: DT_NEEDED as u64,
+                value: 1,
+            }, // libc
+            DynamicEntry {
+                tag: DT_NEEDED as u64,
+                value: 11,
+            }, // libdep (to drop)
+            DynamicEntry {
+                tag: DT_STRTAB as u64,
+                value: 0x100,
+            },
+            DynamicEntry {
+                tag: DT_NULL as u64,
+                value: 0,
+            },
+            DynamicEntry {
+                tag: DT_NULL as u64,
+                value: 0,
+            },
         ];
-        let (out, removed) =
-            remove_dynamic_entries(&source, DT_NEEDED as u64, |v| v == 11);
+        let (out, removed) = remove_dynamic_entries(&source, DT_NEEDED as u64, |v| v == 11);
         assert_eq!(removed, 1);
         // Preserved length (matches original).
         assert_eq!(out.len(), source.len());
         // libc DT_NEEDED still present; libdep gone.
-        let needed: Vec<_> = out
-            .iter()
-            .filter(|e| e.tag == DT_NEEDED as u64)
-            .collect();
+        let needed: Vec<_> = out.iter().filter(|e| e.tag == DT_NEEDED as u64).collect();
         assert_eq!(needed.len(), 1);
         assert_eq!(needed[0].value, 1);
         // Last entry is DT_NULL (terminator preserved).
@@ -523,11 +530,16 @@ mod tests {
         use crate::container::DynamicEntry;
         use object::elf::{DT_NEEDED, DT_NULL};
         let source = vec![
-            DynamicEntry { tag: DT_NEEDED as u64, value: 1 },
-            DynamicEntry { tag: DT_NULL as u64, value: 0 },
+            DynamicEntry {
+                tag: DT_NEEDED as u64,
+                value: 1,
+            },
+            DynamicEntry {
+                tag: DT_NULL as u64,
+                value: 0,
+            },
         ];
-        let (out, removed) =
-            remove_dynamic_entries(&source, DT_NEEDED as u64, |v| v == 999);
+        let (out, removed) = remove_dynamic_entries(&source, DT_NEEDED as u64, |v| v == 999);
         assert_eq!(removed, 0);
         assert_eq!(out, source);
     }

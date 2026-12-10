@@ -62,7 +62,10 @@ impl fmt::Display for BuildError {
         match self {
             Self::Decode(err) => write!(f, "invalid instruction word: {err}"),
             Self::NoTargetOperand { mnemonic } => {
-                write!(f, "{mnemonic} has no branch or page operand to make symbolic")
+                write!(
+                    f,
+                    "{mnemonic} has no branch or page operand to make symbolic"
+                )
             }
             Self::InvalidRegister(reg) => write!(f, "register {reg:?} can't be used here"),
             Self::UnsupportedTarget(target) => write!(f, "target {target:?} can't be used here"),
@@ -95,7 +98,11 @@ impl RewriteInstruction<Aarch64Isa> {
         let decoded = decode_instruction(0, word)?;
         Ok(Self::new(
             decoded.mnemonic,
-            decoded.operands.into_iter().map(RewriteOperand::Decoded).collect(),
+            decoded
+                .operands
+                .into_iter()
+                .map(RewriteOperand::Decoded)
+                .collect(),
             None,
         ))
     }
@@ -120,7 +127,9 @@ impl RewriteInstruction<Aarch64Isa> {
                 ops[i] = operand;
                 Ok(self)
             }
-            None => Err(BuildError::NoTargetOperand { mnemonic: self.mnemonic.as_str() }),
+            None => Err(BuildError::NoTargetOperand {
+                mnemonic: self.mnemonic.as_str(),
+            }),
         }
     }
 }
@@ -128,7 +137,10 @@ impl RewriteInstruction<Aarch64Isa> {
 /// Decode a sequence of instruction words; see
 /// [`RewriteInstruction::from_word`].
 pub fn words(words: &[u32]) -> Result<Vec<Instruction>, BuildError> {
-    words.iter().map(|&word| Instruction::from_word(word)).collect()
+    words
+        .iter()
+        .map(|&word| Instruction::from_word(word))
+        .collect()
 }
 
 /// A condition code for [`b_cond`].
@@ -233,7 +245,9 @@ pub fn load_address(xd: Register, target: Target) -> Result<[Instruction; 2], Bu
     let (page, lo12) = match target {
         Target::Symbol(_) => (target, 0),
         Target::Absolute(address) => (Target::Absolute(address & !0xfff), (address & 0xfff) as u32),
-        Target::Block(_) | Target::Constant(_) => return Err(BuildError::UnsupportedTarget(target)),
+        Target::Block(_) | Target::Constant(_) => {
+            return Err(BuildError::UnsupportedTarget(target))
+        }
     };
     let add = Instruction::from_word(0x9100_0000 | lo12 << 10 | rd << 5 | rd)
         .expect("AArch64 template word is valid");

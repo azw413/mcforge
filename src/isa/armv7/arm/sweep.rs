@@ -4,9 +4,7 @@
 //! Thumb sweep but without the width-discrimination step.
 
 use super::format_decode::decode_operands_from_format;
-use super::table_generated::{
-    match_generated, ArmMnemonicGenerated, ArmOpcodeGenerated,
-};
+use super::table_generated::{match_generated, ArmMnemonicGenerated, ArmOpcodeGenerated};
 use crate::isa::armv7::neon_table_generated::{match_arm as match_neon_arm, NeonOpcodeGenerated};
 use crate::isa::armv7::operand::DecodedOperand;
 
@@ -91,7 +89,7 @@ pub fn disassemble_bytes(
     base_address: u64,
     bytes: &[u8],
 ) -> Result<Vec<ArmDecodedInstruction>, ArmDisassembleError> {
-    if bytes.len() % INSTRUCTION_BYTES != 0 {
+    if !bytes.len().is_multiple_of(INSTRUCTION_BYTES) {
         return Err(ArmDisassembleError::UnalignedLength {
             length: bytes.len(),
         });
@@ -150,10 +148,8 @@ mod tests {
         //   e08fe00e    add lr, pc, lr
         //   e5bef008    ldr pc, [lr, #8]!
         let bytes: &[u8] = &[
-            0x04, 0xe0, 0x2d, 0xe5,
-            0x04, 0xe0, 0x9f, 0xe5,
-            0x0e, 0xe0, 0x8f, 0xe0,
-            0x08, 0xf0, 0xbe, 0xe5,
+            0x04, 0xe0, 0x2d, 0xe5, 0x04, 0xe0, 0x9f, 0xe5, 0x0e, 0xe0, 0x8f, 0xe0, 0x08, 0xf0,
+            0xbe, 0xe5,
         ];
         let insns = disassemble_bytes(0xf84, bytes).expect("sweep");
         assert_eq!(insns.len(), 4);

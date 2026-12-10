@@ -11,12 +11,10 @@
 
 use crate::isa::armv7::arm::format_decode::decode_operands_from_format;
 use crate::isa::armv7::arm::sweep::ArmDecodedInstruction;
-use crate::isa::armv7::arm::table_generated::{
-    match_generated, ArmMnemonicGenerated,
-};
+use crate::isa::armv7::arm::table_generated::{match_generated, ArmMnemonicGenerated};
 use crate::isa::armv7::neon_table_generated::match_arm as match_neon_arm;
 use crate::isa::armv7::operand::DecodedOperand;
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
 const INSTRUCTION_BYTES: usize = 4;
@@ -95,7 +93,7 @@ pub fn disassemble_recursive(
     let in_range = |address: u64| {
         address >= base_address
             && address < aligned_end
-            && (address - base_address) % INSTRUCTION_BYTES as u64 == 0
+            && (address - base_address).is_multiple_of(INSTRUCTION_BYTES as u64)
     };
 
     let mut status: BTreeMap<u64, Status> = BTreeMap::new();
@@ -136,13 +134,19 @@ pub fn disassemble_recursive(
                             }
                             None
                         }
-                        ControlFlow::ConditionalJump { target, fallthrough } => {
+                        ControlFlow::ConditionalJump {
+                            target,
+                            fallthrough,
+                        } => {
                             if in_range(target) {
                                 worklist.push(target);
                             }
                             Some(fallthrough)
                         }
-                        ControlFlow::Call { target, fallthrough } => {
+                        ControlFlow::Call {
+                            target,
+                            fallthrough,
+                        } => {
                             if in_range(target) {
                                 worklist.push(target);
                             }
@@ -294,7 +298,14 @@ fn accumulate(
     data_ranges: &mut Vec<DataRange>,
 ) {
     if data_reason.is_some() && *data_reason != Some(reason) {
-        flush_data(bytes, base_address, address, data_start, data_reason, data_ranges);
+        flush_data(
+            bytes,
+            base_address,
+            address,
+            data_start,
+            data_reason,
+            data_ranges,
+        );
     }
     if data_start.is_none() {
         *data_start = Some(address);
@@ -331,10 +342,8 @@ mod tests {
     fn arm_plt_stub_disassembles_completely() {
         // Real PLT stub from libtool-checker.so at 0xf84.
         let bytes: &[u8] = &[
-            0x04, 0xe0, 0x2d, 0xe5,
-            0x04, 0xe0, 0x9f, 0xe5,
-            0x0e, 0xe0, 0x8f, 0xe0,
-            0x08, 0xf0, 0xbe, 0xe5,
+            0x04, 0xe0, 0x2d, 0xe5, 0x04, 0xe0, 0x9f, 0xe5, 0x0e, 0xe0, 0x8f, 0xe0, 0x08, 0xf0,
+            0xbe, 0xe5,
         ];
         let dis = disassemble_recursive(0xf84, bytes, &[0xf84]);
         // The walker stops at `ldr pc, [lr, #8]!` (IndirectJump).

@@ -168,10 +168,8 @@ pub fn build<T: InstructionInfo>(instructions: &[T]) -> ControlFlowGraph {
 
     let leader_indices = collect_leaders(instructions, &address_to_index);
     let mut blocks = form_blocks(instructions, &leader_indices);
-    let block_at_address: HashMap<u64, BasicBlockId> = blocks
-        .iter()
-        .map(|block| (block.start, block.id))
-        .collect();
+    let block_at_address: HashMap<u64, BasicBlockId> =
+        blocks.iter().map(|block| (block.start, block.id)).collect();
     attach_successors(&mut blocks, &block_at_address);
 
     ControlFlowGraph { blocks }
@@ -220,8 +218,13 @@ fn form_blocks<T: InstructionInfo>(
         // the first terminator we encounter (inclusive) or at next_leader.
         let mut end_index = next_leader;
         let mut terminator = None;
-        for index in start_index..next_leader {
-            let cf = instructions[index].control_flow();
+        for (index, instruction) in instructions
+            .iter()
+            .enumerate()
+            .take(next_leader)
+            .skip(start_index)
+        {
+            let cf = instruction.control_flow();
             if cf.is_terminator() {
                 end_index = index + 1;
                 terminator = Some(cf);
@@ -246,10 +249,7 @@ fn form_blocks<T: InstructionInfo>(
     blocks
 }
 
-fn attach_successors(
-    blocks: &mut [BasicBlock],
-    block_at_address: &HashMap<u64, BasicBlockId>,
-) {
+fn attach_successors(blocks: &mut [BasicBlock], block_at_address: &HashMap<u64, BasicBlockId>) {
     for block in blocks.iter_mut() {
         let Some(terminator) = block.terminator else {
             // No terminator: the block ran to the next leader without branching

@@ -39,8 +39,12 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
     let (mut sections, section_index_to_id) = lift_sections(&file);
     populate_elf_raw_sh_type(bytes, &mut sections);
     let (symbols, symbol_index_to_id) = lift_symbols(&file, &section_index_to_id);
-    let relocations =
-        lift_relocations(&file, &section_index_to_id, &symbol_index_to_id, architecture);
+    let relocations = lift_relocations(
+        &file,
+        &section_index_to_id,
+        &symbol_index_to_id,
+        architecture,
+    );
     let dwarf = crate::container::dwarf::parse(&file);
     let file_flags = lift_file_flags(&file);
     let kind = classify_container(&file, bytes);
@@ -50,10 +54,9 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
     // — none of which the neutral types model. Lift them into an
     // ElfImage companion so the Stage 5 writer can reproduce them.
     let elf_image = match (format, kind) {
-        (
-            BinaryFormat::Elf,
-            ContainerKind::SharedObject | ContainerKind::Executable,
-        ) => lift_elf_image(bytes, &sections, &symbols),
+        (BinaryFormat::Elf, ContainerKind::SharedObject | ContainerKind::Executable) => {
+            lift_elf_image(bytes, &sections, &symbols)
+        }
         _ => None,
     };
 
@@ -63,18 +66,14 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
     // don't need parsed load-command metadata until later
     // phases.
     let macho_image = match (format, kind) {
-        (
-            BinaryFormat::Macho,
-            ContainerKind::SharedObject | ContainerKind::Executable,
-        ) => {
+        (BinaryFormat::Macho, ContainerKind::SharedObject | ContainerKind::Executable) => {
             // Best-effort parse: a load-command parse failure
             // doesn't fail the whole read since the rest of the
             // container (sections, symbols) is still useful.
             // The writer paths that need parsed metadata
             // explicitly check for `Some(layout)` and fall back
             // appropriately.
-            let mut image =
-                crate::container::macho_image::MachOImage::parse(bytes.to_vec()).ok();
+            let mut image = crate::container::macho_image::MachOImage::parse(bytes.to_vec()).ok();
             if let Some(img) = image.as_mut() {
                 populate_macho_stubs(img, &symbol_index_to_id);
                 reclassify_macho_text_sections(&img.layout, &mut sections);
@@ -88,10 +87,9 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
     // on-disk placement so the PE writer can round-trip the image and
     // apply in-place section overrides at their original file offsets.
     let pe_image = match (format, kind) {
-        (
-            BinaryFormat::Pe,
-            ContainerKind::SharedObject | ContainerKind::Executable,
-        ) => Some(lift_pe_image(&file, bytes, architecture)),
+        (BinaryFormat::Pe, ContainerKind::SharedObject | ContainerKind::Executable) => {
+            Some(lift_pe_image(&file, bytes, architecture))
+        }
         _ => None,
     };
 
@@ -251,9 +249,10 @@ fn lift_pe_metadata<Pe: object::read::pe::ImageNtHeaders>(bytes: &[u8]) -> Optio
                             String::from_utf8_lossy(name)
                         )),
                     ),
-                    object::read::pe::ExportTarget::ForwardByOrdinal(dll, ord) => {
-                        (0, Some(format!("{}.#{}", String::from_utf8_lossy(dll), ord)))
-                    }
+                    object::read::pe::ExportTarget::ForwardByOrdinal(dll, ord) => (
+                        0,
+                        Some(format!("{}.#{}", String::from_utf8_lossy(dll), ord)),
+                    ),
                 };
                 meta.exports.push(PeExport {
                     name,
@@ -323,9 +322,7 @@ where
         DynamicEntry, ElfImage, ProgramHeader, RawNoteSection, SectionLayout,
     };
     use object::elf;
-    use object::read::elf::{
-        Dyn, FileHeader, NoteIterator, ProgramHeader as _, SectionHeader,
-    };
+    use object::read::elf::{Dyn, NoteIterator, ProgramHeader as _, SectionHeader};
     use object::Endianness;
 
     let endian = elf.endian();
@@ -412,10 +409,7 @@ where
             });
         }
         // The .dynamic section's neutral id, located by name.
-        image.dynamic_section = sections
-            .iter()
-            .find(|s| s.name == ".dynamic")
-            .map(|s| s.id);
+        image.dynamic_section = sections.iter().find(|s| s.name == ".dynamic").map(|s| s.id);
     }
 
     // 5. Raw passthrough sections — find each by name and snapshot
@@ -460,17 +454,10 @@ where
 
     // 6. `.interp` — store as a String for ergonomics; the writer
     // re-adds the trailing NUL.
-    image.interp = sections
-        .iter()
-        .find(|s| s.name == ".interp")
-        .and_then(|s| {
-            let trimmed = s
-                .bytes
-                .split(|&b| b == 0)
-                .next()
-                .unwrap_or(&[]);
-            std::str::from_utf8(trimmed).ok().map(|s| s.to_string())
-        });
+    image.interp = sections.iter().find(|s| s.name == ".interp").and_then(|s| {
+        let trimmed = s.bytes.split(|&b| b == 0).next().unwrap_or(&[]);
+        std::str::from_utf8(trimmed).ok().map(|s| s.to_string())
+    });
 
     // 7. Build-ID note + other notes. Walk every SHT_NOTE section's
     // entries; route the `GNU` `NT_GNU_BUILD_ID` note to `build_id`
@@ -493,19 +480,14 @@ where
         let Some(neutral) = sections.iter().find(|s| s.name == section_name) else {
             continue;
         };
-        let Ok(mut iter) = NoteIterator::<Elf>::new(
-            endian,
-            header.sh_addralign(endian),
-            data,
-        ) else {
+        let Ok(mut iter) = NoteIterator::<Elf>::new(endian, header.sh_addralign(endian), data)
+        else {
             continue;
         };
 
         let mut consumed_as_build_id = false;
         while let Ok(Some(note)) = iter.next() {
-            if note.name() == elf::ELF_NOTE_GNU
-                && note.n_type(endian) == elf::NT_GNU_BUILD_ID
-            {
+            if note.name() == elf::ELF_NOTE_GNU && note.n_type(endian) == elf::NT_GNU_BUILD_ID {
                 image.build_id = Some(note.desc().to_vec());
                 consumed_as_build_id = true;
             }
@@ -531,10 +513,13 @@ fn raw_section_bytes(
     name: &str,
 ) -> Option<crate::container::elf_image::RawSectionBytes> {
     use crate::container::elf_image::RawSectionBytes;
-    sections.iter().find(|s| s.name == name).map(|s| RawSectionBytes {
-        section: s.id,
-        bytes: s.bytes.clone(),
-    })
+    sections
+        .iter()
+        .find(|s| s.name == name)
+        .map(|s| RawSectionBytes {
+            section: s.id,
+            bytes: s.bytes.clone(),
+        })
 }
 
 /// Walk `.rela.plt` and compute the PLT stub address for each
@@ -588,19 +573,16 @@ fn build_arm_plt_stub_map(
     let entries = rel_plt.bytes.len() / REL_ENTRY_SIZE;
     for index in 0..entries {
         let off = index * REL_ENTRY_SIZE;
-        let r_info = u32::from_le_bytes(
-            rel_plt.bytes[off + 4..off + 8].try_into().unwrap(),
-        );
+        let r_info = u32::from_le_bytes(rel_plt.bytes[off + 4..off + 8].try_into().unwrap());
         let r_sym = r_info >> 8;
-        let r_type = (r_info & 0xff) as u32;
+        let r_type = r_info & 0xff;
         if r_type != elf::R_ARM_JUMP_SLOT {
             continue;
         }
-        let dyn_symbol =
-            match dyn_table.symbol(object::read::SymbolIndex(r_sym as usize)) {
-                Ok(sym) => sym,
-                Err(_) => continue,
-            };
+        let dyn_symbol = match dyn_table.symbol(object::read::SymbolIndex(r_sym as usize)) {
+            Ok(sym) => sym,
+            Err(_) => continue,
+        };
         let Ok(name_bytes) = dyn_symbol.name(endian, dyn_table.strings()) else {
             continue;
         };
@@ -664,9 +646,7 @@ fn build_plt_stub_map(
     for index in 0..entries {
         let off = index * RELA_ENTRY_SIZE;
         // r_offset = bytes[off..off+8], r_info = bytes[off+8..off+16].
-        let r_info = u64::from_le_bytes(
-            rela_plt.bytes[off + 8..off + 16].try_into().unwrap(),
-        );
+        let r_info = u64::from_le_bytes(rela_plt.bytes[off + 8..off + 16].try_into().unwrap());
         let r_sym = (r_info >> 32) as u32;
         let r_type = (r_info & 0xffff_ffff) as u32;
         if r_type != elf::R_AARCH64_JUMP_SLOT {
@@ -737,15 +717,13 @@ fn populate_macho_stubs(
     // separately first.
     let bytes = image.raw_bytes.clone();
     for entry in image.layout.stub_entries(&bytes) {
-        let neutral = symbol_index_to_id
-            .get(&object::SymbolIndex(entry.symtab_index as usize));
+        let neutral = symbol_index_to_id.get(&object::SymbolIndex(entry.symtab_index as usize));
         if let Some(&id) = neutral {
             image.stubs.insert(id, entry.address);
         }
     }
     for entry in image.layout.import_pointer_entries(&bytes) {
-        let neutral = symbol_index_to_id
-            .get(&object::SymbolIndex(entry.symtab_index as usize));
+        let neutral = symbol_index_to_id.get(&object::SymbolIndex(entry.symtab_index as usize));
         if let Some(&id) = neutral {
             image.import_pointers.insert(id, entry.address);
         }
@@ -766,7 +744,7 @@ fn reclassify_macho_text_sections(
     layout: &crate::container::macho_image::MachOLayout,
     sections: &mut [Section],
 ) {
-    use crate::container::macho_image::{S_SYMBOL_STUBS, SECTION_TYPE_MASK};
+    use crate::container::macho_image::{SECTION_TYPE_MASK, S_SYMBOL_STUBS};
     for macho_sec in &layout.sections {
         if macho_sec.flags & SECTION_TYPE_MASK != S_SYMBOL_STUBS {
             continue;
@@ -776,9 +754,7 @@ fn reclassify_macho_text_sections(
         // `__TEXT,__const` and `__DATA,__const` exist — but for our
         // purposes the neutral list uses just the sectname, which is
         // unique within `__TEXT` for stub sections.
-        if let Some(section) =
-            sections.iter_mut().find(|s| s.name == macho_sec.sectname)
-        {
+        if let Some(section) = sections.iter_mut().find(|s| s.name == macho_sec.sectname) {
             section.kind = SectionKind::Text;
         }
     }
@@ -913,9 +889,7 @@ fn lift_file_flags(file: &File<'_>) -> Option<FileFlags> {
     }
 }
 
-fn lift_sections(
-    file: &File<'_>,
-) -> (Vec<Section>, HashMap<object::SectionIndex, SectionId>) {
+fn lift_sections(file: &File<'_>) -> (Vec<Section>, HashMap<object::SectionIndex, SectionId>) {
     let mut sections = Vec::new();
     let mut section_index_to_id = HashMap::new();
 
@@ -967,7 +941,12 @@ fn lift_symbols(
     // stripped binaries, full of locals + globals on object
     // files and unstripped executables.
     for symbol in file.symbols() {
-        push_symbol(symbol, section_index_to_id, &mut symbols, &mut symbol_index_to_id);
+        push_symbol(
+            symbol,
+            section_index_to_id,
+            &mut symbols,
+            &mut symbol_index_to_id,
+        );
     }
 
     // Dynamic symbol table (`.dynsym` on ELF, dyld export
@@ -979,7 +958,12 @@ fn lift_symbols(
         if symbol_index_to_id.contains_key(&symbol.index()) {
             continue;
         }
-        push_symbol(symbol, section_index_to_id, &mut symbols, &mut symbol_index_to_id);
+        push_symbol(
+            symbol,
+            section_index_to_id,
+            &mut symbols,
+            &mut symbol_index_to_id,
+        );
     }
 
     (symbols, symbol_index_to_id)
@@ -1168,21 +1152,21 @@ fn map_elf_relocation(r_type: u32, architecture: Architecture) -> RelocationKind
         elf::R_AARCH64_TSTBR14 => RelocationKind::Branch14,
         elf::R_AARCH64_ADR_PREL_PG_HI21 => RelocationKind::AdrpPage21,
         elf::R_AARCH64_ADD_ABS_LO12_NC => RelocationKind::AddPageOffset12,
-        elf::R_AARCH64_LDST8_ABS_LO12_NC => {
-            RelocationKind::LoadStorePageOffset12 { access_width_bytes: 1 }
-        }
-        elf::R_AARCH64_LDST16_ABS_LO12_NC => {
-            RelocationKind::LoadStorePageOffset12 { access_width_bytes: 2 }
-        }
-        elf::R_AARCH64_LDST32_ABS_LO12_NC => {
-            RelocationKind::LoadStorePageOffset12 { access_width_bytes: 4 }
-        }
-        elf::R_AARCH64_LDST64_ABS_LO12_NC => {
-            RelocationKind::LoadStorePageOffset12 { access_width_bytes: 8 }
-        }
-        elf::R_AARCH64_LDST128_ABS_LO12_NC => {
-            RelocationKind::LoadStorePageOffset12 { access_width_bytes: 16 }
-        }
+        elf::R_AARCH64_LDST8_ABS_LO12_NC => RelocationKind::LoadStorePageOffset12 {
+            access_width_bytes: 1,
+        },
+        elf::R_AARCH64_LDST16_ABS_LO12_NC => RelocationKind::LoadStorePageOffset12 {
+            access_width_bytes: 2,
+        },
+        elf::R_AARCH64_LDST32_ABS_LO12_NC => RelocationKind::LoadStorePageOffset12 {
+            access_width_bytes: 4,
+        },
+        elf::R_AARCH64_LDST64_ABS_LO12_NC => RelocationKind::LoadStorePageOffset12 {
+            access_width_bytes: 8,
+        },
+        elf::R_AARCH64_LDST128_ABS_LO12_NC => RelocationKind::LoadStorePageOffset12 {
+            access_width_bytes: 16,
+        },
         elf::R_AARCH64_ABS64 | elf::R_AARCH64_ABS32 => RelocationKind::Absolute,
 
         // --- ARMv7 relocation types ---

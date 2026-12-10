@@ -180,7 +180,14 @@ pub fn write_with_appended_section(
         Some((&mut section_bytes, rva)),
         image_end,
     )?;
-    append_exception_table(&mut out, headers, image, &section.runtime_functions, &mut section_bytes, rva)?;
+    append_exception_table(
+        &mut out,
+        headers,
+        image,
+        &section.runtime_functions,
+        &mut section_bytes,
+        rva,
+    )?;
     let signature_stripped = strip_signature(&mut out, headers);
 
     let layout = Layout::new(headers);
@@ -200,7 +207,8 @@ pub fn write_with_appended_section(
     let header_limit = (headers.size_of_headers as u64).min(first_data);
     // Whatever part of the slot lies within the headers must be unused
     // padding (anything beyond the limit is made room for below).
-    let in_headers = slot.start as usize..(slot.end.min(header_limit) as usize).max(slot.start as usize);
+    let in_headers =
+        slot.start as usize..(slot.end.min(header_limit) as usize).max(slot.start as usize);
     match out.get(in_headers) {
         Some(bytes) if bytes.iter().all(|&b| b == 0) => {}
         Some(_) => return Err(layout_error("the bytes after the section table are in use")),
@@ -210,7 +218,11 @@ pub fn write_with_appended_section(
     if slot.end > header_limit {
         headers_grew_by = align_up(slot.end - header_limit, file_alignment);
         let new_size_of_headers = headers.size_of_headers as u64 + headers_grew_by;
-        let first_rva = headers.sections.iter().map(|s| s.virtual_address as u64).min();
+        let first_rva = headers
+            .sections
+            .iter()
+            .map(|s| s.virtual_address as u64)
+            .min();
         if first_rva.is_some_and(|rva| new_size_of_headers > rva) {
             return Err(layout_error(
                 "no room to grow the headers before the first section's RVA",
@@ -249,8 +261,10 @@ pub fn write_with_appended_section(
 
     let count = layout.read_u16(&out, layout.coff + 2) + 1;
     layout.write_u16(&mut out, layout.coff + 2, count);
-    let size_of_image =
-        align_up(rva as u64 + section_bytes.len() as u64, headers.section_alignment as u64);
+    let size_of_image = align_up(
+        rva as u64 + section_bytes.len() as u64,
+        headers.section_alignment as u64,
+    );
     layout.write_u32(&mut out, layout.opt + 56, size_of_image as u32);
     if section.characteristics & IMAGE_SCN_CNT_CODE != 0 {
         let size_of_code = layout.read_u32(&out, layout.opt + 4) as u64 + raw_size;
@@ -371,6 +385,7 @@ fn rebuild_base_relocs(
 /// `DIR64` base relocation pushed onto `extra_relocs`, so the wiring
 /// survives ASLR. (A relocs-stripped image never gets rebased, so the
 /// preferred-base values are already correct there.)
+#[allow(clippy::too_many_arguments)] // Writer backend input plumbing; due for a narrow input struct.
 fn synthesize_tls(
     out: &mut [u8],
     headers: &PeHeaders,
@@ -382,13 +397,19 @@ fn synthesize_tls(
     characteristics: &mut u32,
 ) -> Result<(), ContainerWriteError> {
     if !headers.pe32_plus {
-        return Err(layout_error("TLS callback synthesis is only implemented for PE32+ (x64)"));
+        return Err(layout_error(
+            "TLS callback synthesis is only implemented for PE32+ (x64)",
+        ));
     }
     let image_base = image.image_base;
     let section_va = image_base + rva as u64;
 
     // Parse the input's TLS directory, if any.
-    let dir_entry = headers.data_directories.get(DIR_TLS).copied().unwrap_or((0, 0));
+    let dir_entry = headers
+        .data_directories
+        .get(DIR_TLS)
+        .copied()
+        .unwrap_or((0, 0));
     let mut raw_start = 0u64;
     let mut raw_end = 0u64;
     let mut index_va = 0u64;
@@ -421,7 +442,9 @@ fn synthesize_tls(
                 as usize;
             loop {
                 let Some(window) = out.get(at..at + 8) else {
-                    return Err(layout_error("TLS callback array is not null-terminated within the image"));
+                    return Err(layout_error(
+                        "TLS callback array is not null-terminated within the image",
+                    ));
                 };
                 let value = u64::from_le_bytes(window.try_into().unwrap());
                 if value == 0 {
@@ -430,7 +453,9 @@ fn synthesize_tls(
                 original_callbacks.push(value);
                 at += 8;
                 if original_callbacks.len() > 256 {
-                    return Err(layout_error("TLS callback array has no terminator within 256 entries"));
+                    return Err(layout_error(
+                        "TLS callback array has no terminator within 256 entries",
+                    ));
                 }
             }
         }
@@ -484,9 +509,11 @@ fn synthesize_tls(
     // Fill the callback array: originals first (they still run), then the
     // new ones, then the null terminator.
     let mut at = array_off as usize;
-    for value in original_callbacks.iter().copied().chain(
-        callbacks.iter().map(|cb| image_base + u64::from(*cb)),
-    ) {
+    for value in original_callbacks
+        .iter()
+        .copied()
+        .chain(callbacks.iter().map(|cb| image_base + u64::from(*cb)))
+    {
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         extra_relocs.push(PeBaseReloc {
             address: section_va + at as u64,
@@ -498,7 +525,9 @@ fn synthesize_tls(
 
     // Point data directory entry 9 at the synthesized directory.
     if headers.data_directories.len() <= DIR_TLS {
-        return Err(layout_error("the optional header has no TLS data directory slot"));
+        return Err(layout_error(
+            "the optional header has no TLS data directory slot",
+        ));
     }
     let layout = Layout::new(headers);
     let dd = layout.data_directory_offset(DIR_TLS);
@@ -522,7 +551,9 @@ fn append_exception_table(
         return Ok(());
     }
     if headers.machine != PE_MACHINE_AMD64 {
-        return Err(layout_error("exception-table entries are only supported for x64"));
+        return Err(layout_error(
+            "exception-table entries are only supported for x64",
+        ));
     }
     if headers.data_directories.len() <= DIR_EXCEPTION {
         return Err(layout_error("no exception data directory"));
@@ -585,7 +616,10 @@ fn base_reloc_survives(
 /// Encode base relocations as `IMAGE_BASE_RELOCATION` blocks: one per 4 KiB
 /// page, entries sorted, each block padded to 4 bytes with an `ABSOLUTE`
 /// entry.
-fn encode_base_relocs(relocs: &[PeBaseReloc], image_base: u64) -> Result<Vec<u8>, ContainerWriteError> {
+fn encode_base_relocs(
+    relocs: &[PeBaseReloc],
+    image_base: u64,
+) -> Result<Vec<u8>, ContainerWriteError> {
     let mut rvas: Vec<(u32, u16)> = relocs
         .iter()
         .map(|r| {

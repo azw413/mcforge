@@ -8,7 +8,7 @@
 //! 1. [`RewritePlan::lift`]
 //!    converts a CFG plus its decoded instructions into a plan
 //!    whose branch targets are symbolic. The ISA's
-//!    [`Isa::fuse_macros`] hook recognises common
+//!    [`RewriteBackend::fuse_macros`] hook recognises common
 //!    multi-instruction idioms and represents them as
 //!    [`MacroOp`](crate::rewrite::ir::MacroOp) entries.
 //! 2. Edit operations (`redirect_branch`, `redirect_macro_target`,
@@ -17,42 +17,44 @@
 //! 4. The emit pass walks the laid-out plan and produces bytes.
 
 use crate::container::Container;
-use crate::isa::{FusionRelocationInfo, Isa, PcRelKind};
+use crate::isa::{FusionRelocationInfo, PcRelKind, RewriteBackend};
 use crate::mc::{BasicBlockId, ControlFlowGraph};
-use crate::rewrite::ir::{
-    RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, Target,
-};
+use crate::rewrite::ir::{RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, Target};
 use std::collections::HashMap;
 
 /// An editable, symbolic representation of a code region.
-pub struct RewritePlan<I: Isa> {
+pub struct RewritePlan<I: RewriteBackend> {
     /// The function's blocks, in layout order.
     pub blocks: Vec<RewriteBlock<I>>,
 }
 
-impl<I: Isa> Default for RewritePlan<I> {
+impl<I: RewriteBackend> Default for RewritePlan<I> {
     fn default() -> Self {
         Self { blocks: Vec::new() }
     }
 }
 
-impl<I: Isa> Clone for RewritePlan<I> {
+impl<I: RewriteBackend> Clone for RewritePlan<I> {
     fn clone(&self) -> Self {
-        Self { blocks: self.blocks.clone() }
+        Self {
+            blocks: self.blocks.clone(),
+        }
     }
 }
 
-impl<I: Isa> PartialEq for RewritePlan<I> {
+impl<I: RewriteBackend> PartialEq for RewritePlan<I> {
     fn eq(&self, other: &Self) -> bool {
         self.blocks == other.blocks
     }
 }
 
-impl<I: Isa> Eq for RewritePlan<I> {}
+impl<I: RewriteBackend> Eq for RewritePlan<I> {}
 
-impl<I: Isa> std::fmt::Debug for RewritePlan<I> {
+impl<I: RewriteBackend> std::fmt::Debug for RewritePlan<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RewritePlan").field("blocks", &self.blocks).finish()
+        f.debug_struct("RewritePlan")
+            .field("blocks", &self.blocks)
+            .finish()
     }
 }
 
@@ -89,7 +91,7 @@ impl std::error::Error for PlanError {}
 /// Per-instruction view into a decoded slice. The plan layer
 /// is generic over how decoded instructions are represented;
 /// callers feed in `(address, mnemonic, operands)` triples.
-pub(crate) struct DecodedRef<'a, I: Isa> {
+pub(crate) struct DecodedRef<'a, I: RewriteBackend> {
     /// Address of the instruction.
     pub address: u64,
     /// Its mnemonic.
@@ -105,7 +107,7 @@ pub(crate) struct DecodedRef<'a, I: Isa> {
     pub layout_size: u64,
 }
 
-impl<I: Isa> RewritePlan<I> {
+impl<I: RewriteBackend> RewritePlan<I> {
     /// Lift decoded instructions into a plan, one block per block of `cfg`.
     ///
     /// PC-relative operands become symbolic [`Target`]s: a target inside
@@ -131,7 +133,7 @@ impl<I: Isa> RewritePlan<I> {
     }
 }
 
-impl<I: Isa> RewritePlan<I> {
+impl<I: RewriteBackend> RewritePlan<I> {
     /// An empty plan.
     pub fn new() -> Self {
         Self::default()
@@ -174,18 +176,17 @@ impl<I: Isa> RewritePlan<I> {
             .blocks
             .iter()
             .map(|block| {
-                let lifted: Vec<RewriteInstruction<I>> = instructions
-                    [block.instructions.clone()]
-                .iter()
-                .map(|insn| {
-                    lift_instruction::<I>(
-                        insn,
-                        &block_at_address,
-                        container,
-                        &pc_relative_relocations,
-                    )
-                })
-                .collect();
+                let lifted: Vec<RewriteInstruction<I>> = instructions[block.instructions.clone()]
+                    .iter()
+                    .map(|insn| {
+                        lift_instruction::<I>(
+                            insn,
+                            &block_at_address,
+                            container,
+                            &pc_relative_relocations,
+                        )
+                    })
+                    .collect();
                 let ops = I::fuse_macros(
                     lifted,
                     &block_at_address,
@@ -359,7 +360,7 @@ impl<I: Isa> RewritePlan<I> {
     }
 }
 
-fn lift_instruction<'a, I: Isa>(
+fn lift_instruction<'a, I: RewriteBackend>(
     insn: &DecodedRef<'a, I>,
     block_at_address: &HashMap<u64, BasicBlockId>,
     container: Option<&Container>,
@@ -378,9 +379,8 @@ fn lift_instruction<'a, I: Isa>(
         .iter()
         .map(|operand| match I::pcrel_kind(operand) {
             Some((PcRelKind::Branch, addr)) => {
-                let target = reloc_target.unwrap_or_else(|| {
-                    resolve_address(addr, block_at_address, container)
-                });
+                let target = reloc_target
+                    .unwrap_or_else(|| resolve_address(addr, block_at_address, container));
                 RewriteOperand::Branch(target)
             }
             // An ADRP's page base is NOT a reference to whatever block or
@@ -406,7 +406,7 @@ fn lift_instruction<'a, I: Isa>(
     }
 }
 
-fn build_pc_relative_relocation_lookup<I: Isa>(
+fn build_pc_relative_relocation_lookup<I: RewriteBackend>(
     container: &Container,
 ) -> HashMap<u64, FusionRelocationInfo> {
     let mut map = HashMap::new();
@@ -417,11 +417,10 @@ fn build_pc_relative_relocation_lookup<I: Isa>(
         let section = container.section(relocation.section);
         let address = section.address + relocation.offset;
         let symbol = relocation.symbol;
-        map.entry(address)
-            .or_insert(FusionRelocationInfo {
-                kind: relocation.kind,
-                symbol,
-            });
+        map.entry(address).or_insert(FusionRelocationInfo {
+            kind: relocation.kind,
+            symbol,
+        });
     }
     map
 }

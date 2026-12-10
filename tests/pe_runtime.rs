@@ -73,7 +73,9 @@ fn private_dir() -> PathBuf {
         Some(name) if name != "main" => name.replace("::", "-"),
         _ => format!("lib_demo-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
     };
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pe_runtime").join(name);
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("pe_runtime")
+        .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
     let src = harness_dir().join("fixtures/lib_demo");
@@ -89,7 +91,16 @@ fn private_dir() -> PathBuf {
 fn docker_run(dir: &Path, argv: &[&str]) -> (bool, String, String) {
     let mount = format!("{}:/work", dir.display());
     let out = Command::new("docker")
-        .args(["run", "--rm", "--platform=linux/amd64", "-v", &mount, "-w", "/work", &image_tag()])
+        .args([
+            "run",
+            "--rm",
+            "--platform=linux/amd64",
+            "-v",
+            &mount,
+            "-w",
+            "/work",
+            &image_tag(),
+        ])
         .args(argv)
         .output()
         .expect("docker run");
@@ -106,18 +117,23 @@ const FIXTURE_OUTPUTS: &[&str] = &["libgreet.dll", "libgreet_signed.dll", "host.
 fn shared_build() -> &'static Path {
     static BUILD: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let built = BUILD.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pe_runtime").join("_shared_build");
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("pe_runtime")
+            .join("_shared_build");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let src = harness_dir().join("fixtures/lib_demo");
         for file in LIB_DEMO_SOURCES {
-            std::fs::copy(src.join(file), dir.join(file)).map_err(|e| format!("copy {file}: {e}"))?;
+            std::fs::copy(src.join(file), dir.join(file))
+                .map_err(|e| format!("copy {file}: {e}"))?;
         }
         let (ok, stdout, stderr) = docker_run(&dir, &["sh", "build.sh"]);
         if ok {
             Ok(dir)
         } else {
-            Err(format!("fixture build failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"))
+            Err(format!(
+                "fixture build failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            ))
         }
     });
     match built {
@@ -133,7 +149,8 @@ fn build_fixture() -> (PathBuf, PathBuf) {
     let built = shared_build();
     let dir = private_dir();
     for file in FIXTURE_OUTPUTS {
-        std::fs::copy(built.join(file), dir.join(file)).unwrap_or_else(|e| panic!("copy {file}: {e}"));
+        std::fs::copy(built.join(file), dir.join(file))
+            .unwrap_or_else(|e| panic!("copy {file}: {e}"));
     }
     let dll = dir.join("libgreet.dll");
     (dir, dll)
@@ -151,7 +168,9 @@ fn run_host(dir: &Path, rebase: bool, mode: &str) -> Result<String, String> {
     }
     let (ok, stdout, stderr) = docker_run(dir, &argv);
     if !ok {
-        return Err(format!("host.exe {argv:?} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"));
+        return Err(format!(
+            "host.exe {argv:?} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        ));
     }
     if !rebase {
         return Ok(stdout);
@@ -188,7 +207,9 @@ fn export_address(container: &Container, name: &str) -> u64 {
 
 /// Overwrite bytes at virtual address `va` in the container's section data.
 fn patch(container: &mut Container, va: u64, bytes: &[u8]) {
-    let id = container.section_for_address(va).expect("section for address");
+    let id = container
+        .section_for_address(va)
+        .expect("section for address");
     let section = &mut container.sections[id.0];
     let off = (va - section.address) as usize;
     section.bytes[off..off + bytes.len()].copy_from_slice(bytes);
@@ -202,9 +223,18 @@ fn baseline_fixture_builds_and_runs() {
     let (dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).expect("read dll");
     let container = Container::from_bytes(&bytes).expect("parse libgreet.dll");
-    let image = container.pe_image.as_ref().expect("linked PE has a PeImage");
-    assert_eq!(image.image_base, 0x1_8000_0000, "preferred base from build.sh");
-    assert!(!image.base_relocs.is_empty(), "ASLR-capable DLL has base relocations");
+    let image = container
+        .pe_image
+        .as_ref()
+        .expect("linked PE has a PeImage");
+    assert_eq!(
+        image.image_base, 0x1_8000_0000,
+        "preferred base from build.sh"
+    );
+    assert!(
+        !image.base_relocs.is_empty(),
+        "ASLR-capable DLL has base relocations"
+    );
     assert_baseline(&dir);
 }
 
@@ -217,11 +247,18 @@ fn round_trip_without_edits_is_byte_identical_and_runs() {
     for name in ["libgreet.dll", "libgreet_signed.dll"] {
         let path = dir.join(name);
         let bytes = std::fs::read(&path).expect("read");
-        let written = Container::from_bytes(&bytes).expect("parse").to_bytes().expect("write");
+        let written = Container::from_bytes(&bytes)
+            .expect("parse")
+            .to_bytes()
+            .expect("write");
         assert!(written == bytes, "{name}: round trip changed the file");
     }
     let bytes = std::fs::read(&dll).unwrap();
-    std::fs::write(&dll, Container::from_bytes(&bytes).unwrap().to_bytes().unwrap()).unwrap();
+    std::fs::write(
+        &dll,
+        Container::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
+    )
+    .unwrap();
     assert_baseline(&dir);
 }
 
@@ -236,12 +273,24 @@ fn in_place_text_edit_runs() {
 
     // greet_double(n) → n * 4:  lea eax, [rcx*4] ; ret
     let entry = export_address(&container, "greet_double");
-    patch(&mut container, entry, &[0x8d, 0x04, 0x8d, 0x00, 0x00, 0x00, 0x00, 0xc3]);
+    patch(
+        &mut container,
+        entry,
+        &[0x8d, 0x04, 0x8d, 0x00, 0x00, 0x00, 0x00, 0xc3],
+    );
     std::fs::write(&dll, container.to_bytes().expect("write")).unwrap();
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "").unwrap(), "double=84 offset=107\n", "rebase={rebase}");
-        assert_eq!(run_host(&dir, rebase, "table").unwrap(), "table=84,63,441\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "").unwrap(),
+            "double=84 offset=107\n",
+            "rebase={rebase}"
+        );
+        assert_eq!(
+            run_host(&dir, rebase, "table").unwrap(),
+            "table=84,63,441\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -277,12 +326,23 @@ fn in_place_edit_over_a_base_reloc_survives_rebase() {
     code.push(0xc3);
     patch(&mut container, entry, &code);
     let out = container.to_bytes().expect("write");
-    let relocs = Container::from_bytes(&out).unwrap().pe_image.unwrap().base_relocs;
-    assert!(!relocs.iter().any(|r| r.address == reloc), "stale relocation dropped");
+    let relocs = Container::from_bytes(&out)
+        .unwrap()
+        .pe_image
+        .unwrap()
+        .base_relocs;
+    assert!(
+        !relocs.iter().any(|r| r.address == reloc),
+        "stale relocation dropped"
+    );
     std::fs::write(&dll, out).unwrap();
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "baseaddr").unwrap(), "baseaddr=7\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "baseaddr").unwrap(),
+            "baseaddr=7\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -336,16 +396,35 @@ fn appended_code_section_runs() {
 
     let rewritten = Container::from_bytes(&out.bytes).expect("re-parse");
     let names = |c: &Container| c.symbols.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-    assert!(!container.symbols.is_empty(), "MinGW keeps a COFF symbol table");
-    assert_eq!(names(&rewritten), names(&container), "symbol table survives the overlay move");
+    assert!(
+        !container.symbols.is_empty(),
+        "MinGW keeps a COFF symbol table"
+    );
+    assert_eq!(
+        names(&rewritten),
+        names(&container),
+        "symbol table survives the overlay move"
+    );
     std::fs::write(&dll, &out.bytes).unwrap();
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "").unwrap(), "double=105 offset=107\n", "rebase={rebase}");
-        assert_eq!(run_host(&dir, rebase, "table").unwrap(), "table=105,63,441\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "").unwrap(),
+            "double=105 offset=107\n",
+            "rebase={rebase}"
+        );
+        assert_eq!(
+            run_host(&dir, rebase, "table").unwrap(),
+            "table=105,63,441\n",
+            "rebase={rebase}"
+        );
         for mode in ["ctor", "switch", "throw"] {
             let expected = BASELINE.iter().find(|(m, _)| *m == mode).unwrap().1;
-            assert_eq!(run_host(&dir, rebase, mode).unwrap(), expected, "{mode}, rebase={rebase}");
+            assert_eq!(
+                run_host(&dir, rebase, mode).unwrap(),
+                expected,
+                "{mode}, rebase={rebase}"
+            );
         }
     }
 }
@@ -357,12 +436,19 @@ fn appended_code_section_runs() {
 fn appended_section_on_signed_dll_strips_signature_and_runs() {
     let (dir, dll) = build_fixture();
     let signed = std::fs::read(dir.join("libgreet_signed.dll")).unwrap();
-    assert_ne!(PeHeaders::parse(&signed).unwrap().data_directories[4], (0, 0), "fixture is signed");
+    assert_ne!(
+        PeHeaders::parse(&signed).unwrap().data_directories[4],
+        (0, 0),
+        "fixture is signed"
+    );
 
     let container = Container::from_bytes(&signed).unwrap();
     let out = write_with_appended_section(&container, &code_section(vec![0xcc; 16])).unwrap();
     assert!(out.signature_stripped);
-    assert_eq!(PeHeaders::parse(&out.bytes).unwrap().data_directories[4], (0, 0));
+    assert_eq!(
+        PeHeaders::parse(&out.bytes).unwrap().data_directories[4],
+        (0, 0)
+    );
     std::fs::write(&dll, &out.bytes).unwrap();
     assert_baseline(&dir);
 }
@@ -410,7 +496,8 @@ fn checksum_matches_the_linker() {
 // --- Phase 2: editor support -------------------------------------------------
 
 use mcforge::isa::x86::{disassemble_bytes, Bitness, X86Isa};
-use mcforge::rewrite::{BinaryEditor, RelocateOptions, EditError};
+use mcforge::mc::{ControlFlow, DecodedInstructionView, InstructionInfo};
+use mcforge::rewrite::{BinaryEditor, EditError, RelocateOptions};
 
 /// Address of a function: its export, or else its COFF symbol (MinGW keeps
 /// a symbol table, so non-exported functions are found too).
@@ -421,7 +508,13 @@ fn function_address(container: &Container, name: &str) -> u64 {
         .and_then(|i| i.exports.iter().find(|e| e.name.as_deref() == Some(name)))
         .map(|e| e.address);
     export
-        .or_else(|| container.symbols.iter().find(|s| s.name == name && s.address != 0).map(|s| s.address))
+        .or_else(|| {
+            container
+                .symbols
+                .iter()
+                .find(|s| s.name == name && s.address != 0)
+                .map(|s| s.address)
+        })
         .unwrap_or_else(|| panic!("function {name} not found"))
 }
 
@@ -469,15 +562,20 @@ fn moved_functions_run_from_the_appended_section() {
         let section = rewritten.section(id);
         let at = (entry - section.address) as usize;
         let jmp = disassemble_bytes(entry, &section.bytes[at..at + 5], Bitness::Bits64).unwrap();
-        let target = jmp[0].instr.near_branch_target();
+        let target = match jmp[0].control_flow() {
+            ControlFlow::Jump { target } => target,
+            other => panic!("{name}: entry is not a direct jmp: {other:?}"),
+        };
         assert!(
-            jmp[0].mnemonic() == iced_x86::Mnemonic::Jmp && (section_start..section_end).contains(&target),
+            jmp[0].mnemonic() == "jmp" && (section_start..section_end).contains(&target),
             "{name}: entry jumps into the appended section",
         );
     }
     // The moved movabs got its own base relocation.
     let relocs = &rewritten.pe_image.as_ref().unwrap().base_relocs;
-    assert!(relocs.iter().any(|r| (section_start..section_end).contains(&r.address)));
+    assert!(relocs
+        .iter()
+        .any(|r| (section_start..section_end).contains(&r.address)));
 
     std::fs::write(&dll, &out).unwrap();
     assert_baseline(&dir);
@@ -489,7 +587,7 @@ fn moved_functions_run_from_the_appended_section() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn new_function_reached_from_existing_code_runs() {
-    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::Target;
 
     let (dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).unwrap();
@@ -500,25 +598,33 @@ fn new_function_reached_from_existing_code_runs() {
     let mut editor = BinaryEditor::new(&container).unwrap();
     let hook = editor
         .binary
-        .add_function::<X86Isa>(
-            "hook",
-            vec![RewriteInstruction {
-                mnemonic: iced_x86::Mnemonic::Jmp,
-                operands: vec![RewriteOperand::Branch(Target::Absolute(offset))],
-                original_address: None,
-                source_size: None,
-                layout_size: Some(5),
-            }],
-        )
+        .add_function::<X86Isa>("hook", vec![x86::jmp(Target::Absolute(offset))])
         .expect("add hook");
     let hook_addr = editor.binary.symbol_address(hook);
-    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
-    editor.x86_text_mut().unwrap().add_trampoline(double, hook_addr).unwrap();
+    editor
+        .lift(
+            ".text",
+            mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly),
+        )
+        .unwrap();
+    editor
+        .x86_text_mut()
+        .unwrap()
+        .add_trampoline(double, hook_addr)
+        .unwrap();
     std::fs::write(&dll, editor.commit_to_bytes().expect("commit")).unwrap();
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "").unwrap(), "double=121 offset=107\n", "rebase={rebase}");
-        assert_eq!(run_host(&dir, rebase, "table").unwrap(), "table=121,63,441\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "").unwrap(),
+            "double=121 offset=107\n",
+            "rebase={rebase}"
+        );
+        assert_eq!(
+            run_host(&dir, rebase, "table").unwrap(),
+            "table=121,63,441\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -539,23 +645,45 @@ fn new_function_reached_from_existing_code_runs() {
 fn exception_unwinds_through_a_moved_function() {
     let (dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).unwrap();
-    let out = move_functions(&bytes, &["greet_eh", "greet_eh_middle", "greet_walk_middle"]).expect("move");
+    let out = move_functions(
+        &bytes,
+        &["greet_eh", "greet_eh_middle", "greet_walk_middle"],
+    )
+    .expect("move");
 
     let rewritten = Container::from_bytes(&out).unwrap();
     let image = rewritten.pe_image.as_ref().unwrap();
-    let new_section = PeHeaders::parse(&out).unwrap().sections.last().unwrap().clone();
+    let new_section = PeHeaders::parse(&out)
+        .unwrap()
+        .sections
+        .last()
+        .unwrap()
+        .clone();
     let in_new_section = |rva: u32| {
-        rva >= new_section.virtual_address && rva < new_section.virtual_address + new_section.virtual_size
+        rva >= new_section.virtual_address
+            && rva < new_section.virtual_address + new_section.virtual_size
     };
     assert_eq!(
-        image.runtime_functions.iter().filter(|rf| in_new_section(rf.begin)).count(),
+        image
+            .runtime_functions
+            .iter()
+            .filter(|rf| in_new_section(rf.begin))
+            .count(),
         3,
         "each moved copy has an exception-table entry",
     );
     std::fs::write(&dll, &out).unwrap();
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "walk").unwrap(), "walk=1\n", "rebase={rebase}");
-        assert_eq!(run_host(&dir, rebase, "throw").unwrap(), "eh=12,-1\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "walk").unwrap(),
+            "walk=1\n",
+            "rebase={rebase}"
+        );
+        assert_eq!(
+            run_host(&dir, rebase, "throw").unwrap(),
+            "eh=12,-1\n",
+            "rebase={rebase}"
+        );
     }
     assert_baseline(&dir);
 }
@@ -565,7 +693,7 @@ fn exception_unwinds_through_a_moved_function() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn unsupported_moves_are_refused_with_a_reason() {
-    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::Target;
 
     let (_dir, dll) = build_fixture();
     let bytes = std::fs::read(&dll).unwrap();
@@ -577,24 +705,23 @@ fn unsupported_moves_are_refused_with_a_reason() {
     let scrub = RelocateOptions::default().scrub_original(true);
     match editor.relocate_function(function_address(&container, "greet_tail_owner"), scrub) {
         Err(EditError::CannotRelocateFunction { reason, .. }) => {
-            assert!(reason.contains("can't scrub") && reason.contains("branch at"), "{reason}")
+            assert!(
+                reason.contains("can't scrub") && reason.contains("branch at"),
+                "{reason}"
+            )
         }
         other => panic!("expected CannotRelocateFunction, got {other:?}"),
     }
 
     // Code built from scratch that calls has no unwind information to share.
     let target = function_address(&container, "greet_double");
-    let err = editor.binary.add_function::<X86Isa>(
-        "calls",
-        vec![RewriteInstruction {
-            mnemonic: iced_x86::Mnemonic::Call,
-            operands: vec![RewriteOperand::Branch(Target::Absolute(target))],
-            original_address: None,
-            source_size: None,
-            layout_size: Some(5),
-        }],
+    let err = editor
+        .binary
+        .add_function::<X86Isa>("calls", vec![x86::call(Target::Absolute(target))]);
+    assert!(
+        matches!(err, Err(EditError::PeAppendNeedsUnwindInfo { .. })),
+        "{err:?}"
     );
-    assert!(matches!(err, Err(EditError::PeAppendNeedsUnwindInfo { .. })), "{err:?}");
 
     // Nothing was appended or patched by the refusals.
     assert!(editor.lifted().is_none());
@@ -603,24 +730,46 @@ fn unsupported_moves_are_refused_with_a_reason() {
 
 // --- Phase 4: new functions that call imports ---------------------------------
 
-use iced_x86::{Code, Instruction, MemoryOperand, Register};
-use mcforge::isa::x86::{call_through, lea_rip, synthesized};
+use mcforge::rewrite::x86;
+use mcforge::rewrite::x86::{call_through, lea_rip, Gpr};
 use mcforge::rewrite::RewriteOp;
 
-fn op(insn: Result<mcforge::rewrite::RewriteInstruction<X86Isa>, mcforge::isa::x86::EncodeError>) -> RewriteOp<X86Isa> {
+fn op(
+    insn: Result<mcforge::rewrite::RewriteInstruction<X86Isa>, x86::BuildError>,
+) -> RewriteOp<X86Isa> {
     RewriteOp::Instruction(insn.expect("encodable"))
 }
 
-fn iced(instr: Result<Instruction, iced_x86::IcedError>) -> RewriteOp<X86Isa> {
-    op(synthesized(instr.expect("valid instruction")))
+/// Known-good, position-independent machine code as plan ops.
+fn code(bytes: &[u8]) -> Vec<RewriteOp<X86Isa>> {
+    x86::bytes(bytes)
+        .expect("valid position-independent code")
+        .into_iter()
+        .map(RewriteOp::Instruction)
+        .collect()
 }
 
 /// Patch `function`'s entry with a trampoline to `to`, commit, and write the
 /// DLL.
-fn redirect_and_write(mut editor: BinaryEditor, container: &Container, function: &str, to: u64, dll: &std::path::Path) {
-    editor.lift(".text", mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly)).unwrap();
+fn redirect_and_write(
+    mut editor: BinaryEditor,
+    container: &Container,
+    function: &str,
+    to: u64,
+    dll: &std::path::Path,
+) {
+    editor
+        .lift(
+            ".text",
+            mcforge::rewrite::LiftOptions::default().mode(mcforge::rewrite::LiftMode::PatchOnly),
+        )
+        .unwrap();
     let entry = function_address(container, function);
-    editor.x86_text_mut().unwrap().add_trampoline(entry, to).unwrap();
+    editor
+        .x86_text_mut()
+        .unwrap()
+        .add_trampoline(entry, to)
+        .unwrap();
     std::fs::write(dll, editor.commit_to_bytes().expect("commit")).unwrap();
 }
 
@@ -632,19 +781,37 @@ fn new_function_calls_an_import() {
     let (dir, dll) = build_fixture();
     let container = Container::from_bytes(&std::fs::read(&dll).unwrap()).unwrap();
     let mut editor = BinaryEditor::new(&container).unwrap();
-    let strlen = editor.binary.pe_import_slot("strlen").expect("fixture imports strlen");
-    let msg = editor.binary.add_data("msg", b"hello mcforge\0", 1).unwrap();
+    let strlen = editor
+        .binary
+        .pe_import_slot("strlen")
+        .expect("fixture imports strlen");
+    let msg = editor
+        .binary
+        .add_data("msg", b"hello mcforge\0", 1)
+        .unwrap();
     let msg = editor.binary.symbol_address(msg);
     let hook = editor
         .binary
-        .add_x86_function("hook_strlen", 0, vec![op(lea_rip(Register::RCX, msg)), op(call_through(strlen))])
+        .add_x86_function(
+            "hook_strlen",
+            0,
+            vec![op(lea_rip(Gpr::Rcx, msg)), op(call_through(strlen))],
+        )
         .expect("add hook");
     let hook = editor.binary.symbol_address(hook);
     redirect_and_write(editor, &container, "greet_double", hook, &dll);
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "").unwrap(), "double=13 offset=107\n", "rebase={rebase}");
-        assert_eq!(run_host(&dir, rebase, "table").unwrap(), "table=13,63,441\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "").unwrap(),
+            "double=13 offset=107\n",
+            "rebase={rebase}"
+        );
+        assert_eq!(
+            run_host(&dir, rebase, "table").unwrap(),
+            "table=13,63,441\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -657,34 +824,51 @@ fn new_function_reaches_an_unimported_function() {
     let (dir, dll) = build_fixture();
     let container = Container::from_bytes(&std::fs::read(&dll).unwrap()).unwrap();
     let mut editor = BinaryEditor::new(&container).unwrap();
-    let get_module = editor.binary.pe_import_slot("GetModuleHandleW").expect("imported");
-    let get_proc = editor.binary.pe_import_slot("GetProcAddress").expect("imported");
-    assert!(editor.binary.pe_import_slot("labs").is_err(), "labs is not imported");
+    let get_module = editor
+        .binary
+        .pe_import_slot("GetModuleHandleW")
+        .expect("imported");
+    let get_proc = editor
+        .binary
+        .pe_import_slot("GetProcAddress")
+        .expect("imported");
+    assert!(
+        editor.binary.pe_import_slot("labs").is_err(),
+        "labs is not imported"
+    );
 
-    let wide: Vec<u8> = "msvcrt.dll\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let wide: Vec<u8> = "msvcrt.dll\0"
+        .encode_utf16()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
     let dll_name = editor.binary.add_data("msvcrt_name", &wide, 2).unwrap();
     let dll_name = editor.binary.symbol_address(dll_name);
     let proc_name = editor.binary.add_data("labs_name", b"labs\0", 1).unwrap();
     let proc_name = editor.binary.symbol_address(proc_name);
-    let local = MemoryOperand::with_base_displ(Register::RSP, 32);
-
-    let body = vec![
-        iced(Instruction::with2(Code::Mov_rm32_r32, local, Register::ECX)), // save n
-        op(lea_rip(Register::RCX, dll_name)),
-        op(call_through(get_module)), // GetModuleHandleW(L"msvcrt.dll")
-        iced(Instruction::with2(Code::Mov_r64_rm64, Register::RCX, Register::RAX)),
-        op(lea_rip(Register::RDX, proc_name)),
-        op(call_through(get_proc)), // GetProcAddress(module, "labs")
-        iced(Instruction::with2(Code::Mov_r32_rm32, Register::ECX, local)),
-        iced(Instruction::with1(Code::Neg_rm32, Register::ECX)),
-        iced(Instruction::with1(Code::Call_rm64, Register::RAX)), // labs(-n)
-    ];
-    let hook = editor.binary.add_x86_function("hook_labs", 8, body).expect("add hook");
+    let mut body = code(&[0x89, 0x4c, 0x24, 0x20]); // mov [rsp+0x20], ecx (save n)
+    body.push(op(lea_rip(Gpr::Rcx, dll_name)));
+    body.push(op(call_through(get_module))); // GetModuleHandleW(L"msvcrt.dll")
+    body.extend(code(&[0x48, 0x8b, 0xc8])); // mov rcx, rax
+    body.push(op(lea_rip(Gpr::Rdx, proc_name)));
+    body.push(op(call_through(get_proc))); // GetProcAddress(module, "labs")
+    body.extend(code(&[
+        0x8b, 0x4c, 0x24, 0x20, // mov ecx, [rsp+0x20]
+        0xf7, 0xd9, // neg ecx
+        0xff, 0xd0, // call rax: labs(-n)
+    ]));
+    let hook = editor
+        .binary
+        .add_x86_function("hook_labs", 8, body)
+        .expect("add hook");
     let hook = editor.binary.symbol_address(hook);
     redirect_and_write(editor, &container, "greet_double", hook, &dll);
 
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "").unwrap(), "double=21 offset=107\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "").unwrap(),
+            "double=21 offset=107\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -698,22 +882,23 @@ fn new_function_reaches_an_unimported_function() {
 #[test]
 #[ignore = "requires Docker and the mcforge-pe-runtime image; run with --ignored"]
 fn new_function_has_working_unwind_info() {
-    use mcforge::rewrite::{RewriteInstruction, RewriteOperand, Target};
+    use mcforge::rewrite::Target;
 
     let (dir, dll) = build_fixture();
     let container = Container::from_bytes(&std::fs::read(&dll).unwrap()).unwrap();
     let mut editor = BinaryEditor::new(&container).unwrap();
     let leaf = function_address(&container, "greet_walk_leaf");
-    let call_leaf = RewriteInstruction {
-        mnemonic: iced_x86::Mnemonic::Call,
-        operands: vec![RewriteOperand::Branch(Target::Absolute(leaf))],
-        original_address: None,
-        source_size: None,
-        layout_size: Some(5),
-    };
+    let call_leaf = x86::call(Target::Absolute(leaf));
     let hook = editor
         .binary
-        .add_x86_function("hook_walk", 0, vec![RewriteOp::Instruction(call_leaf), RewriteOp::Raw(vec![0x90])])
+        .add_x86_function(
+            "hook_walk",
+            0,
+            vec![
+                RewriteOp::Instruction(call_leaf),
+                RewriteOp::Raw(vec![0x90]),
+            ],
+        )
         .expect("add hook");
     let hook = editor.binary.symbol_address(hook);
     redirect_and_write(editor, &container, "greet_walk_middle", hook, &dll);
@@ -721,9 +906,19 @@ fn new_function_has_working_unwind_info() {
     let rewritten = Container::from_bytes(&std::fs::read(&dll).unwrap()).unwrap();
     let image = rewritten.pe_image.as_ref().unwrap();
     let hook_rva = (hook - image.image_base) as u32;
-    assert!(image.runtime_functions.iter().any(|rf| rf.begin == hook_rva), "hook has an exception-table entry");
+    assert!(
+        image
+            .runtime_functions
+            .iter()
+            .any(|rf| rf.begin == hook_rva),
+        "hook has an exception-table entry"
+    );
     for rebase in [false, true] {
-        assert_eq!(run_host(&dir, rebase, "walk").unwrap(), "walk=1\n", "rebase={rebase}");
+        assert_eq!(
+            run_host(&dir, rebase, "walk").unwrap(),
+            "walk=1\n",
+            "rebase={rebase}"
+        );
     }
 }
 
@@ -744,8 +939,14 @@ fn scrubbed_functions_still_run() {
     let mut editor = BinaryEditor::new(&container).unwrap();
     let scrub = RelocateOptions::default().scrub_original(true);
     let scrubbed = [
-        "greet_double", "greet_offset", "greet_base_addr", "greet_switch",
-        "greet_eh", "greet_eh_middle", "greet_walk_middle", "greet_tail_user",
+        "greet_double",
+        "greet_offset",
+        "greet_base_addr",
+        "greet_switch",
+        "greet_eh",
+        "greet_eh_middle",
+        "greet_walk_middle",
+        "greet_tail_user",
     ];
     for name in scrubbed {
         editor
@@ -753,7 +954,10 @@ fn scrubbed_functions_still_run() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
     editor
-        .relocate_function(function_address(&container, "greet_tail_owner"), RelocateOptions::default())
+        .relocate_function(
+            function_address(&container, "greet_tail_owner"),
+            RelocateOptions::default(),
+        )
         .expect("move greet_tail_owner");
     let out = editor.commit_to_bytes().expect("commit");
 
@@ -763,7 +967,10 @@ fn scrubbed_functions_still_run() {
     let section = rewritten.section(rewritten.section_for_address(switch).unwrap());
     let at = (switch - section.address) as usize;
     assert_eq!(section.bytes[at], 0xe9, "trampoline");
-    assert!(section.bytes[at + 5..at + 0x60].iter().all(|&b| b == 0xcc), "body scrubbed");
+    assert!(
+        section.bytes[at + 5..at + 0x60].iter().all(|&b| b == 0xcc),
+        "body scrubbed"
+    );
 
     std::fs::write(&dll, &out).unwrap();
     assert_baseline(&dir);
@@ -787,18 +994,15 @@ fn tls_callback_runs_at_dll_load() {
         .and_then(|i| i.headers.as_ref())
         .and_then(|h| h.data_directories.get(9))
         .is_some_and(|&(rva, _)| rva != 0);
-    eprintln!("fixture {} a pre-existing TLS directory", if had_tls { "HAS" } else { "has NO" });
+    eprintln!(
+        "fixture {} a pre-existing TLS directory",
+        if had_tls { "HAS" } else { "has NO" }
+    );
 
     let marker = export_address(&container, "greet_ctor_marker");
     let mut editor = BinaryEditor::new(&container).unwrap();
-    let body = vec![
-        op(lea_rip(Register::RAX, marker)),
-        iced(Instruction::with2(
-            Code::Or_rm32_imm8,
-            MemoryOperand::with_base(Register::RAX),
-            2i32,
-        )),
-    ];
+    let mut body = vec![op(lea_rip(Gpr::Rax, marker))];
+    body.extend(code(&[0x83, 0x08, 0x02])); // or dword [rax], 2
     editor
         .binary
         .add_tls_callback_x86("tls_mark", 0, body)
@@ -849,7 +1053,11 @@ fn tls_callback_chained_into_exe_leaves_host_healthy() {
 
     for rebase in [false, true] {
         for (mode, expected) in BASELINE {
-            assert_eq!(run_host(&dir, rebase, mode).unwrap(), *expected, "rebase={rebase} mode={mode}");
+            assert_eq!(
+                run_host(&dir, rebase, mode).unwrap(),
+                *expected,
+                "rebase={rebase} mode={mode}"
+            );
         }
     }
 }

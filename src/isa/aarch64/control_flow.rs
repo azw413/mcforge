@@ -6,7 +6,7 @@
 //! of the operand list.
 
 use crate::isa::aarch64::{Aarch64Mnemonic, DecodedInstruction, DecodedOperand};
-use crate::mc::{ControlFlow, InstructionInfo};
+use crate::isa::{ControlFlow, InstructionInfo};
 
 const INSTRUCTION_BYTES: u64 = 4;
 
@@ -89,7 +89,10 @@ impl InstructionInfo for DecodedInstruction {
 
             // Direct call.
             Aarch64Mnemonic::Bl => match direct_branch_target(&self.operands) {
-                Some(target) => ControlFlow::Call { target, fallthrough },
+                Some(target) => ControlFlow::Call {
+                    target,
+                    fallthrough,
+                },
                 None => ControlFlow::Fall,
             },
 
@@ -112,7 +115,10 @@ impl InstructionInfo for DecodedInstruction {
             | Aarch64Mnemonic::Cbnz
             | Aarch64Mnemonic::Tbz
             | Aarch64Mnemonic::Tbnz => match direct_branch_target(&self.operands) {
-                Some(target) => ControlFlow::ConditionalJump { target, fallthrough },
+                Some(target) => ControlFlow::ConditionalJump {
+                    target,
+                    fallthrough,
+                },
                 None => ControlFlow::Fall,
             },
 

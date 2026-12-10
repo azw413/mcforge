@@ -32,8 +32,9 @@
 //! - Out-of-range unconditional branches (>128 MiB), branch islands, and
 //!   literal-pool emission: not yet implemented; layout returns
 //!   [`LayoutError::DisplacementTooLarge`] in those cases.
-//! - Symbol and constant target resolution: types are defined, but no
-//!   resolver exists until binary-container ingest lands.
+//! - Symbol targets are resolved against the container's symbols at layout
+//!   and emit time. Constant-pool targets are defined but not yet resolved;
+//!   layout returns [`LayoutError::UnresolvableTarget`] for them.
 
 mod aarch64_build;
 pub(crate) mod commit;
@@ -44,11 +45,13 @@ pub(crate) mod ir;
 pub(crate) mod layout;
 pub(crate) mod plan;
 pub(crate) mod space;
+mod x86_build;
 
+pub use crate::isa::RewriteBackend;
 pub use commit::commit_to_container;
 pub use data::{
-    commit_to_data_container, emit_data_section, DataEditError, DataEmitOutput, DataItem,
-    DataLift, DataLiftError, DataPayload, DataSection,
+    commit_to_data_container, emit_data_section, DataEditError, DataEmitOutput, DataItem, DataLift,
+    DataLiftError, DataPayload, DataSection,
 };
 pub use editor::{
     AppendedSectionNames, BinaryEditor, BinaryState, EditError, InitialiserPosition, LiftMode,
@@ -109,8 +112,12 @@ isa_aliases!(
     thumb, crate::isa::armv7::ThumbIsa, "ARMv7 Thumb mode"
 );
 isa_aliases!(
-    /// The rewrite types for x86-64.
-    x86, crate::isa::x86::X86Isa, "x86-64"
+    /// The rewrite types for x86-64, and helpers for building instructions
+    /// without naming `iced-x86` types: see [`bytes`](x86::bytes),
+    /// [`jmp`](x86::jmp), [`call`](x86::call), [`jcc`](x86::jcc) and
+    /// [`lea_rip`](x86::lea_rip).
+    x86, crate::isa::x86::X86Isa, "x86-64";
+    pub use super::x86_build::*;
 );
 
 pub use layout::{

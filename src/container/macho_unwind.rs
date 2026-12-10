@@ -51,19 +51,26 @@ pub fn shift_unwind_info(section: &mut [u8], growth_point: u64, delta: u64) -> R
         })
         .collect::<Result<_, String>>()?;
 
-    for i in 0..index_count {
+    for (i, (second_level, _)) in entries.iter().enumerate() {
         let e = index_off + i * 12;
         shift_at(section, e, growth_point, delta)?; // functionOffset
-        let (second_level, _) = entries[i];
-        if second_level != 0 {
-            let page = second_level as usize;
+        if *second_level != 0 {
+            let page = *second_level as usize;
             match rd(section, page)? {
                 UNWIND_SECOND_LEVEL_REGULAR => {
                     let entry_page_off = u16::from_le_bytes(
-                        section.get(page + 4..page + 6).ok_or("unwind_info: page")?.try_into().unwrap(),
+                        section
+                            .get(page + 4..page + 6)
+                            .ok_or("unwind_info: page")?
+                            .try_into()
+                            .unwrap(),
                     ) as usize;
                     let count = u16::from_le_bytes(
-                        section.get(page + 6..page + 8).ok_or("unwind_info: page")?.try_into().unwrap(),
+                        section
+                            .get(page + 6..page + 8)
+                            .ok_or("unwind_info: page")?
+                            .try_into()
+                            .unwrap(),
                     ) as usize;
                     for j in 0..count {
                         shift_at(section, page + entry_page_off + j * 8, growth_point, delta)?;
@@ -113,10 +120,14 @@ mod tests {
         put(&mut b, 20, 0x50); // index off
         put(&mut b, 24, 3); // index count (incl. sentinel)
         put(&mut b, 0x40, 0x9000); // personality slot (past growth point)
-        // index entries: (functionOffset, secondLevel, lsdaIndex)
-        for (i, (f, p, l)) in [(0x0100, 0x80, 0xc0), (0x2000, 0xa0, 0xc8), (0x3000, 0, 0xc8)]
-            .iter()
-            .enumerate()
+                                   // index entries: (functionOffset, secondLevel, lsdaIndex)
+        for (i, (f, p, l)) in [
+            (0x0100, 0x80, 0xc0),
+            (0x2000, 0xa0, 0xc8),
+            (0x3000, 0, 0xc8),
+        ]
+        .iter()
+        .enumerate()
         {
             put(&mut b, 0x50 + i * 12, *f);
             put(&mut b, 0x54 + i * 12, *p);
@@ -128,7 +139,7 @@ mod tests {
         b[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
         put(&mut b, 0x88, 0x0100); // before growth point
         put(&mut b, 0x90, 0x1800); // after
-        // compressed page @0xa0: entry 0x0000_0010 (relative) must not change
+                                   // compressed page @0xa0: entry 0x0000_0010 (relative) must not change
         put(&mut b, 0xa0, 3);
         put(&mut b, 0xac, 0x0000_0010);
         // LSDA record @0xc0
@@ -143,8 +154,16 @@ mod tests {
         shift_unwind_info(&mut b, 0x1000, 0x4000).unwrap();
         let g = |at: usize| rd(&b, at).unwrap();
         assert_eq!(g(0x40), 0xd000, "personality slot");
-        assert_eq!([g(0x50), g(0x5c), g(0x68)], [0x0100, 0x6000, 0x7000], "index functionOffsets");
-        assert_eq!([g(0x54), g(0x58)], [0x80, 0xc0], "intra-section offsets untouched");
+        assert_eq!(
+            [g(0x50), g(0x5c), g(0x68)],
+            [0x0100, 0x6000, 0x7000],
+            "index functionOffsets"
+        );
+        assert_eq!(
+            [g(0x54), g(0x58)],
+            [0x80, 0xc0],
+            "intra-section offsets untouched"
+        );
         assert_eq!([g(0x88), g(0x90)], [0x0100, 0x5800], "regular entries");
         assert_eq!(g(0xac), 0x10, "compressed entry is relative");
         assert_eq!([g(0xc0), g(0xc4)], [0x6000, 0x9000], "LSDA record");

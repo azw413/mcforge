@@ -198,7 +198,7 @@ fn decode_block(
     out: &mut SkipReport,
 ) {
     const RELA_ENTRY_SIZE: u64 = 24;
-    if block_size == 0 || block_size % RELA_ENTRY_SIZE != 0 {
+    if block_size == 0 || !block_size.is_multiple_of(RELA_ENTRY_SIZE) {
         return;
     }
     // Resolve block vaddr to a file offset via PT_LOAD, then
@@ -206,8 +206,15 @@ fn decode_block(
     let Some(block_off) = vaddr_to_file_offset(image, block_vaddr) else {
         return;
     };
-    let start = block_off as usize;
-    let end = start + block_size as usize;
+    let Ok(start) = usize::try_from(block_off) else {
+        return;
+    };
+    let Ok(block_len) = usize::try_from(block_size) else {
+        return;
+    };
+    let Some(end) = start.checked_add(block_len) else {
+        return;
+    };
     if end > raw_bytes.len() {
         return;
     }
@@ -229,7 +236,10 @@ fn decode_block(
         let Some(file_off) = vaddr_to_file_offset(image, r_offset) else {
             continue;
         };
-        out.spans.push(RelocSpan { file_offset: file_off, len });
+        out.spans.push(RelocSpan {
+            file_offset: file_off,
+            len,
+        });
     }
 }
 
@@ -275,8 +285,11 @@ fn vaddr_to_file_offset(image: &ElfImage, vaddr: u64) -> Option<u64> {
         if p.p_type != object::elf::PT_LOAD {
             continue;
         }
-        if vaddr >= p.p_vaddr && vaddr < p.p_vaddr + p.p_filesz {
-            return Some(p.p_offset + (vaddr - p.p_vaddr));
+        let Some(end) = p.p_vaddr.checked_add(p.p_filesz) else {
+            continue;
+        };
+        if vaddr >= p.p_vaddr && vaddr < end {
+            return p.p_offset.checked_add(vaddr - p.p_vaddr);
         }
     }
     None
@@ -287,44 +300,102 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vaddr_mapping_rejects_overflowing_program_header_extents() {
+        let mut image = ElfImage::default();
+        image
+            .program_headers
+            .push(crate::container::elf_image::ProgramHeader {
+                p_type: object::elf::PT_LOAD,
+                p_flags: 0,
+                p_offset: 0,
+                p_vaddr: u64::MAX - 7,
+                p_paddr: 0,
+                p_filesz: 0x20,
+                p_memsz: 0x20,
+                p_align: 1,
+            });
+
+        assert_eq!(vaddr_to_file_offset(&image, u64::MAX - 1), None);
+    }
+
+    #[test]
     fn merge_adjacent_combines_touching() {
         let s = vec![
-            RelocSpan { file_offset: 0x100, len: 8 },
-            RelocSpan { file_offset: 0x108, len: 8 },
-            RelocSpan { file_offset: 0x200, len: 4 },
+            RelocSpan {
+                file_offset: 0x100,
+                len: 8,
+            },
+            RelocSpan {
+                file_offset: 0x108,
+                len: 8,
+            },
+            RelocSpan {
+                file_offset: 0x200,
+                len: 4,
+            },
         ];
         let m = merge_adjacent(s);
         assert_eq!(m.len(), 2);
-        assert_eq!(m[0], RelocSpan { file_offset: 0x100, len: 16 });
-        assert_eq!(m[1], RelocSpan { file_offset: 0x200, len: 4 });
+        assert_eq!(
+            m[0],
+            RelocSpan {
+                file_offset: 0x100,
+                len: 16
+            }
+        );
+        assert_eq!(
+            m[1],
+            RelocSpan {
+                file_offset: 0x200,
+                len: 4
+            }
+        );
     }
 
     #[test]
     fn merge_adjacent_combines_overlap() {
         let s = vec![
-            RelocSpan { file_offset: 0x100, len: 8 },
-            RelocSpan { file_offset: 0x104, len: 8 },
+            RelocSpan {
+                file_offset: 0x100,
+                len: 8,
+            },
+            RelocSpan {
+                file_offset: 0x104,
+                len: 8,
+            },
         ];
-        assert_eq!(merge_adjacent(s), vec![RelocSpan { file_offset: 0x100, len: 12 }]);
+        assert_eq!(
+            merge_adjacent(s),
+            vec![RelocSpan {
+                file_offset: 0x100,
+                len: 12
+            }]
+        );
     }
 
     #[test]
     fn skipmap_emits_chunks() {
         let spans = vec![
-            RelocSpan { file_offset: 0x100, len: 8 },
-            RelocSpan { file_offset: 0x200, len: 4 },
+            RelocSpan {
+                file_offset: 0x100,
+                len: 8,
+            },
+            RelocSpan {
+                file_offset: 0x200,
+                len: 4,
+            },
         ];
         let map = SkipMap::new(&spans);
         let chunks: Vec<(u64, u64)> = map.encrypt_chunks(0x80, 0x300).collect();
-        assert_eq!(
-            chunks,
-            vec![(0x80, 0x80), (0x108, 0xf8), (0x204, 0xfc)]
-        );
+        assert_eq!(chunks, vec![(0x80, 0x80), (0x108, 0xf8), (0x204, 0xfc)]);
     }
 
     #[test]
     fn skipmap_handles_range_starting_inside_span() {
-        let spans = vec![RelocSpan { file_offset: 0x100, len: 8 }];
+        let spans = vec![RelocSpan {
+            file_offset: 0x100,
+            len: 8,
+        }];
         let map = SkipMap::new(&spans);
         let chunks: Vec<(u64, u64)> = map.encrypt_chunks(0x104, 0x200).collect();
         assert_eq!(chunks, vec![(0x108, 0xf8)]);
@@ -333,8 +404,14 @@ mod tests {
     #[test]
     fn range_overlaps_basic() {
         let spans = vec![
-            RelocSpan { file_offset: 0x100, len: 8 },
-            RelocSpan { file_offset: 0x200, len: 8 },
+            RelocSpan {
+                file_offset: 0x100,
+                len: 8,
+            },
+            RelocSpan {
+                file_offset: 0x200,
+                len: 8,
+            },
         ];
         assert!(range_overlaps(&spans, 0x104, 1));
         assert!(range_overlaps(&spans, 0xf0, 0x20));

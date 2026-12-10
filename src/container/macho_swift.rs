@@ -24,9 +24,7 @@
 use std::collections::HashMap;
 
 use crate::container::macho_image::MachOImage;
-use crate::container::macho_objc::{
-    build_chained_fixup_map, ChainedFixupMap, ChainedFixupTarget,
-};
+use crate::container::macho_objc::{build_chained_fixup_map, ChainedFixupMap, ChainedFixupTarget};
 
 /// Owned snapshot of an image's Swift metadata, built once via
 /// [`read_swift_metadata`] and then read freely.
@@ -264,7 +262,9 @@ impl<'a> SwiftReader<'a> {
         let off = self.image.layout.file_offset_for_vaddr(vaddr)? as usize;
         let tail = self.image.raw_bytes.get(off..)?;
         let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
-        std::str::from_utf8(&tail[..end]).ok().map(|s| s.to_string())
+        std::str::from_utf8(&tail[..end])
+            .ok()
+            .map(|s| s.to_string())
     }
 
     /// Resolve a 32-bit relative pointer field whose value lives
@@ -540,9 +540,7 @@ impl<'a> SwiftReader<'a> {
         let access_vaddr = self.resolve_relative(desc_vaddr + 12);
         let field_desc_vaddr = self.resolve_relative(desc_vaddr + 16);
 
-        let mangled_name = self
-            .read_cstr_at_vaddr(name_vaddr)
-            .unwrap_or_default();
+        let mangled_name = self.read_cstr_at_vaddr(name_vaddr).unwrap_or_default();
 
         let field_list = field_desc_vaddr
             .and_then(|v| fields.get(&v))
@@ -550,7 +548,8 @@ impl<'a> SwiftReader<'a> {
             .unwrap_or_default();
 
         let vtable = if kind == SwiftTypeKind::Class {
-            self.parse_class_vtable(desc_vaddr, flags).unwrap_or_default()
+            self.parse_class_vtable(desc_vaddr, flags)
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -589,11 +588,7 @@ impl<'a> SwiftReader<'a> {
     /// same class — the lookups would be best-effort even if we
     /// implemented them). When unsupported trailers are present
     /// we conservatively return no v-table.
-    fn parse_class_vtable(
-        &self,
-        desc_vaddr: u64,
-        flags: u32,
-    ) -> Option<Vec<SwiftVTableEntry>> {
+    fn parse_class_vtable(&self, desc_vaddr: u64, flags: u32) -> Option<Vec<SwiftVTableEntry>> {
         if flags & cdflags::CLASS_HAS_VTABLE == 0 {
             return None;
         }
@@ -626,15 +621,9 @@ impl<'a> SwiftReader<'a> {
             let entry_vaddr = entries_base + (k as u64) * 8;
             let impl_field_vaddr = entry_vaddr;
             let flags_vaddr = entry_vaddr + 4;
-            let impl_vaddr = self
-                .resolve_relative(impl_field_vaddr)
-                .or_else(|| {
-                    // Some entries are absolute pointers under
-                    // chained fixups (e.g. resilient overrides);
-                    // we don't try to handle those — record 0.
-                    None
-                })
-                .unwrap_or(0);
+            // Some entries are absolute pointers under chained fixups (e.g.
+            // resilient overrides); we don't try to handle those — record 0.
+            let impl_vaddr = self.resolve_relative(impl_field_vaddr).unwrap_or(0);
             let entry_flags = self.read_u32_at_vaddr(flags_vaddr).unwrap_or(0);
             out.push(SwiftVTableEntry {
                 impl_vaddr,
@@ -867,7 +856,11 @@ mod tests {
             .expect("Mood enum present");
         assert_eq!(mood.kind, SwiftTypeKind::Enum);
         let case_names: Vec<&str> = mood.fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(case_names, vec!["happy", "sad", "neutral"], "enum case order");
+        assert_eq!(
+            case_names,
+            vec!["happy", "sad", "neutral"],
+            "enum case order"
+        );
 
         let greeting = md
             .types
@@ -901,11 +894,7 @@ mod tests {
         // Every entry should point inside the image's __TEXT or be
         // a recognised null/imported slot. We accept zero for
         // resilient overrides, but the majority should be live.
-        let live = greeting
-            .vtable
-            .iter()
-            .filter(|e| e.impl_vaddr != 0)
-            .count();
+        let live = greeting.vtable.iter().filter(|e| e.impl_vaddr != 0).count();
         assert!(
             live >= 1,
             "expected at least one live vtable impl: {:?}",

@@ -10,10 +10,7 @@ use crate::mc::{
 /// Encode a sequence of templates at consecutive 4-byte addresses starting at
 /// `base`, then linear-sweep them back to a `Vec<DecodedInstruction>`. The
 /// CFG builder consumes the result.
-fn cfg_from_templates(
-    base: u64,
-    templates: Vec<aarch64::InstructionTemplate>,
-) -> ControlFlowGraph {
+fn cfg_from_templates(base: u64, templates: Vec<aarch64::InstructionTemplate>) -> ControlFlowGraph {
     let mut bytes = Vec::with_capacity(templates.len() * 4);
     for (index, mut template) in templates.into_iter().enumerate() {
         template.address = base + (index as u64) * 4;
@@ -21,8 +18,7 @@ fn cfg_from_templates(
             .unwrap_or_else(|err| panic!("encode {:?}: {err:?}", template.mnemonic));
         bytes.extend_from_slice(&word.to_le_bytes());
     }
-    let instructions =
-        aarch64::disassemble_bytes(base, &bytes).expect("synthetic stream decodes");
+    let instructions = aarch64::disassemble_bytes(base, &bytes).expect("synthetic stream decodes");
     build_cfg(&instructions)
 }
 
@@ -220,7 +216,10 @@ fn loop_back_edge_resolves_to_block_id() {
 
     let loop_block = &cfg.blocks[0];
     assert_eq!(loop_block.start, 0x1000);
-    let cj = loop_block.successors.iter().find(|edge| edge.kind == EdgeKind::BranchTaken);
+    let cj = loop_block
+        .successors
+        .iter()
+        .find(|edge| edge.kind == EdgeKind::BranchTaken);
     assert_eq!(
         cj.unwrap().target,
         EdgeTarget::Block(BasicBlockId(0)),
@@ -243,15 +242,15 @@ fn branch_into_middle_splits_a_would_be_block() {
     let cfg = cfg_from_templates(
         0x1000,
         vec![
-            nop(),         // 0x1000
-            nop(),         // 0x1004
-            nop(),         // 0x1008  <- branch target
-            nop(),         // 0x100c
-            nop(),         // 0x1010
-            nop(),         // 0x1014
-            nop(),         // 0x1018
-            beq(0x1008),   // 0x101c
-            ret(),         // 0x1020
+            nop(),       // 0x1000
+            nop(),       // 0x1004
+            nop(),       // 0x1008  <- branch target
+            nop(),       // 0x100c
+            nop(),       // 0x1010
+            nop(),       // 0x1014
+            nop(),       // 0x1018
+            beq(0x1008), // 0x101c
+            ret(),       // 0x1020
         ],
     );
     // Expected blocks: 0x1000-0x1008 (head) ; 0x1008-0x1020 (loop body w/
@@ -266,7 +265,10 @@ fn branch_into_middle_splits_a_would_be_block() {
     // the builder records that as a Fallthrough edge so backward analyses see it.
     assert_eq!(head.successors.len(), 1);
     assert_eq!(head.successors[0].kind, EdgeKind::Fallthrough);
-    assert_eq!(head.successors[0].target, EdgeTarget::Block(BasicBlockId(1)));
+    assert_eq!(
+        head.successors[0].target,
+        EdgeTarget::Block(BasicBlockId(1))
+    );
 
     let body = &cfg.blocks[1];
     assert_eq!(body.start, 0x1008);

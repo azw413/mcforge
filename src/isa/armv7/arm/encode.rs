@@ -49,11 +49,11 @@
 //! Codes not yet inverted (`%C`, `%P`, `%S`, `%W` standalone)
 //! cause [`EncodeError::UnsupportedFormatCode`].
 
-use crate::isa::armv7::neon_table_generated::NeonOpcodeGenerated;
-use crate::isa::armv7::operand::{DecodedOperand, EncodeError, Register};
 use super::table_generated::{
     ArmMnemonicGenerated, ArmOpcodeGenerated, ARM_OPCODE_TABLE_GENERATED,
 };
+use crate::isa::armv7::neon_table_generated::NeonOpcodeGenerated;
+use crate::isa::armv7::operand::{DecodedOperand, EncodeError, Register};
 
 /// Encode a NEON / coprocessor row by extracting the
 /// full-word OpaqueBits the decoder emitted. NEON's elaborate
@@ -155,12 +155,8 @@ pub fn encode_with_format(
             } else {
                 ""
             };
-            let (new_word, consumed) = encode_walk_inner(
-                inner_str,
-                word,
-                &operands[operand_idx..],
-                address,
-            )?;
+            let (new_word, consumed) =
+                encode_walk_inner(inner_str, word, &operands[operand_idx..], address)?;
             word = new_word;
             operand_idx += consumed;
             i = j + 2;
@@ -222,9 +218,7 @@ pub fn encode_with_format(
             continue;
         }
         // Other display-only.
-        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q')
-            && bitfield.is_empty()
-        {
+        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q') && bitfield.is_empty() {
             continue;
         }
         let slot = operand_idx;
@@ -272,8 +266,7 @@ fn encode_walk_inner(
             } else {
                 ""
             };
-            let (new_word, c) =
-                encode_walk_inner(inner_str, word, &operands[consumed..], address)?;
+            let (new_word, c) = encode_walk_inner(inner_str, word, &operands[consumed..], address)?;
             word = new_word;
             consumed += c;
             i = j + 2;
@@ -327,9 +320,7 @@ fn encode_walk_inner(
             }
             continue;
         }
-        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q')
-            && bitfield.is_empty()
-        {
+        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q') && bitfield.is_empty() {
             continue;
         }
         let operand = operands.get(consumed).ok_or(EncodeError::ArityMismatch {
@@ -416,8 +407,7 @@ fn pack_operand(
         b'b' if bitfield.is_empty() => {
             // 24-bit signed branch offset shifted right by 2.
             let target = expect_branch_target(operand, slot, "b")?;
-            let displacement =
-                (target as i64).wrapping_sub(address as i64).wrapping_sub(8);
+            let displacement = (target as i64).wrapping_sub(address as i64).wrapping_sub(8);
             if displacement % 4 != 0 {
                 return Err(EncodeError::BranchOutOfRange {
                     slot,
@@ -442,8 +432,7 @@ fn pack_operand(
             // BLX(1): like %b but with an extra half-word
             // (bit 24 = H) for ±2-byte alignment.
             let target = expect_branch_target(operand, slot, "B")?;
-            let displacement =
-                (target as i64).wrapping_sub(address as i64).wrapping_sub(8);
+            let displacement = (target as i64).wrapping_sub(address as i64).wrapping_sub(8);
             if displacement % 2 != 0 {
                 return Err(EncodeError::BranchOutOfRange {
                     slot,
@@ -609,7 +598,11 @@ fn unwrap_bitfield(s: &str, slot: usize, code: &'static str) -> Result<(u8, u8),
 
 fn place_field(word: &mut u32, lo: u8, hi: u8, value: u32) {
     let width = hi - lo + 1;
-    let mask = if width >= 32 { u32::MAX } else { (1u32 << width) - 1 };
+    let mask = if width >= 32 {
+        u32::MAX
+    } else {
+        (1u32 << width) - 1
+    };
     *word &= !(mask << lo);
     *word |= (value & mask) << lo;
 }
@@ -629,7 +622,11 @@ fn place_unsigned(
         });
     }
     let width = hi - lo + 1;
-    let max = if width >= 63 { i64::MAX } else { (1i64 << width) - 1 };
+    let max = if width >= 63 {
+        i64::MAX
+    } else {
+        (1i64 << width) - 1
+    };
     if value > max {
         return Err(EncodeError::ImmediateOutOfRange {
             slot,
@@ -717,6 +714,7 @@ fn operand_kind(o: &DecodedOperand) -> &'static str {
 /// the 12-bit raw encoding (rot4 in `[11:8]`, imm8 in `[7:0]`),
 /// or `None` if `value` cannot be expressed as any rotation
 /// of an 8-bit value.
+#[cfg(test)]
 fn arm_expand_imm_inverse(value: u32) -> Option<u32> {
     if value <= 0xff {
         return Some(value);
@@ -805,10 +803,8 @@ mod tests {
         // original bytes via encode_with_row.
         use crate::isa::armv7::arm::sweep::disassemble_bytes;
         let bytes: &[u8] = &[
-            0x04, 0xe0, 0x2d, 0xe5,
-            0x04, 0xe0, 0x9f, 0xe5,
-            0x0e, 0xe0, 0x8f, 0xe0,
-            0x08, 0xf0, 0xbe, 0xe5,
+            0x04, 0xe0, 0x2d, 0xe5, 0x04, 0xe0, 0x9f, 0xe5, 0x0e, 0xe0, 0x8f, 0xe0, 0x08, 0xf0,
+            0xbe, 0xe5,
         ];
         let base = 0xf84u64;
         let insns = disassemble_bytes(base, bytes).expect("sweep");

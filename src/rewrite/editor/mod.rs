@@ -51,36 +51,34 @@ use crate::isa::aarch64::{self, Aarch64Isa, DisassembleError, EncodeError};
 use crate::isa::armv7::arm::ArmIsa;
 use crate::isa::armv7::ThumbIsa;
 use crate::isa::x86;
-use crate::isa::Isa;
+use crate::isa::{Isa, RewriteBackend};
 use crate::mc::{build_cfg, ControlFlowGraph};
 use crate::rewrite::commit::commit_to_container;
 use crate::rewrite::emit::{emit, EmitError};
-use crate::rewrite::ir::{
-    RewriteInstruction, RewriteOp, RewriteOperand, Target,
-};
+use crate::rewrite::ir::{RewriteInstruction, RewriteOp, RewriteOperand, Target};
 use crate::rewrite::layout::{lay_out, lay_out_for_size, lay_out_scattered, LayoutError};
 use crate::rewrite::plan::{PlanError, RewritePlan};
 use crate::rewrite::EmitOutput;
 
-mod error;
-mod commit;
-mod pe_x86;
-mod lift;
-mod symbols;
-mod placement;
-mod macho;
 mod append;
+mod commit;
+mod dependencies;
+mod error;
 mod exports;
 mod initialisers;
-mod dependencies;
+mod lift;
+mod macho;
+mod pe_x86;
+mod placement;
+mod symbols;
 
+use commit::*;
 pub use error::EditError;
 pub use initialisers::InitialiserPosition;
 pub use lift::{LiftMode, LiftOptions, LiftReport};
+use pe_x86::*;
 pub use pe_x86::{RelocateOptions, X86LiftedTextSection};
 pub use placement::ScatterPlacement;
-use commit::*;
-use pe_x86::*;
 
 // The instruction type of the AArch64-only paths (`add_initialiser`, whose
 // wrapper is built from AArch64 templates).
@@ -212,9 +210,15 @@ pub struct BinaryState {
     /// uniform-shift growth geometry `(growth_point, delta)`. Commit
     /// routes to [`Self::build_grown_macho`] when this is set.
     pending_text_grow: Option<(u64, u64)>,
-    /// Names given to the appended segments/sections. Random per editor
+    /// Names given to the appended segments/sections. Deterministic per editor
     /// unless set via [`Self::set_appended_section_names`].
     appended_names: AppendedSectionNames,
+    /// A whole-binary operation mutated format-specific image state that the
+    /// neutral [`Container`] cannot represent (for example Mach-O load-command
+    /// removal). [`BinaryEditor::commit`] must reject this state rather than
+    /// returning an apparently complete container that omits it;
+    /// `commit_to_bytes` lowers it through the format writer instead.
+    requires_writer_commit: bool,
 }
 pub use crate::container::AppendedSectionNames;
 /// Opaque handle to a reserved text-space region. Passed back to the
@@ -250,7 +254,7 @@ pub struct Reservation {
 /// [`BinaryEditor::text`] so the parent editor can hold `&mut`
 /// references to both scopes via destructuring.
 #[derive(Debug, Clone)]
-pub struct LiftedTextSection<I: Isa> {
+pub struct LiftedTextSection<I: RewriteBackend> {
     /// Section id we're rewriting.
     section_id: SectionId,
     /// Base address the section loads at.
@@ -370,10 +374,11 @@ enum RetainedPlanAny {
 /// "generic `I` → erased enum" problem `LiftedTextSectionAny` solves at its
 /// construction sites — but here `I` is a type parameter, not a matched
 /// concrete type, so we recover the concrete ISA by `Any`-downcasting (every
-/// `Isa` is `'static`, so this is a `TypeId` check). Panics only if a new ISA
-/// is added without a matching arm here, which is caught immediately by the
-/// `add_function*` tests.
-fn wrap_retained_plan<I: Isa>(plan: RewritePlan<I>) -> RetainedPlanAny {
+/// `Isa` is `'static`, so this is a `TypeId` check). Public generic entry
+/// points reject other backends with [`EditError::UnsupportedInstructionSet`]
+/// before retaining a plan, so reaching the final `unreachable!` means a new
+/// built-in ISA was added without updating both places.
+fn wrap_retained_plan<I: RewriteBackend>(plan: RewritePlan<I>) -> RetainedPlanAny {
     use std::any::Any;
     // `Option<RewritePlan<I>>` lets us `take` the concrete value out of the
     // `&mut dyn Any` once a downcast matches, without cloning or transmuting.
@@ -388,9 +393,7 @@ fn wrap_retained_plan<I: Isa>(plan: RewritePlan<I>) -> RetainedPlanAny {
     if let Some(p) = any.downcast_mut::<Option<RewritePlan<ArmIsa>>>() {
         return RetainedPlanAny::Arm(p.take().expect("plan present"));
     }
-    if let Some(p) =
-        any.downcast_mut::<Option<RewritePlan<crate::isa::x86::X86Isa>>>()
-    {
+    if let Some(p) = any.downcast_mut::<Option<RewritePlan<crate::isa::x86::X86Isa>>>() {
         return RetainedPlanAny::X86(p.take().expect("plan present"));
     }
     unreachable!("RetainedPlanAny has no variant for this Isa — add one");
@@ -474,11 +477,7 @@ impl AppendedFunctionsState {
     /// references resolve to the rebased addresses. Updates
     /// `self.segment_vaddr` / `self.bytes` and returns the rebuilt concatenated
     /// bytes (which equal the new `self.bytes`).
-    fn rebase(
-        &mut self,
-        new_base: u64,
-        container: &mut Container,
-    ) -> Result<Vec<u8>, EditError> {
+    fn rebase(&mut self, new_base: u64, container: &mut Container) -> Result<Vec<u8>, EditError> {
         let old_base = self.segment_vaddr;
 
         // Phase 1: move every appended symbol — functions AND data blobs — to its
@@ -553,7 +552,11 @@ impl AppendedFunctionsState {
                     }
                     bytes[start..end].copy_from_slice(&emitted.bytes);
                 }
-                RetainedAppend::Data { offset, bytes: data, .. } => {
+                RetainedAppend::Data {
+                    offset,
+                    bytes: data,
+                    ..
+                } => {
                     let start = *offset as usize;
                     let end = start + data.len();
                     if end > bytes.len() {
@@ -604,7 +607,7 @@ mod sealed {
 /// An instruction set [`BinaryEditor::lift`] lifts into a
 /// [`LiftedTextSection`]: AArch64, Thumb or ARM. (x86 sections are
 /// [`X86LiftedTextSection`]s.) Sealed: implemented only by this crate.
-pub trait LiftedIsa: Isa + sealed::Sealed {
+pub trait LiftedIsa: RewriteBackend + sealed::Sealed {
     #[doc(hidden)]
     const NAME: &'static str;
     #[doc(hidden)]

@@ -27,12 +27,14 @@
 //!
 //! ## What this module deliberately doesn't do
 //!
-//! - **Editing.** The writer takes a `Container` after edits have
-//!   already been applied. Stage 6 will need to teach it how to
-//!   recompute layout when text grows.
-//! - **Hash table regeneration.** We byte-copy `.gnu.hash` from
-//!   input. Bucket / chain / bloom contents reference dynsym
-//!   indices, not addresses, so they survive identity round-trip.
+//! - **Editing policy.** The writer takes a `Container` after edits have
+//!   already been applied. The caller chooses the layout policy: identity
+//!   round-trip through [`write`], or an appended PT_LOAD through the
+//!   append-segment entry points.
+//! - **Hash table regeneration in the identity path.** [`write`] byte-copies
+//!   `.gnu.hash` from input. Bucket / chain / bloom contents reference dynsym
+//!   indices, not addresses, so they survive identity round-trip; the append
+//!   path regenerates it when exports change.
 //! - **`.shstrtab` placement.** Writer puts it wherever it likes;
 //!   the input's position isn't preserved. Doesn't affect runtime
 //!   behaviour — `.shstrtab` is metadata for tools, not the loader.
@@ -69,9 +71,8 @@ pub(crate) struct AppendedSegment {
     /// at virtual address `vaddr + offset`.
     pub bytes: Vec<u8>,
     /// Section name to give this segment in the output's section
-    /// header table. [`AppendedSegment::new`] picks a random name (see
-    /// [`AppendedSectionNames::random`](crate::container::AppendedSectionNames::random));
-    /// the editor overrides it with its configured name.
+    /// header table. [`AppendedSegment::new`] picks the deterministic default
+    /// name; the editor overrides it with its configured name.
     pub section_name: String,
     /// PT_LOAD `p_flags` for the appended segment when emitted as a
     /// single PT_LOAD (i.e. when [`Self::code_len`] is zero or
@@ -103,7 +104,7 @@ impl AppendedSegment {
         Self {
             vaddr,
             bytes,
-            section_name: crate::container::AppendedSectionNames::random().code,
+            section_name: crate::container::AppendedSectionNames::deterministic().code,
             p_flags: elf::PF_R | elf::PF_W | elf::PF_X,
             code_len: 0,
         }
@@ -150,7 +151,7 @@ fn compute_code_data_split(appended: &AppendedSegment) -> CodeDataSplit {
     // the data half's vaddr won't satisfy ELF's
     // `vaddr % page == file_offset % page` rule. Detect and
     // fail loudly instead of silently corrupting layout.
-    if code_len % APPEND_PAGE_ALIGN != 0 {
+    if !code_len.is_multiple_of(APPEND_PAGE_ALIGN) {
         // Not strictly fatal — many test fixtures use small
         // code_len without a real page alignment. Log via
         // eprintln (no log dep in this crate); writer
@@ -159,7 +160,9 @@ fn compute_code_data_split(appended: &AppendedSegment) -> CodeDataSplit {
         // should ensure pre-padding.
         return CodeDataSplit { code_split: 0 };
     }
-    CodeDataSplit { code_split: code_len }
+    CodeDataSplit {
+        code_split: code_len,
+    }
 }
 
 /// Pick a virtual address for an appended segment: the maximum
@@ -191,11 +194,7 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
         .iter()
         .enumerate()
         .find_map(|(i, section)| {
-            let original = image
-                .section_layout
-                .get(i)
-                .map(|l| l.sh_size)
-                .unwrap_or(0);
+            let original = image.section_layout.get(i).map(|l| l.sh_size).unwrap_or(0);
             if section.bytes.len() as u64 > original && original > 0 {
                 Some(GrowingSection {
                     index: i,
@@ -213,7 +212,10 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
     // ELF bitness: aarch64 → 64-bit, ARMv7 → 32-bit. Set
     // by container.architecture; the existing aarch64 paths
     // continue to use 64-bit unchanged.
-    let is_64 = matches!(container.architecture, Architecture::Aarch64 | Architecture::X86_64);
+    let is_64 = matches!(
+        container.architecture,
+        Architecture::Aarch64 | Architecture::X86_64
+    );
 
     let mut buffer = Vec::new();
     let mut writer = Writer::new(Endianness::Little, is_64, &mut buffer);
@@ -240,17 +242,18 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
     let mut section_index_lookup: HashMap<SectionId, u32> = HashMap::new();
 
     for (i, section) in container.sections.iter().enumerate() {
-        let layout = image
-            .section_layout
-            .get(i)
-            .copied()
-            .unwrap_or(crate::container::SectionLayout {
-                sh_offset: 0,
-                sh_size: 0,
-                sh_link: 0,
-                sh_info: 0,
-                sh_entsize: 0,
-            });
+        let layout =
+            image
+                .section_layout
+                .get(i)
+                .copied()
+                .unwrap_or(crate::container::SectionLayout {
+                    sh_offset: 0,
+                    sh_size: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                });
 
         let name_id = if section.name.is_empty() {
             None
@@ -381,7 +384,9 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
         // we pad with AArch64 NOPs (`0xd503201f` little-endian) so
         // execution that falls through landing there is well-
         // defined; everything else gets zeros.
-        let trailing = plan.in_place_extent.saturating_sub(section.bytes.len() as u64);
+        let trailing = plan
+            .in_place_extent
+            .saturating_sub(section.bytes.len() as u64);
         if trailing > 0 {
             if section_is_executable(section) {
                 emit_nop_padding(&mut writer, trailing as usize, container.architecture);
@@ -477,7 +482,7 @@ fn build_section_header(section: &Section, plan: &PlannedSection) -> SectionHead
     let sh_type = if section.name == ".shstrtab" {
         elf::SHT_PROGBITS
     } else {
-        section.raw_sh_type.unwrap_or_else(|| match section.kind {
+        section.raw_sh_type.unwrap_or(match section.kind {
             SectionKind::Text | SectionKind::Data | SectionKind::Rodata => elf::SHT_PROGBITS,
             SectionKind::Bss => elf::SHT_NOBITS,
             SectionKind::Debug => elf::SHT_PROGBITS,
@@ -488,9 +493,7 @@ fn build_section_header(section: &Section, plan: &PlannedSection) -> SectionHead
         Some(crate::container::SectionFlags::Elf { sh_flags }) => sh_flags,
         None => default_sh_flags_for_kind(section.kind),
     };
-    let sh_offset = if plan.is_nobits {
-        plan.sh_offset
-    } else if plan.sh_offset > 0 {
+    let sh_offset = if plan.is_nobits || plan.sh_offset > 0 {
         plan.sh_offset
     } else {
         plan.file_offset
@@ -530,7 +533,7 @@ struct GrowingSection {
     original_extent: u64,
 }
 
-/// Stage 6.3: emit an ELF byte stream when one section's content
+/// Emit an ELF byte stream when one section's content
 /// has grown past its source extent. Strategy:
 ///
 ///   1. Original section keeps its source `sh_offset` / `sh_addr`,
@@ -571,8 +574,7 @@ fn write_with_appended_segment(
     // the grown section's nominal end too, since some inputs have a
     // lone trailing section that's not in any PT_LOAD's memsz.
     let base_vaddr = pick_append_vaddr(image);
-    let new_seg_vaddr =
-        base_vaddr.max(grown_section.address + grown.original_extent);
+    let new_seg_vaddr = base_vaddr.max(grown_section.address + grown.original_extent);
     let new_seg_vaddr = align_up(new_seg_vaddr, APPEND_PAGE_ALIGN);
 
     // Build the original-extent stub bytes: NOPs everywhere except
@@ -592,7 +594,7 @@ fn write_with_appended_segment(
 }
 
 /// Shared driver for "emit ELF with one extra appended PT_LOAD R-X
-/// segment." Used by the Stage 6.3 grown-text path and the
+/// segment." Used by the grown-text path and the
 /// add-function path. The original sections are written at their
 /// source offsets (with optional byte overrides per section index
 /// in `section_byte_overrides`); the appended segment's bytes go in
@@ -646,7 +648,10 @@ pub(crate) fn write_with_appended_segment_inner(
     // the appended segment's bytes follow the section header table.
     // ---------------------------------------------------------------
 
-    let is_64 = matches!(container.architecture, Architecture::Aarch64 | Architecture::X86_64);
+    let is_64 = matches!(
+        container.architecture,
+        Architecture::Aarch64 | Architecture::X86_64
+    );
     let mut buffer = Vec::new();
     let mut writer = Writer::new(Endianness::Little, is_64, &mut buffer);
 
@@ -670,17 +675,18 @@ pub(crate) fn write_with_appended_segment_inner(
     }
     let mut prepped: Vec<SectionPrep> = Vec::with_capacity(container.sections.len());
     for (i, section) in container.sections.iter().enumerate() {
-        let layout = image
-            .section_layout
-            .get(i)
-            .copied()
-            .unwrap_or(crate::container::SectionLayout {
-                sh_offset: 0,
-                sh_size: 0,
-                sh_link: 0,
-                sh_info: 0,
-                sh_entsize: 0,
-            });
+        let layout =
+            image
+                .section_layout
+                .get(i)
+                .copied()
+                .unwrap_or(crate::container::SectionLayout {
+                    sh_offset: 0,
+                    sh_size: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_entsize: 0,
+                });
         let name_id = if section.name.is_empty() {
             None
         } else {
@@ -1128,9 +1134,7 @@ fn build_original_extent_stub_x86(
         if symbol.kind != SymbolKind::Function || symbol.section != Some(section.id) {
             continue;
         }
-        if symbol.address < section.address
-            || symbol.address >= section.address + original_extent
-        {
+        if symbol.address < section.address || symbol.address >= section.address + original_extent {
             continue;
         }
         let symbol_offset = symbol.address - section.address;
@@ -1178,9 +1182,7 @@ fn build_original_extent_stub_aarch64(
         if symbol.section != Some(section.id) {
             continue;
         }
-        if symbol.address < section.address
-            || symbol.address >= section.address + original_extent
-        {
+        if symbol.address < section.address || symbol.address >= section.address + original_extent {
             continue;
         }
         let symbol_offset = symbol.address - section.address;
@@ -1250,9 +1252,7 @@ fn build_original_extent_stub_arm(
         // Strip the Thumb low-bit before range checks.
         let entry_addr = symbol.address & !1u64;
         let is_thumb = symbol.address & 1 == 1;
-        if entry_addr < section.address
-            || entry_addr >= section.address + original_extent
-        {
+        if entry_addr < section.address || entry_addr >= section.address + original_extent {
             continue;
         }
         let symbol_offset = entry_addr - section.address;
@@ -1291,8 +1291,8 @@ fn build_original_extent_stub_arm(
             let i2 = ((off >> 22) & 0x1) as u32;
             let j1 = (!i1 ^ s) & 0x1;
             let j2 = (!i2 ^ s) & 0x1;
-            let hw1: u16 = (0xf000 | (s << 10) | imm10 as u32) as u16;
-            let hw2: u16 = (0x9000 | (j1 << 13) | (j2 << 11) | imm11 as u32) as u16;
+            let hw1: u16 = (0xf000 | (s << 10) | imm10) as u16;
+            let hw2: u16 = (0x9000 | (j1 << 13) | (j2 << 11) | imm11) as u16;
             if dst + 4 > bytes.len() {
                 return Err(ContainerWriteError::ObjectWrite(format!(
                     "function {} at offset {dst:#x} doesn't fit in original extent {original_extent}",

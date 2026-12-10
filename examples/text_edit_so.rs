@@ -49,7 +49,10 @@
 
 use mcforge::container::Container;
 use mcforge::isa::aarch64::{self, Aarch64Mnemonic, DecodedOperand, Register, RegisterClass};
-use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+use mcforge::rewrite::{
+    aarch64::{RewriteInstruction, RewriteOperand},
+    BinaryEditor,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -88,7 +91,8 @@ fn main() -> ExitCode {
     // ---------------------------------------------------------------
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let text = editor
-        .text::<mcforge::isa::aarch64::Aarch64Isa>().expect("aarch64 text section");
+        .text::<mcforge::isa::aarch64::Aarch64Isa>()
+        .expect("aarch64 text section");
     println!(
         "editor opened: base=0x{:x}, {} instructions",
         text.base_address(),
@@ -113,9 +117,7 @@ fn main() -> ExitCode {
     let lsl_index = text
         .instructions()
         .iter()
-        .position(|insn| {
-            insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl
-        })
+        .position(|insn| insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl)
         .expect("greet_double should contain an `lsl` instruction");
     let lsl_address = text.instructions()[lsl_index].address;
     let original_lsl = &text.instructions()[lsl_index];
@@ -134,10 +136,7 @@ fn main() -> ExitCode {
     // shift amount as an immediate. We construct a new shift
     // amount of 2 (multiply by 4) while preserving Wd and Wn.
     // ---------------------------------------------------------------
-    let (rd, rn) = match (
-        &original_lsl.operands[0],
-        &original_lsl.operands[1],
-    ) {
+    let (rd, rn) = match (&original_lsl.operands[0], &original_lsl.operands[1]) {
         (DecodedOperand::Register(rd), DecodedOperand::Register(rn)) => (rd.clone(), rn.clone()),
         other => panic!("unexpected lsl operand shape: {other:?}"),
     };
@@ -169,11 +168,16 @@ fn main() -> ExitCode {
     // Step 5: install the new instruction.
     // ---------------------------------------------------------------
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .replace_instruction_at(lsl_address, new_instruction)
         .expect("replace_instruction_at");
-    println!("installed `lsl {wd}, {wn}, #2` (n*4) at 0x{:x}", lsl_address,
-             wd = format_register(&rd), wn = format_register(&rn));
+    println!(
+        "installed `lsl {wd}, {wn}, #2` (n*4) at 0x{:x}",
+        lsl_address,
+        wd = format_register(&rd),
+        wn = format_register(&rn)
+    );
 
     // ---------------------------------------------------------------
     // Step 6: commit through to bytes and write.
@@ -184,7 +188,10 @@ fn main() -> ExitCode {
     // Note: commit_to_bytes consumes the editor. Capture any state
     // we'll need afterwards (here, the base address) first.
     // ---------------------------------------------------------------
-    let base_address = editor.text::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().base_address();
+    let base_address = editor
+        .text::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .base_address();
     let rewritten = editor.commit_to_bytes().expect("commit_to_bytes");
     let out_path = PathBuf::from("/tmp/libgreet_text_edit_example.so");
     std::fs::write(&out_path, &rewritten).expect("write rewritten .so");
@@ -254,7 +261,11 @@ fn format_register(r: &Register) -> String {
     match (r.class, r.index) {
         (RegisterClass::W | RegisterClass::X, 31) => format!("{prefix}zr"),
         (RegisterClass::WOrSp | RegisterClass::XOrSp, 31) => {
-            if prefix == 'w' { "wsp".into() } else { "sp".into() }
+            if prefix == 'w' {
+                "wsp".into()
+            } else {
+                "sp".into()
+            }
         }
         _ => format!("{prefix}{}", r.index),
     }

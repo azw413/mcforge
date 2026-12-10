@@ -1,11 +1,14 @@
-//! Building x86-64 code for rewrite plans: synthesized instructions, and
-//! the standard frame [`BinaryState::add_x86_function`] wraps around a body.
+//! Building x86-64 code for rewrite plans: synthesized instructions (the
+//! public builders are in `rewrite::x86`), and the standard frame [`BinaryState::add_x86_function`] wraps around a body.
 //!
 //! [`BinaryState::add_x86_function`]: crate::rewrite::BinaryState::add_x86_function
 
-use super::{encode_instruction, Bitness, EncodeError, X86Isa, X86Operand};
-use crate::rewrite::ir::{RewriteInstruction, RewriteOperand};
-use iced_x86::{Code, Instruction, MemoryOperand, Register};
+use super::{
+    encode_instruction, Bitness, EncodeError, SynthesizedInstruction, X86Isa, X86Mnemonic,
+    X86Operand,
+};
+use crate::isa::ir::{RewriteInstruction, RewriteOperand};
+use iced_x86::Instruction;
 
 /// A plan instruction from a complete iced [`Instruction`] whose RIP-relative
 /// memory operand and branch target (if any) are *absolute* addresses, as
@@ -14,9 +17,9 @@ use iced_x86::{Code, Instruction, MemoryOperand, Register};
 ///
 /// Its size is fixed (RIP-relative operands always use disp32, and the
 /// instruction's `Code` fixes any branch form), so it is recorded as both
-/// its source and layout size. Prefer [`RewriteOperand::Branch`] for plain
-/// branches to code: those get symbolic targets and branch relaxation.
-pub fn synthesized(instr: Instruction) -> Result<RewriteInstruction<X86Isa>, EncodeError> {
+/// its source and layout size. Exposed publicly only through the unstable
+/// [`super::iced`] module; the `rewrite::x86` builders wrap it.
+pub(crate) fn synthesized(instr: Instruction) -> Result<RewriteInstruction<X86Isa>, EncodeError> {
     // Measure the encoding near its target so a RIP-relative or branch
     // displacement is in reach; the size doesn't depend on the address.
     let probe = if instr.is_ip_rel_memory_operand() {
@@ -28,32 +31,14 @@ pub fn synthesized(instr: Instruction) -> Result<RewriteInstruction<X86Isa>, Enc
     };
     let size = encode_instruction(&instr, probe, Bitness::Bits64)?.len() as u64;
     Ok(RewriteInstruction {
-        mnemonic: instr.mnemonic(),
-        operands: vec![RewriteOperand::Decoded(X86Operand::Synthesized(instr))],
+        mnemonic: X86Mnemonic(instr.mnemonic()),
+        operands: vec![RewriteOperand::Decoded(X86Operand::Synthesized(
+            SynthesizedInstruction(instr),
+        ))],
         original_address: None,
         source_size: Some(size),
         layout_size: None,
     })
-}
-
-/// `call qword ptr [rip + slot]`: call through a pointer slot, e.g. a PE
-/// import's IAT entry (see `BinaryState::pe_import_slot`).
-pub fn call_through(slot: u64) -> Result<RewriteInstruction<X86Isa>, EncodeError> {
-    let operand = MemoryOperand::with_base_displ(Register::RIP, slot as i64);
-    synthesized(Instruction::with1(Code::Call_rm64, operand).map_err(|e| EncodeError::Iced(e.to_string()))?)
-}
-
-/// `jmp qword ptr [rip + slot]`: tail-call through a pointer slot.
-pub fn jmp_through(slot: u64) -> Result<RewriteInstruction<X86Isa>, EncodeError> {
-    let operand = MemoryOperand::with_base_displ(Register::RIP, slot as i64);
-    synthesized(Instruction::with1(Code::Jmp_rm64, operand).map_err(|e| EncodeError::Iced(e.to_string()))?)
-}
-
-/// `lea reg, [rip + address]`: the address of data or code, position-
-/// independently.
-pub fn lea_rip(reg: Register, address: u64) -> Result<RewriteInstruction<X86Isa>, EncodeError> {
-    let operand = MemoryOperand::with_base_displ(Register::RIP, address as i64);
-    synthesized(Instruction::with2(Code::Lea_r64_m, reg, operand).map_err(|e| EncodeError::Iced(e.to_string()))?)
 }
 
 /// The frame [`BinaryState::add_x86_function`] builds: `sub rsp, N` on entry
@@ -81,7 +66,10 @@ impl X86Frame {
             return None;
         }
         let (prologue, epilogue) = if size <= 120 {
-            (vec![0x48, 0x83, 0xec, size as u8], vec![0x48, 0x83, 0xc4, size as u8, 0xc3])
+            (
+                vec![0x48, 0x83, 0xec, size as u8],
+                vec![0x48, 0x83, 0xc4, size as u8, 0xc3],
+            )
         } else {
             let imm = size.to_le_bytes();
             let mut sub = vec![0x48, 0x81, 0xec];
@@ -91,7 +79,11 @@ impl X86Frame {
             add.push(0xc3);
             (sub, add)
         };
-        Some(Self { size, prologue, epilogue })
+        Some(Self {
+            size,
+            prologue,
+            epilogue,
+        })
     }
 
     /// The x64 `UNWIND_INFO` describing this frame: version 1, no handler,
@@ -124,7 +116,10 @@ mod tests {
             assert_eq!(frame.size % 16, 8, "rsp is 8 mod 16 on entry, 0 at calls");
             assert!(frame.size >= 32 + locals);
         }
-        assert_eq!(X86Frame::new(0).unwrap().prologue, vec![0x48, 0x83, 0xec, 0x28]);
+        assert_eq!(
+            X86Frame::new(0).unwrap().prologue,
+            vec![0x48, 0x83, 0xec, 0x28]
+        );
     }
 
     #[test]
@@ -135,21 +130,9 @@ mod tests {
         // sub rsp, 0x1028: UWOP_ALLOC_LARGE, size / 8 in the next slot.
         let large = X86Frame::new(4096).unwrap();
         assert_eq!(large.size, 0x1028);
-        assert_eq!(large.unwind_info(), vec![0x01, 7, 2, 0, 7, 0x01, 0x05, 0x02]);
-    }
-
-    #[test]
-    fn call_through_is_rip_relative_and_six_bytes() {
-        let call = call_through(0x1_8000_2000).unwrap();
-        assert_eq!(call.source_size, Some(6));
-        let instr = match &call.operands[0] {
-            RewriteOperand::Decoded(X86Operand::Synthesized(instr)) => instr,
-            other => panic!("expected a synthesized operand, got {other:?}"),
-        };
-        let at = 0x1_8000_1000;
-        let bytes = encode_instruction(instr, at, Bitness::Bits64).unwrap();
-        assert_eq!(&bytes[..2], &[0xff, 0x15]);
-        let disp = i32::from_le_bytes(bytes[2..6].try_into().unwrap()) as i64;
-        assert_eq!(at as i64 + 6 + disp, 0x1_8000_2000);
+        assert_eq!(
+            large.unwind_info(),
+            vec![0x01, 7, 2, 0, 7, 0x01, 0x05, 0x02]
+        );
     }
 }

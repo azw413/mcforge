@@ -175,11 +175,7 @@ fn run_in_lib_demo(binary_name: &str) -> String {
 }
 
 fn run_in_lib_demo_with_args(binary_name: &str, args: &[&str]) -> String {
-    let mut argv: Vec<String> = vec![
-        "timeout".into(),
-        "10".into(),
-        format!("./{binary_name}"),
-    ];
+    let mut argv: Vec<String> = vec!["timeout".into(), "10".into(), format!("./{binary_name}")];
     argv.extend(args.iter().map(|s| s.to_string()));
     let argv_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
     let run = docker_run("fixtures/lib_demo", &argv_refs);
@@ -303,9 +299,7 @@ fn data_edit_redirects_function_pointer_in_funcs_array() {
     let scratch = ensure_scratch_dir();
 
     use mcforge::container::SymbolKind;
-    use mcforge::rewrite::{
-        commit_to_data_container, emit_data_section, DataSection, Target,
-    };
+    use mcforge::rewrite::{commit_to_data_container, emit_data_section, DataSection, Target};
 
     let bytes = std::fs::read(&object_path).expect("read hello.o");
     let container = Container::from_bytes(&bytes).expect("parse hello.o");
@@ -396,7 +390,9 @@ fn et_dyn_round_trip_through_container_loads_and_runs() {
         "libgreet.so should have an attached ElfImage",
     );
 
-    let rewritten = container.to_bytes().expect("Container::to_bytes for ET_DYN");
+    let rewritten = container
+        .to_bytes()
+        .expect("Container::to_bytes for ET_DYN");
     let _ = Container::from_bytes(&rewritten).expect("re-parse rewritten libgreet.so");
 
     // Structural-equivalence diff against the source. The diff list
@@ -444,7 +440,10 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{Aarch64Mnemonic, DecodedOperand};
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -452,15 +451,16 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
     // Open the editor and locate greet_double's `lsl`.
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let function_address = editor
-        .binary.function_address("greet_double")
+        .binary
+        .function_address("greet_double")
         .expect("greet_double symbol");
-    let text = editor.text::<mcforge::isa::aarch64::Aarch64Isa>().expect("aarch64 section");
+    let text = editor
+        .text::<mcforge::isa::aarch64::Aarch64Isa>()
+        .expect("aarch64 section");
     let lsl_index = text
         .instructions()
         .iter()
-        .position(|insn| {
-            insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl
-        })
+        .position(|insn| insn.address >= function_address && insn.mnemonic == Aarch64Mnemonic::Lsl)
         .expect("greet_double should contain an lsl");
     let lsl_address = text.instructions()[lsl_index].address;
     let original_lsl = &text.instructions()[lsl_index];
@@ -494,7 +494,9 @@ fn et_dyn_inplace_text_edit_changes_observable_output() {
         layout_size: None,
     };
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(lsl_address, new_instruction)
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .replace_instruction_at(lsl_address, new_instruction)
         .expect("replace_instruction_at");
 
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
@@ -527,19 +529,30 @@ fn et_dyn_appended_function_changes_observable_output() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
-        ShiftedRegister,
+        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
     };
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
 
     // greet_quintuple(n) = n * 5: lsl w8,w0,#2; add w0,w8,w0; ret.
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let new_function = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -559,7 +572,10 @@ fn et_dyn_appended_function_changes_observable_output() {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -576,16 +592,20 @@ fn et_dyn_appended_function_changes_observable_output() {
     ];
 
     let quintuple_id = editor
-        .binary.add_function("greet_quintuple", new_function)
+        .binary
+        .add_function("greet_quintuple", new_function)
         .expect("add_function");
 
     // Patch greet_double's first instruction to tail-call
     // greet_quintuple.
     let greet_double_addr = editor
-        .binary.function_address("greet_double")
+        .binary
+        .function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -645,7 +665,10 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::Aarch64Mnemonic;
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -655,7 +678,8 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     // `dlsym@GLIBC_2.34` (or older); fall back to bare `dlsym`
     // for non-versioned inputs.
     let dlsym_id = editor
-        .binary.symbol_by_name("dlsym@GLIBC_2.34")
+        .binary
+        .symbol_by_name("dlsym@GLIBC_2.34")
         .or_else(|_| editor.binary.symbol_by_name("dlsym@GLIBC_2.17"))
         .or_else(|_| editor.binary.symbol_by_name("dlsym"))
         .expect("libgreet.so should import dlsym via _greet_unused_dlsym_anchor");
@@ -665,62 +689,71 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     let puts_name = b"puts\0";
     let message = b"greet_double called via appended decorator (dlsym)\0";
     let puts_name_id = editor
-        .binary.add_data("greet_log_putsname", puts_name, 1)
+        .binary
+        .add_data("greet_log_putsname", puts_name, 1)
         .expect("add_data puts_name");
     let msg_id = editor
-        .binary.add_data("greet_log_msg", message, 1)
+        .binary
+        .add_data("greet_log_msg", message, 1)
         .expect("add_data msg");
 
     // Helper: lift a known-good encoded word into a
     // RewriteInstruction (skips hand-rolling operand vecs).
-    let template =
-        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
+    let template = |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     // Helper: build an `adrp Rd, <symbol>` by template + symbolic
     // page operand swap.
     let symbolic_adrp = |word: u32, target: Target| {
-        template(word).with_target(target).expect("word has a target operand")
+        template(word)
+            .with_target(target)
+            .expect("word has a target operand")
     };
     // Helper: build a `bl <symbol>` by template + symbolic
     // branch operand swap.
     let symbolic_bl = |word: u32, target: Target| {
-        template(word).with_target(target).expect("word has a target operand")
+        template(word)
+            .with_target(target)
+            .expect("word has a target operand")
     };
 
     let body = vec![
-        template(0xa9be7bfd),    // stp x29, x30, [sp, #-32]!
-        template(0xf9000bf3),    // str x19, [sp, #16]
-        template(0x910003fd),    // mov x29, sp
+        template(0xa9be7bfd), // stp x29, x30, [sp, #-32]!
+        template(0xf9000bf3), // str x19, [sp, #16]
+        template(0x910003fd), // mov x29, sp
         // mov x19, x0  — spill n to a callee-saved register
         // (encoded here as `orr x19, xzr, x0`).
-        template(0xaa0003f3),    // mov x19, x0
+        template(0xaa0003f3), // mov x19, x0
         // mov x0, xzr  — RTLD_DEFAULT = 0
-        template(0xaa1f03e0),    // mov x0, xzr
+        template(0xaa1f03e0),                                    // mov x0, xzr
         symbolic_adrp(0x90000001, Target::Symbol(puts_name_id)), // adrp x1, &"puts"
-        template(0x91000021),    // add  x1, x1, #0  (lo12 fused by macro)
-        symbolic_bl(0x94000000, Target::Symbol(dlsym_id)),      // bl dlsym
+        template(0x91000021), // add  x1, x1, #0  (lo12 fused by macro)
+        symbolic_bl(0x94000000, Target::Symbol(dlsym_id)), // bl dlsym
         // mov x16, x0  — save resolved puts pointer
         // (encoded here as `orr x16, xzr, x0`).
-        template(0xaa0003f0),    // mov x16, x0
-        symbolic_adrp(0x90000000, Target::Symbol(msg_id)),      // adrp x0, &msg
-        template(0x91000000),    // add  x0, x0, #0  (lo12 fused by macro)
-        template(0xd63f0200),    // blr x16  — call resolved puts
+        template(0xaa0003f0),                              // mov x16, x0
+        symbolic_adrp(0x90000000, Target::Symbol(msg_id)), // adrp x0, &msg
+        template(0x91000000),                              // add  x0, x0, #0  (lo12 fused by macro)
+        template(0xd63f0200),                              // blr x16  — call resolved puts
         // mov w0, w19  — restore n
-        template(0x2a1303e0),    // mov w0, w19
-        template(0x531f7800),    // lsl w0, w0, #1   — n * 2
-        template(0xf9400bf3),    // ldr x19, [sp, #16]
-        template(0xa8c27bfd),    // ldp x29, x30, [sp], #32
-        template(0xd65f03c0),    // ret
+        template(0x2a1303e0), // mov w0, w19
+        template(0x531f7800), // lsl w0, w0, #1   — n * 2
+        template(0xf9400bf3), // ldr x19, [sp, #16]
+        template(0xa8c27bfd), // ldp x29, x30, [sp], #32
+        template(0xd65f03c0), // ret
     ];
     let log_id = editor
-        .binary.add_function("greet_log_double", body)
+        .binary
+        .add_function("greet_log_double", body)
         .expect("add_function");
 
     // Patch greet_double to tail-call the new function.
     let greet_double_addr = editor
-        .binary.function_address("greet_double")
+        .binary
+        .function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -738,8 +771,7 @@ fn et_dyn_appended_function_resolves_extern_via_dlsym() {
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.so");
     let stdout = run_in_lib_demo("host");
     assert_eq!(
-        stdout,
-        "greet_double called via appended decorator (dlsym)\ndouble=42 offset=107\n",
+        stdout, "greet_double called via appended decorator (dlsym)\ndouble=42 offset=107\n",
         "appended function should resolve puts via dlsym then call it \
          before returning n*2 to the host",
     );
@@ -764,19 +796,30 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::{
-        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind,
-        ShiftedRegister,
+        Aarch64Mnemonic, DecodedOperand, Register, RegisterClass, Shift, ShiftKind, ShiftedRegister,
     };
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
 
     // Build greet_quintuple(n) = n * 5 (lsl by 2 then add).
-    let w0 = Register { class: RegisterClass::W, index: 0 };
-    let w8 = Register { class: RegisterClass::W, index: 8 };
-    let x30 = Register { class: RegisterClass::X, index: 30 };
+    let w0 = Register {
+        class: RegisterClass::W,
+        index: 0,
+    };
+    let w8 = Register {
+        class: RegisterClass::W,
+        index: 8,
+    };
+    let x30 = Register {
+        class: RegisterClass::X,
+        index: 30,
+    };
     let body = vec![
         RewriteInstruction {
             mnemonic: Aarch64Mnemonic::Lsl,
@@ -796,7 +839,10 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
                 RewriteOperand::Decoded(DecodedOperand::Register(w8)),
                 RewriteOperand::Decoded(DecodedOperand::ShiftedRegister(ShiftedRegister {
                     register: w0,
-                    shift: Shift { kind: ShiftKind::Lsl, amount: 0 },
+                    shift: Shift {
+                        kind: ShiftKind::Lsl,
+                        amount: 0,
+                    },
                 })),
             ],
             original_address: None,
@@ -813,7 +859,8 @@ fn et_dyn_exported_function_resolves_via_dlopen() {
     ];
 
     editor
-        .binary.add_function_exported("greet_quintuple", body)
+        .binary
+        .add_function_exported("greet_quintuple", body)
         .expect("add_function_exported");
 
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
@@ -851,7 +898,10 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
     let (lib_path, _) = build_lib_demo_fixture();
 
     use mcforge::isa::aarch64::Aarch64Mnemonic;
-    use mcforge::rewrite::{aarch64::{RewriteInstruction, RewriteOperand}, BinaryEditor, Target};
+    use mcforge::rewrite::{
+        aarch64::{RewriteInstruction, RewriteOperand},
+        BinaryEditor, Target,
+    };
 
     let lib_bytes = std::fs::read(&lib_path).expect("read libgreet.so");
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
@@ -875,60 +925,66 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
 
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let dlsym_id = editor
-        .binary.symbol_by_name("dlsym@GLIBC_2.34")
+        .binary
+        .symbol_by_name("dlsym@GLIBC_2.34")
         .or_else(|_| editor.binary.symbol_by_name("dlsym@GLIBC_2.17"))
         .or_else(|_| editor.binary.symbol_by_name("dlsym"))
         .expect("dlsym anchor");
 
     let printf_name_id = editor
-        .binary.add_data("greet_printf_name", b"printf\0", 1)
+        .binary
+        .add_data("greet_printf_name", b"printf\0", 1)
         .expect("add_data printf_name");
     let format_id = editor
-        .binary.add_data(
-            "greet_printf_format",
-            b"appended printf says n=%d\n\0",
-            1,
-        )
+        .binary
+        .add_data("greet_printf_format", b"appended printf says n=%d\n\0", 1)
         .expect("add_data format");
 
-    let template =
-        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
+    let template = |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     let symbolic_adrp = |word: u32, target: Target| {
-        template(word).with_target(target).expect("word has a target operand")
+        template(word)
+            .with_target(target)
+            .expect("word has a target operand")
     };
     let symbolic_bl = |word: u32, target: Target| {
-        template(word).with_target(target).expect("word has a target operand")
+        template(word)
+            .with_target(target)
+            .expect("word has a target operand")
     };
 
     let body = vec![
-        template(0xa9be7bfd),    // stp x29, x30, [sp, #-32]!
-        template(0xf9000bf3),    // str x19, [sp, #16]
-        template(0x910003fd),    // mov x29, sp
-        template(0xaa0003f3),    // mov x19, x0   — spill n
-        template(0xaa1f03e0),    // mov x0, xzr   — RTLD_DEFAULT
+        template(0xa9be7bfd), // stp x29, x30, [sp, #-32]!
+        template(0xf9000bf3), // str x19, [sp, #16]
+        template(0x910003fd), // mov x29, sp
+        template(0xaa0003f3), // mov x19, x0   — spill n
+        template(0xaa1f03e0), // mov x0, xzr   — RTLD_DEFAULT
         symbolic_adrp(0x90000001, Target::Symbol(printf_name_id)),
-        template(0x91000021),    // add  x1, x1, #0
+        template(0x91000021), // add  x1, x1, #0
         symbolic_bl(0x94000000, Target::Symbol(dlsym_id)),
-        template(0xaa0003f0),    // mov x16, x0   — resolved printf
+        template(0xaa0003f0), // mov x16, x0   — resolved printf
         symbolic_adrp(0x90000000, Target::Symbol(format_id)),
-        template(0x91000000),    // add  x0, x0, #0
-        template(0x2a1303e1),    // mov w1, w19   — printf arg = n
-        template(0xd63f0200),    // blr x16        — printf(format, n)
-        template(0x2a1303e0),    // mov w0, w19    — restore n
-        template(0x531f7800),    // lsl w0, w0, #1 — n * 2
-        template(0xf9400bf3),    // ldr x19, [sp, #16]
-        template(0xa8c27bfd),    // ldp x29, x30, [sp], #32
-        template(0xd65f03c0),    // ret
+        template(0x91000000), // add  x0, x0, #0
+        template(0x2a1303e1), // mov w1, w19   — printf arg = n
+        template(0xd63f0200), // blr x16        — printf(format, n)
+        template(0x2a1303e0), // mov w0, w19    — restore n
+        template(0x531f7800), // lsl w0, w0, #1 — n * 2
+        template(0xf9400bf3), // ldr x19, [sp, #16]
+        template(0xa8c27bfd), // ldp x29, x30, [sp], #32
+        template(0xd65f03c0), // ret
     ];
     let log_id = editor
-        .binary.add_function("greet_printf_double", body)
+        .binary
+        .add_function("greet_printf_double", body)
         .expect("add_function");
 
     let greet_double_addr = editor
-        .binary.function_address("greet_double")
+        .binary
+        .function_address("greet_double")
         .expect("greet_double symbol");
     editor
-        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>().unwrap().replace_instruction_at(
+        .text_mut::<mcforge::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .replace_instruction_at(
             greet_double_addr,
             RewriteInstruction {
                 mnemonic: Aarch64Mnemonic::B,
@@ -946,8 +1002,7 @@ fn et_dyn_appended_function_calls_unimported_extern_via_dlsym() {
     std::fs::write(&lib_path, &written).expect("write rewritten libgreet.so");
     let stdout = run_in_lib_demo("host");
     assert_eq!(
-        stdout,
-        "appended printf says n=21\ndouble=42 offset=107\n",
+        stdout, "appended printf says n=21\ndouble=42 offset=107\n",
         "appended function should resolve printf via dlsym and call \
          it, even though libgreet.so doesn't import printf directly",
     );
@@ -959,17 +1014,18 @@ fn build_marker_init_body(
     marker_id: mcforge::rewrite::SymbolId,
 ) -> Vec<mcforge::rewrite::aarch64::RewriteInstruction> {
     use mcforge::rewrite::{aarch64::RewriteInstruction, Target};
-    let template =
-        |word: u32| RewriteInstruction::from_word(word).expect("decode template");
+    let template = |word: u32| RewriteInstruction::from_word(word).expect("decode template");
     let symbolic_adrp = |word: u32, target: Target| {
-        template(word).with_target(target).expect("word has a target operand")
+        template(word)
+            .with_target(target)
+            .expect("word has a target operand")
     };
     vec![
         symbolic_adrp(0x90000000, Target::Symbol(marker_id)),
-        template(0x91000000),    // add x0, x0, #lo12 — fused
-        template(0x52800201),    // mov w1, #0x10
-        template(0xb9000001),    // str w1, [x0]
-        template(0xd65f03c0),    // ret
+        template(0x91000000), // add x0, x0, #lo12 — fused
+        template(0x52800201), // mov w1, #0x10
+        template(0xb9000001), // str w1, [x0]
+        template(0xd65f03c0), // ret
     ]
 }
 
@@ -987,11 +1043,13 @@ fn rewrite_libgreet_with_initialiser(
     let container = Container::from_bytes(&lib_bytes).expect("parse libgreet.so");
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let marker_id = editor
-        .binary.symbol_by_name("greet_ctor_marker")
+        .binary
+        .symbol_by_name("greet_ctor_marker")
         .expect("greet_ctor_marker should be defined in libgreet.so");
     let body = build_marker_init_body(marker_id);
     let _user_body_id = editor
-        .binary.add_initialiser("greet_appended_init", body, position)
+        .binary
+        .add_initialiser("greet_appended_init", body, position)
         .expect("add_initialiser");
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let _ = Container::from_bytes(&written).expect("re-parse rewritten libgreet");
@@ -1014,16 +1072,12 @@ fn et_dyn_add_initialiser_last_runs_before_existing_ctor_and_chains_back() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    rewrite_libgreet_with_initialiser(
-        &lib_path,
-        mcforge::rewrite::InitialiserPosition::Last,
-    );
+    rewrite_libgreet_with_initialiser(&lib_path, mcforge::rewrite::InitialiserPosition::Last);
 
     // Sanity: regular host call still works.
     let stdout_default = run_in_lib_demo("host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          add_initialiser(Last)",
     );
@@ -1032,8 +1086,7 @@ fn et_dyn_add_initialiser_last_runs_before_existing_ctor_and_chains_back() {
     // initialiser and the chained-back original ctor ran.
     let stdout_ctor = run_in_lib_demo_with_args("host", &["ctor"]);
     assert_eq!(
-        stdout_ctor,
-        "ctor_marker=17\n",
+        stdout_ctor, "ctor_marker=17\n",
         "expected ctor_marker=17 (= 0x10 appended | 0x1 chained \
          greet_ctor); got {stdout_ctor:?}",
     );
@@ -1064,23 +1117,18 @@ fn et_dyn_add_initialiser_first_runs_before_every_existing_ctor() {
     require_docker();
     let (lib_path, _) = build_lib_demo_fixture();
 
-    rewrite_libgreet_with_initialiser(
-        &lib_path,
-        mcforge::rewrite::InitialiserPosition::First,
-    );
+    rewrite_libgreet_with_initialiser(&lib_path, mcforge::rewrite::InitialiserPosition::First);
 
     let stdout_default = run_in_lib_demo("host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          add_initialiser(First)",
     );
 
     let stdout_ctor = run_in_lib_demo_with_args("host", &["ctor"]);
     assert_eq!(
-        stdout_ctor,
-        "ctor_marker=17\n",
+        stdout_ctor, "ctor_marker=17\n",
         "expected ctor_marker=17 (= 0x10 appended | 0x1 \
          greet_ctor from slot[1]); got {stdout_ctor:?}",
     );
@@ -1118,16 +1166,14 @@ fn et_dyn_add_initialiser_append_adds_brand_new_slot_without_hijack() {
 
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     let marker_id = editor
-        .binary.symbol_by_name("greet_ctor_marker")
+        .binary
+        .symbol_by_name("greet_ctor_marker")
         .expect("greet_ctor_marker should be defined in libgreet.so");
     let body = build_marker_init_body(marker_id);
 
     let _user_body_id = editor
-        .binary.add_initialiser(
-            "greet_appended_init",
-            body,
-            InitialiserPosition::Append,
-        )
+        .binary
+        .add_initialiser("greet_appended_init", body, InitialiserPosition::Append)
         .expect("add_initialiser(Append)");
 
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
@@ -1137,8 +1183,7 @@ fn et_dyn_add_initialiser_append_adds_brand_new_slot_without_hijack() {
     // Regular host call still works.
     let stdout_default = run_in_lib_demo("host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          add_initialiser(Append)",
     );
@@ -1148,8 +1193,7 @@ fn et_dyn_add_initialiser_append_adds_brand_new_slot_without_hijack() {
     // bumped 0x10 to 0x11). Both ran.
     let stdout_ctor = run_in_lib_demo_with_args("host", &["ctor"]);
     assert_eq!(
-        stdout_ctor,
-        "ctor_marker=16\n",
+        stdout_ctor, "ctor_marker=16\n",
         "expected ctor_marker=16 (greet_ctor ran first → 1, \
          then appended slot overwrote with 0x10); got \
          {stdout_ctor:?}",
@@ -1179,7 +1223,8 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
 
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("open editor");
     editor
-        .binary.add_library_dependency("libdep.so")
+        .binary
+        .add_library_dependency("libdep.so")
         .expect("add_library_dependency");
 
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
@@ -1215,8 +1260,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     // Regular host call still works.
     let stdout_default = run_in_lib_demo("host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          add_library_dependency",
     );
@@ -1224,8 +1268,7 @@ fn et_dyn_add_library_dependency_forces_extra_load() {
     // Acceptance: marker = 0xab proves libdep was loaded.
     let stdout_libdep = run_in_lib_demo_with_args("host", &["libdep"]);
     assert_eq!(
-        stdout_libdep,
-        "libdep_marker=171\n",
+        stdout_libdep, "libdep_marker=171\n",
         "expected libdep_marker=171 (0xab) after libdep was \
          force-loaded via DT_NEEDED; got {stdout_libdep:?}",
     );
@@ -1259,8 +1302,7 @@ fn et_dyn_remove_library_dependency_drops_dt_needed() {
 
     // Use the variant that build-time-links libdep.
     let with_dep_path = lib_path.with_file_name("libgreet_with_libdep.so");
-    let with_dep_bytes =
-        std::fs::read(&with_dep_path).expect("read libgreet_with_libdep.so");
+    let with_dep_bytes = std::fs::read(&with_dep_path).expect("read libgreet_with_libdep.so");
     let original_libgreet = std::fs::read(&lib_path).expect("read libgreet.so");
 
     // Baseline: install the build-time-linked variant under
@@ -1316,8 +1358,7 @@ fn et_dyn_remove_library_dependency_drops_dt_needed() {
     // Regular host flow still works.
     let stdout_default = run_in_lib_demo("host");
     assert_eq!(
-        stdout_default,
-        "double=42 offset=107\n",
+        stdout_default, "double=42 offset=107\n",
         "regular library functions should still work after \
          remove_library_dependency",
     );
@@ -1348,9 +1389,7 @@ fn et_dyn_remove_library_dependency_missing_name_errors() {
         Err(EditError::LibraryDependencyNotFound(name)) => {
             assert_eq!(name, "libnothere.so");
         }
-        other => panic!(
-            "expected LibraryDependencyNotFound(\"libnothere.so\"); got {other:?}",
-        ),
+        other => panic!("expected LibraryDependencyNotFound(\"libnothere.so\"); got {other:?}",),
     }
 }
 
@@ -1413,8 +1452,8 @@ fn build_one_null_dynamic_container() -> Container {
         .iter()
         .position(|s| s.name == ".dynamic")
         .expect(".dynamic section");
-    let parsed = dx::parse_dynamic(&container.sections[dynamic_idx].bytes, true)
-        .expect("parse .dynamic");
+    let parsed =
+        dx::parse_dynamic(&container.sections[dynamic_idx].bytes, true).expect("parse .dynamic");
     // Strip trailing DT_NULLs and add exactly one.
     let mut compact: Vec<mcforge::container::DynamicEntry> = parsed
         .iter()
@@ -1426,8 +1465,7 @@ fn build_one_null_dynamic_container() -> Container {
         value: 0,
     });
     container.sections[dynamic_idx].bytes = dx::encode_dynamic(&compact, true);
-    container.sections[dynamic_idx].size =
-        container.sections[dynamic_idx].bytes.len() as u64;
+    container.sections[dynamic_idx].size = container.sections[dynamic_idx].bytes.len() as u64;
     if let Some(image) = container.elf_image.as_mut() {
         image.dynamic = compact;
     }
@@ -1501,9 +1539,7 @@ fn et_dyn_add_library_dependency_grows_dynamic_when_no_null_room() {
     let original_lib = dir.join("libgreet.so");
     std::fs::copy(&original_lib, &backup).expect("backup libgreet");
     std::fs::write(&original_lib, &written).expect("install rewritten libgreet");
-    let result = std::panic::catch_unwind(|| {
-        run_in_lib_demo_with_args("host", &["libdep"])
-    });
+    let result = std::panic::catch_unwind(|| run_in_lib_demo_with_args("host", &["libdep"]));
     std::fs::copy(&backup, &original_lib).expect("restore libgreet");
     let _ = std::fs::remove_file(&backup);
     let stdout = result.expect("host run panicked");
@@ -1652,9 +1688,7 @@ fn et_dyn_add_library_dependency_drops_pt_phdr_on_input_with_one() {
     let original_lib = dir.join("libgreet.so");
     std::fs::copy(&original_lib, &backup).expect("backup libgreet");
     std::fs::write(&original_lib, &written).expect("install rewritten libgreet");
-    let result = std::panic::catch_unwind(|| {
-        run_in_lib_demo_with_args("host", &["libdep"])
-    });
+    let result = std::panic::catch_unwind(|| run_in_lib_demo_with_args("host", &["libdep"]));
     std::fs::copy(&backup, &original_lib).expect("restore libgreet");
     let _ = std::fs::remove_file(&backup);
     let stdout = result.expect("host run panicked");
@@ -1710,15 +1744,11 @@ fn et_dyn_writer_handles_out_of_order_sh_offsets() {
         let l2 = image.section_layout[i + 1];
         let s1_kind = container.sections[i].kind;
         let s2_kind = container.sections[i + 1].kind;
-        let s1_ok = !matches!(
-            s1_kind,
-            mcforge::container::SectionKind::Bss,
-        ) && l1.sh_size > 0
+        let s1_ok = !matches!(s1_kind, mcforge::container::SectionKind::Bss,)
+            && l1.sh_size > 0
             && l1.sh_offset > 0;
-        let s2_ok = !matches!(
-            s2_kind,
-            mcforge::container::SectionKind::Bss,
-        ) && l2.sh_size > 0
+        let s2_ok = !matches!(s2_kind, mcforge::container::SectionKind::Bss,)
+            && l2.sh_size > 0
             && l2.sh_offset > 0;
         if s1_ok && s2_ok && l1.sh_offset < l2.sh_offset {
             // Swap entire layout entries.
@@ -1732,8 +1762,7 @@ fn et_dyn_writer_handles_out_of_order_sh_offsets() {
             // the swap makes the IDs disagree with positions.
             // Restore by reassigning IDs.
             container.sections[i].id = mcforge::container::SectionId(i);
-            container.sections[i + 1].id =
-                mcforge::container::SectionId(i + 1);
+            container.sections[i + 1].id = mcforge::container::SectionId(i + 1);
             swapped = true;
             break;
         }
@@ -1780,18 +1809,61 @@ mod elf_equivalence {
     /// assertion message to point at the first discrepancy.
     #[derive(Debug, Clone, Eq, PartialEq)]
     pub enum Mismatch {
-        FileHeader { field: &'static str, lhs: u64, rhs: u64 },
-        ProgramHeaderCount { lhs: usize, rhs: usize },
-        ProgramHeader { index: usize, field: &'static str, lhs: u64, rhs: u64 },
-        AllocatedSectionMissing { name: String, side: &'static str },
-        AllocatedSectionSize { name: String, lhs: u64, rhs: u64 },
-        AllocatedSectionContent { name: String, first_diff_byte: usize },
-        DynamicTagMissing { tag: u64, side: &'static str },
-        DynamicTagValue { tag: u64, lhs: u64, rhs: u64 },
-        DynamicSymbolMissing { name: String, side: &'static str },
-        DynamicSymbolValue { name: String, field: &'static str, lhs: u64, rhs: u64 },
-        BuildId { lhs: Option<Vec<u8>>, rhs: Option<Vec<u8>> },
-        Interp { lhs: Option<String>, rhs: Option<String> },
+        FileHeader {
+            field: &'static str,
+            lhs: u64,
+            rhs: u64,
+        },
+        ProgramHeaderCount {
+            lhs: usize,
+            rhs: usize,
+        },
+        ProgramHeader {
+            index: usize,
+            field: &'static str,
+            lhs: u64,
+            rhs: u64,
+        },
+        AllocatedSectionMissing {
+            name: String,
+            side: &'static str,
+        },
+        AllocatedSectionSize {
+            name: String,
+            lhs: u64,
+            rhs: u64,
+        },
+        AllocatedSectionContent {
+            name: String,
+            first_diff_byte: usize,
+        },
+        DynamicTagMissing {
+            tag: u64,
+            side: &'static str,
+        },
+        DynamicTagValue {
+            tag: u64,
+            lhs: u64,
+            rhs: u64,
+        },
+        DynamicSymbolMissing {
+            name: String,
+            side: &'static str,
+        },
+        DynamicSymbolValue {
+            name: String,
+            field: &'static str,
+            lhs: u64,
+            rhs: u64,
+        },
+        BuildId {
+            lhs: Option<Vec<u8>>,
+            rhs: Option<Vec<u8>>,
+        },
+        Interp {
+            lhs: Option<String>,
+            rhs: Option<String>,
+        },
     }
 
     /// Compare two ELF64 byte streams structurally. Returns the list
@@ -1824,7 +1896,10 @@ mod elf_equivalence {
         if diffs.is_empty() {
             return;
         }
-        let mut msg = format!("ELF streams not structurally equivalent ({} mismatches):\n", diffs.len());
+        let mut msg = format!(
+            "ELF streams not structurally equivalent ({} mismatches):\n",
+            diffs.len()
+        );
         for (idx, diff) in diffs.iter().enumerate().take(10) {
             msg.push_str(&format!("  [{idx}] {diff:?}\n"));
         }
@@ -1859,7 +1934,11 @@ mod elf_equivalence {
         check!("e_ident.class", lh.e_ident.class, rh.e_ident.class);
         check!("e_ident.data", lh.e_ident.data, rh.e_ident.data);
         check!("e_ident.os_abi", lh.e_ident.os_abi, rh.e_ident.os_abi);
-        check!("e_ident.abi_version", lh.e_ident.abi_version, rh.e_ident.abi_version);
+        check!(
+            "e_ident.abi_version",
+            lh.e_ident.abi_version,
+            rh.e_ident.abi_version
+        );
         check!("e_type", lh.e_type.get(le), rh.e_type.get(re));
         check!("e_machine", lh.e_machine.get(le), rh.e_machine.get(re));
         check!("e_entry", lh.e_entry.get(le), rh.e_entry.get(re));
@@ -1976,7 +2055,10 @@ mod elf_equivalence {
                 continue;
             }
             let size = header.sh_size(endian);
-            let content = header.data(endian, file.data()).map(|d| d.to_vec()).unwrap_or_default();
+            let content = header
+                .data(endian, file.data())
+                .map(|d| d.to_vec())
+                .unwrap_or_default();
             map.insert(name.to_string(), (size, content));
         }
         map
@@ -2005,7 +2087,10 @@ mod elf_equivalence {
         let rhs_dyn = collect_dynamic(rhs, rhs_data);
         for (tag, lvals) in &lhs_dyn {
             match rhs_dyn.get(tag) {
-                None => diffs.push(Mismatch::DynamicTagMissing { tag: *tag, side: "rhs" }),
+                None => diffs.push(Mismatch::DynamicTagMissing {
+                    tag: *tag,
+                    side: "rhs",
+                }),
                 Some(rvals) => {
                     if lvals != rvals {
                         // Pick the first differing pair to report.
@@ -2032,16 +2117,16 @@ mod elf_equivalence {
         }
         for tag in rhs_dyn.keys() {
             if !lhs_dyn.contains_key(tag) {
-                diffs.push(Mismatch::DynamicTagMissing { tag: *tag, side: "lhs" });
+                diffs.push(Mismatch::DynamicTagMissing {
+                    tag: *tag,
+                    side: "lhs",
+                });
             }
         }
         diffs
     }
 
-    fn collect_dynamic(
-        file: &ElfFile64<Endianness>,
-        data: &[u8],
-    ) -> BTreeMap<u64, Vec<u64>> {
+    fn collect_dynamic(file: &ElfFile64<Endianness>, data: &[u8]) -> BTreeMap<u64, Vec<u64>> {
         let mut map: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let endian = file.endian();
         let table = file.elf_section_table();
@@ -2057,10 +2142,7 @@ mod elf_equivalence {
         map
     }
 
-    fn compare_dynsym(
-        lhs: &ElfFile64<Endianness>,
-        rhs: &ElfFile64<Endianness>,
-    ) -> Vec<Mismatch> {
+    fn compare_dynsym(lhs: &ElfFile64<Endianness>, rhs: &ElfFile64<Endianness>) -> Vec<Mismatch> {
         let mut diffs = Vec::new();
         let lhs_syms = collect_dynsym(lhs);
         let rhs_syms = collect_dynsym(rhs);
@@ -2138,10 +2220,7 @@ mod elf_equivalence {
         map
     }
 
-    fn compare_build_id(
-        lhs: &ElfFile64<Endianness>,
-        rhs: &ElfFile64<Endianness>,
-    ) -> Vec<Mismatch> {
+    fn compare_build_id(lhs: &ElfFile64<Endianness>, rhs: &ElfFile64<Endianness>) -> Vec<Mismatch> {
         let l = lhs.build_id().ok().flatten().map(|b| b.to_vec());
         let r = rhs.build_id().ok().flatten().map(|b| b.to_vec());
         if l != r {
@@ -2151,10 +2230,7 @@ mod elf_equivalence {
         }
     }
 
-    fn compare_interp(
-        lhs: &ElfFile64<Endianness>,
-        rhs: &ElfFile64<Endianness>,
-    ) -> Vec<Mismatch> {
+    fn compare_interp(lhs: &ElfFile64<Endianness>, rhs: &ElfFile64<Endianness>) -> Vec<Mismatch> {
         let l = read_interp(lhs);
         let r = read_interp(rhs);
         if l != r {

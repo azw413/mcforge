@@ -250,7 +250,12 @@ impl PeHeaders {
             return None;
         }
         let data_directories = (0..dir_count)
-            .map(|i| Some((u32_at(opt + dirs_at + i * 8)?, u32_at(opt + dirs_at + i * 8 + 4)?)))
+            .map(|i| {
+                Some((
+                    u32_at(opt + dirs_at + i * 8)?,
+                    u32_at(opt + dirs_at + i * 8 + 4)?,
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
 
         let table = opt + size_of_optional_header;
@@ -321,7 +326,11 @@ impl PeHeaders {
         let Some(at) = self.rva_to_offset(rva) else {
             return Vec::new();
         };
-        let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let u32_at = |o: usize| {
+            bytes
+                .get(o..o + 4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        };
         (0..size as usize / 12)
             .map_while(|i| {
                 let e = at as usize + i * 12;

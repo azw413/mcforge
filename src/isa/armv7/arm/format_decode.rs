@@ -101,9 +101,7 @@ pub fn decode_operands_from_format(
         // Other display-only ARM codes: %x/%X (warnings),
         // %p (writes-to-PC marker), %t (T-bit marker),
         // %C (PSR sub-type print), %q (UAL hint).
-        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q')
-            && bitfield.is_empty()
-        {
+        if matches!(code, b'C' | b'x' | b'X' | b'%' | b'p' | b't' | b'q') && bitfield.is_empty() {
             continue;
         }
         match code {
@@ -348,11 +346,7 @@ mod tests {
         // push {lr} → e52de004. Format from binutils:
         //   "str%c\t%12-15R, %a"
         // (binutils canonicalizes push{lr} as str lr, [sp, #-4]!)
-        let (ops, _) = decode_operands_from_format(
-            "str%c\t%12-15R, %a",
-            0xe52d_e004,
-            0,
-        );
+        let (ops, _) = decode_operands_from_format("str%c\t%12-15R, %a", 0xe52d_e004, 0);
         // Expect: Rt=14 (lr) as Register, then OpaqueBits
         // covering the [sp, #-4]! address (Rn=13 + offset/PUW
         // bits all packed into the OpaqueBits payload).
@@ -373,12 +367,14 @@ mod tests {
     #[test]
     fn decodes_arm_movw_immediate() {
         // movw r0, #0x1234 → e3010234. Format: "movw%c\t%12-15r, %V"
-        let (ops, _) =
-            decode_operands_from_format("movw%c\t%12-15r, %V", 0xe301_0234, 0);
-        let imm: Vec<i64> = ops.iter().filter_map(|o| match o {
-            DecodedOperand::Immediate(v) => Some(*v),
-            _ => None,
-        }).collect();
+        let (ops, _) = decode_operands_from_format("movw%c\t%12-15r, %V", 0xe301_0234, 0);
+        let imm: Vec<i64> = ops
+            .iter()
+            .filter_map(|o| match o {
+                DecodedOperand::Immediate(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
         assert_eq!(imm, vec![0x1234]);
     }
 
@@ -389,11 +385,7 @@ mod tests {
         // %o now emits OpaqueBits carrying the encoded
         // operand2 form (immediate-with-rotation, here just
         // imm8=1 rot=0 → bits = 0x0200_0001).
-        let (ops, _) = decode_operands_from_format(
-            "mov%20's%c\t%12-15r, %o",
-            0xe3a0_0001,
-            0,
-        );
+        let (ops, _) = decode_operands_from_format("mov%20's%c\t%12-15r, %o", 0xe3a0_0001, 0);
         assert!(ops
             .iter()
             .any(|o| matches!(o, DecodedOperand::Register(r) if r.index == 0)));

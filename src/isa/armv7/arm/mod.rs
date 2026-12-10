@@ -5,7 +5,7 @@
 //! table, `format_decode` parses each format string into
 //! `DecodedOperand` values, `sweep` walks fixed 4-byte
 //! instructions, `control_flow` classifies branches /
-//! returns. Implements [`crate::mc::InstructionInfo`] on the
+//! returns. Implements [`crate::isa::InstructionInfo`] on the
 //! decoded type so the architecture-neutral CFG builder works
 //! over ARM-mode instructions without modification.
 //!

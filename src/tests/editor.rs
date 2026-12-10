@@ -5,11 +5,11 @@
 //! [`crate::tests::rewrite`] covers.
 
 use crate::container::{
-    Architecture, BinaryFormat, Container, ContainerKind, Section, SectionId, SectionKind,
-    Symbol, SymbolBinding, SymbolId, SymbolKind,
+    Architecture, BinaryFormat, Container, ContainerKind, Section, SectionId, SectionKind, Symbol,
+    SymbolBinding, SymbolId, SymbolKind,
 };
 use crate::isa::aarch64::{self, Aarch64Mnemonic};
-use crate::rewrite::{BinaryEditor, Target, EditError};
+use crate::rewrite::{BinaryEditor, EditError, Target};
 
 /// Build a tiny ELF ET_REL container with a `.text` section
 /// containing two instructions and one defined function symbol.
@@ -72,7 +72,9 @@ fn fixture_container() -> Container {
 fn for_section_finds_named_text_section_and_lifts_it() {
     let container = fixture_container();
     let editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
-    let text = editor.text::<crate::isa::aarch64::Aarch64Isa>().expect("aarch64 section");
+    let text = editor
+        .text::<crate::isa::aarch64::Aarch64Isa>()
+        .expect("aarch64 section");
     assert_eq!(text.base_address(), 0x1000);
     assert_eq!(text.instructions().len(), 2);
     assert_eq!(text.instructions()[0].mnemonic, Aarch64Mnemonic::Bl);
@@ -98,8 +100,16 @@ fn unmodified_instructions_are_copied_verbatim_not_re_encoded() {
 
     let editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
     let edited = editor.commit().expect("commit");
-    let text = edited.sections.iter().find(|s| s.name == ".text").expect(".text");
-    assert_eq!(&text.bytes[..8], &bytes[..], "unmodified .text must round-trip byte-exact");
+    let text = edited
+        .sections
+        .iter()
+        .find(|s| s.name == ".text")
+        .expect(".text");
+    assert_eq!(
+        &text.bytes[..8],
+        &bytes[..],
+        "unmodified .text must round-trip byte-exact"
+    );
 }
 
 #[test]
@@ -110,12 +120,21 @@ fn overlay_bytes_lands_in_the_committed_section() {
     let mut editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
     let poke = [0xde, 0xad, 0xbe, 0xef];
     editor
-        .text_mut::<crate::isa::aarch64::Aarch64Isa>().expect("aarch64")
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>()
+        .expect("aarch64")
         .overlay_bytes(0x1004, poke.to_vec()); // over the second instruction
     let edited = editor.commit().expect("commit");
-    let text = edited.sections.iter().find(|s| s.name == ".text").expect(".text");
+    let text = edited
+        .sections
+        .iter()
+        .find(|s| s.name == ".text")
+        .expect(".text");
     assert_eq!(&text.bytes[4..8], &poke, "overlay did not land");
-    assert_eq!(&text.bytes[0..4], &0x9400_0001u32.to_le_bytes(), "first insn clobbered");
+    assert_eq!(
+        &text.bytes[0..4],
+        &0x9400_0001u32.to_le_bytes(),
+        "first insn clobbered"
+    );
 }
 
 #[test]
@@ -203,7 +222,11 @@ fn function_address_returns_address_for_defined_function() {
 fn symbols_in_section_lists_only_defined_symbols_in_target_section() {
     let container = fixture_container();
     let editor = BinaryEditor::for_section(&container, ".text").unwrap();
-    let names: Vec<_> = editor.symbols_in_section().unwrap().map(|s| s.name.as_str()).collect();
+    let names: Vec<_> = editor
+        .symbols_in_section()
+        .unwrap()
+        .map(|s| s.name.as_str())
+        .collect();
     // Only `main` is defined in `.text`. `printf` is undefined,
     // so it's excluded.
     assert_eq!(names, vec!["main"]);
@@ -218,7 +241,8 @@ fn redirect_branch_at_proxies_through_to_plan() {
     // The bl at 0x1000 originally targets 0x1004. Redirect it to
     // the printf extern.
     editor
-        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .redirect_branch_at(0x1000, Target::Symbol(printf))
         .expect("redirect_branch_at");
 
@@ -237,7 +261,8 @@ fn redirect_branch_at_unknown_address_returns_edit_error() {
     let container = fixture_container();
     let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
     match editor
-        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .redirect_branch_at(0xdeadbeef, Target::Absolute(0))
     {
         Err(EditError::Plan(_)) => {}
@@ -263,9 +288,17 @@ fn plan_mut_exposes_underlying_rewrite_plan_for_advanced_use() {
     let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
     // Touch the plan via the escape hatch; the editor's commit
     // pipeline should still work.
-    let plan = editor.text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap().plan_mut();
-    assert!(!plan.blocks.is_empty(), "plan should have at least one block");
-    let _bytes = editor.commit_to_bytes().expect("commit_to_bytes after plan_mut");
+    let plan = editor
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>()
+        .unwrap()
+        .plan_mut();
+    assert!(
+        !plan.blocks.is_empty(),
+        "plan should have at least one block"
+    );
+    let _bytes = editor
+        .commit_to_bytes()
+        .expect("commit_to_bytes after plan_mut");
 }
 
 #[test]
@@ -335,14 +368,20 @@ fn lift_text_section_arm_on_armv7_container_yields_arm_variant() {
 
     let mut editor = BinaryEditor::new(&container).expect("editor");
     editor
-        .lift(".plt", crate::rewrite::LiftOptions::default().mode(crate::rewrite::LiftMode::Arm))
+        .lift(
+            ".plt",
+            crate::rewrite::LiftOptions::default().mode(crate::rewrite::LiftMode::Arm),
+        )
         .expect("lift .plt as ARM mode");
     let text: &crate::rewrite::arm::LiftedTextSection = editor.text().expect("ARM variant");
     assert!(!text.instructions().is_empty());
     // Asking for the wrong instruction set says what was lifted.
     assert_eq!(
         editor.text::<crate::isa::armv7::ThumbIsa>().unwrap_err(),
-        EditError::LiftedIsaMismatch { requested: "Thumb", lifted: "ARM" }
+        EditError::LiftedIsaMismatch {
+            requested: "Thumb",
+            lifted: "ARM"
+        }
     );
 }
 
@@ -392,7 +431,9 @@ fn dt_needed_names_via_strtab(container: &Container, bytes: &[u8]) -> Vec<String
     let dynstr_bytes: Vec<u8> = {
         let mut found: Option<Vec<u8>> = None;
         for ph in &img.program_headers {
-            if ph.p_type != 1 /* PT_LOAD */ {
+            if ph.p_type != 1
+            /* PT_LOAD */
+            {
                 continue;
             }
             if strtab_vaddr >= ph.p_vaddr && strtab_vaddr < ph.p_vaddr + ph.p_filesz {
@@ -416,7 +457,9 @@ fn dt_needed_names_via_strtab(container: &Container, bytes: &[u8]) -> Vec<String
                 .position(|&b| b == 0)
                 .map(|p| off + p)
                 .unwrap_or(dynstr_bytes.len());
-            std::str::from_utf8(&dynstr_bytes[off..end]).unwrap_or("?").to_string()
+            std::str::from_utf8(&dynstr_bytes[off..end])
+                .unwrap_or("?")
+                .to_string()
         })
         .collect()
 }
@@ -450,6 +493,36 @@ fn add_library_dependency_on_elf32_armv7_writes_new_dt_needed() {
             "original DT_NEEDED entry {original:?} dropped; got {names:?}"
         );
     }
+}
+
+#[test]
+fn commit_without_lifted_text_returns_container_when_no_writer_only_state_is_pending() {
+    let container = fixture_container();
+    let expected = container.sections[0].bytes.clone();
+    let editor = BinaryEditor::new(&container).expect("new editor");
+
+    let committed = editor.commit().expect("commit with no lifted text");
+    assert_eq!(committed.sections[0].bytes, expected);
+}
+
+#[test]
+fn commit_rejects_pending_whole_binary_state_instead_of_dropping_it() {
+    // `commit()` returns the neutral container model, which cannot represent
+    // an appended segment carrying a grown `.dynstr`. A library dependency is
+    // therefore exactly the kind of state that must not disappear silently.
+    let mut container = fixture_container();
+    container.kind = ContainerKind::SharedObject;
+    container.elf_image = Some(crate::container::ElfImage::default());
+    let mut editor = BinaryEditor::for_section(&container, ".text").expect("for_section");
+    editor
+        .binary
+        .add_library_dependency("libnew.so")
+        .expect("add_library_dependency");
+
+    assert_eq!(
+        editor.commit(),
+        Err(EditError::CommitWouldLoseWholeBinaryState)
+    );
 }
 
 #[test]
@@ -510,10 +583,12 @@ fn add_function_thumb_appends_to_armv7_elf32() {
 
     let body: Vec<RewriteInstructionGeneric<ThumbIsa>> = vec![RewriteInstructionGeneric {
         mnemonic: ThumbMnemonicGenerated::Bx,
-        operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(Register {
-            class: RegisterClass::R,
-            index: 14, // lr
-        }))],
+        operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(
+            Register {
+                class: RegisterClass::R,
+                index: 14, // lr
+            },
+        ))],
         original_address: None,
         source_size: None,
         layout_size: None,
@@ -572,9 +647,7 @@ fn remove_library_dependency_missing_name_errors_on_elf32() {
     let bytes = libtool_checker_bytes();
     let container = Container::from_bytes(&bytes).expect("parse");
     let mut editor = BinaryEditor::new(&container).expect("editor");
-    let result = editor
-        .binary
-        .remove_library_dependency("libnothere.so");
+    let result = editor.binary.remove_library_dependency("libnothere.so");
     assert!(matches!(
         result,
         Err(EditError::LibraryDependencyNotFound(_))
@@ -813,10 +886,7 @@ fn commit_chained_fixups_rejects_blob_too_large() {
         .commit_chained_fixups(&oversized)
         .expect_err("oversized blob must error");
     assert!(
-        matches!(
-            err,
-            EditError::ChainedFixupsBlobTooLarge { .. }
-        ),
+        matches!(err, EditError::ChainedFixupsBlobTooLarge { .. }),
         "expected ChainedFixupsBlobTooLarge, got {err:?}",
     );
 }
@@ -932,7 +1002,10 @@ fn reserve_grow_policy_sets_up_a_grow() {
         allow_headerpad: false,
         on_exhaustion: Exhaustion::Grow,
     };
-    let res = editor.binary.reserve_text_region(req).expect("grow reservation");
+    let res = editor
+        .binary
+        .reserve_text_region(req)
+        .expect("grow reservation");
     assert!(matches!(
         res.sources.as_slice(),
         [(SpaceSource::GrewText { .. }, _)]
@@ -1239,15 +1312,29 @@ fn write_with_text_growth_applies_uniform_shift_structurally() {
     assert_eq!(new_text.2, old_text.2, "__TEXT fileoff unchanged");
     assert_eq!(new_text.1, old_text.1 + delta, "__TEXT vmsize += delta");
     assert_eq!(new_text.3, old_text.3 + delta, "__TEXT filesize += delta");
-    assert_eq!(new_text_sec.0, old_text_sec.0 + delta, "__text addr += delta");
-    assert_eq!(new_text_sec.1, old_text_sec.1 + delta, "__text offset += delta");
+    assert_eq!(
+        new_text_sec.0,
+        old_text_sec.0 + delta,
+        "__text addr += delta"
+    );
+    assert_eq!(
+        new_text_sec.1,
+        old_text_sec.1 + delta,
+        "__text offset += delta"
+    );
 
     // __LINKEDIT moved wholesale by delta, unchanged in size.
     let new_linkedit = macho_seg(&reparsed, "__LINKEDIT").expect("__LINKEDIT after");
     assert_eq!(new_linkedit.0, old_linkedit.0 + delta, "__LINKEDIT vmaddr");
     assert_eq!(new_linkedit.2, old_linkedit.2 + delta, "__LINKEDIT fileoff");
-    assert_eq!(new_linkedit.1, old_linkedit.1, "__LINKEDIT vmsize unchanged");
-    assert_eq!(new_linkedit.3, old_linkedit.3, "__LINKEDIT filesize unchanged");
+    assert_eq!(
+        new_linkedit.1, old_linkedit.1,
+        "__LINKEDIT vmsize unchanged"
+    );
+    assert_eq!(
+        new_linkedit.3, old_linkedit.3,
+        "__LINKEDIT filesize unchanged"
+    );
 
     // File-backed segments stay ordered and non-overlapping.
     let segs = &reparsed.macho_image.as_ref().unwrap().layout.segments;
@@ -1280,9 +1367,7 @@ fn write_with_text_growth_rejects_bad_params() {
     assert!(write_with_text_growth_opts(&container, gp, 0, gp, &[], &[], &opts).is_err());
     // A payload that overruns the grown region is rejected, not a panic.
     let too_big = vec![0u8; 0x5000]; // > one 0x4000 page
-    assert!(
-        write_with_text_growth_opts(&container, gp, 0x4000, gp, &too_big, &[], &opts).is_err()
-    );
+    assert!(write_with_text_growth_opts(&container, gp, 0x4000, gp, &too_big, &[], &opts).is_err());
 }
 
 // ---------------------------------------------------------------------------
@@ -1413,7 +1498,11 @@ fn build_grown_macho_shifts_chained_fixups_in_output() {
         ChainedFixups::read(reparsed.macho_image.as_ref().unwrap()).expect("read grown fixups");
     assert_eq!(count(&new_cf), orig_count, "fixup count preserved");
     if let (Some(ot), Some(nt)) = (orig_target, first_rebase(&new_cf)) {
-        assert_eq!(nt, ot + delta, "rebase target in grown output shifted by delta");
+        assert_eq!(
+            nt,
+            ot + delta,
+            "rebase target in grown output shifted by delta"
+        );
     }
 }
 
@@ -1459,7 +1548,11 @@ fn build_grown_macho_shifts_export_trie_in_output() {
         .expect("output has export trie");
     let new_exports = read_trie(&out, rtrie.dataoff, rtrie.datasize);
 
-    assert_eq!(new_exports.len(), orig_exports.len(), "export count preserved");
+    assert_eq!(
+        new_exports.len(),
+        orig_exports.len(),
+        "export count preserved"
+    );
     const REEXPORT: u64 = 0x08;
     let mut regular_checked = 0;
     for e in &new_exports {
@@ -1534,36 +1627,49 @@ fn appended_section_names_after_commit(
     let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
     let mut editor = BinaryEditor::new(&container).expect("editor");
     if let Some(names) = names {
-        editor.binary.set_appended_section_names(names).expect("valid names");
+        editor
+            .binary
+            .set_appended_section_names(names)
+            .expect("valid names");
     }
     let used = editor.binary.appended_section_names().clone();
     let body: Vec<RewriteInstructionGeneric<ThumbIsa>> = vec![RewriteInstructionGeneric {
         mnemonic: ThumbMnemonicGenerated::Bx,
-        operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(Register {
-            class: RegisterClass::R,
-            index: 14,
-        }))],
+        operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(
+            Register {
+                class: RegisterClass::R,
+                index: 14,
+            },
+        ))],
         original_address: None,
         source_size: None,
         layout_size: None,
     }];
-    editor.binary.add_function::<ThumbIsa>("fn_a", body).expect("add_function");
-    editor.binary.add_writable_data("buf_a", &[0u8; 64], 8).expect("add_writable_data");
+    editor
+        .binary
+        .add_function::<ThumbIsa>("fn_a", body)
+        .expect("add_function");
+    editor
+        .binary
+        .add_writable_data("buf_a", &[0u8; 64], 8)
+        .expect("add_writable_data");
     let written = editor.commit_to_bytes().expect("commit_to_bytes");
     let reparsed = Container::from_bytes(&written).expect("re-parse");
-    (used, reparsed.sections.iter().map(|s| s.name.clone()).collect())
+    (
+        used,
+        reparsed.sections.iter().map(|s| s.name.clone()).collect(),
+    )
 }
 
 #[test]
-fn appended_sections_get_random_names_by_default() {
+fn appended_sections_get_deterministic_names_by_default() {
     let (first, names) = appended_section_names_after_commit(None);
     assert!(names.contains(&first.code), "{names:?}");
     assert!(names.contains(&first.writable), "{names:?}");
-    // A second edit must not reuse the names: a constant would mark
-    // every rewritten binary.
+    // Default output is reproducible: a second identical edit reuses the
+    // same transparent names. Callers can opt into random names explicitly.
     let (second, _) = appended_section_names_after_commit(None);
-    assert_ne!(first.code, second.code);
-    assert_ne!(first.writable, second.writable);
+    assert_eq!(first, second);
 }
 
 #[test]
@@ -1594,6 +1700,25 @@ fn set_appended_section_names_rejects_overlong_macho_name() {
 }
 
 #[test]
+fn macho_remove_library_dependency_requires_writer_commit_path() {
+    let Some(bytes) = macho_objc_fixture_bytes() else {
+        eprintln!("mach-o objc fixture not present; skipping");
+        return;
+    };
+    let container = Container::from_bytes(&bytes).expect("parse macho fixture");
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    editor
+        .binary
+        .remove_library_dependency("/usr/lib/libobjc.A.dylib")
+        .expect("remove existing dependency");
+
+    assert_eq!(
+        editor.commit(),
+        Err(EditError::CommitWouldLoseWholeBinaryState)
+    );
+}
+
+#[test]
 fn add_function_refuses_instructions_for_another_architecture() {
     // AArch64 instructions on the ARMv7 fixture: refused up front instead of
     // emitting AArch64 code into an ARM binary.
@@ -1604,14 +1729,20 @@ fn add_function_refuses_instructions_for_another_architecture() {
     assert_eq!(container.architecture, Architecture::Arm);
     let mut editor = BinaryEditor::new(&container).expect("editor");
     let refused = |r: Result<SymbolId, EditError>, op: &str| match r {
-        Err(EditError::UnsupportedArchitecture { operation, architecture }) => {
+        Err(EditError::UnsupportedArchitecture {
+            operation,
+            architecture,
+        }) => {
             assert_eq!(operation, op);
             assert_eq!(architecture, Architecture::Arm);
         }
         other => panic!("{op}: expected UnsupportedArchitecture, got {other:?}"),
     };
     refused(editor.binary.add_function("f", ret_body()), "add_function");
-    refused(editor.binary.add_function_exported("g", ret_body()), "add_function_exported");
+    refused(
+        editor.binary.add_function_exported("g", ret_body()),
+        "add_function_exported",
+    );
     refused(
         editor.binary.add_function_from_plan(
             "h",
@@ -1620,7 +1751,9 @@ fn add_function_refuses_instructions_for_another_architecture() {
         "add_function_from_plan",
     );
     refused(
-        editor.binary.add_initialiser("i", ret_body(), InitialiserPosition::Append),
+        editor
+            .binary
+            .add_initialiser("i", ret_body(), InitialiserPosition::Append),
         "add_initialiser",
     );
     // Nothing was appended.
@@ -1634,7 +1767,8 @@ fn edit_error_keeps_its_cause_typed() {
     let container = fixture_container();
     let mut editor = BinaryEditor::for_section(&container, ".text").unwrap();
     let err = editor
-        .text_mut::<crate::isa::aarch64::Aarch64Isa>().unwrap()
+        .text_mut::<crate::isa::aarch64::Aarch64Isa>()
+        .unwrap()
         .redirect_branch_at(0xdeadbeef, Target::Absolute(0))
         .unwrap_err();
     assert_eq!(err, EditError::Plan(PlanError::AddressNotFound(0xdeadbeef)));
@@ -1652,9 +1786,15 @@ fn lift_options_and_text_accessors_report_misuse() {
     use crate::rewrite::{LiftMode, LiftOptions};
     let container = fixture_container();
     let mut editor = BinaryEditor::new(&container).unwrap();
-    assert_eq!(editor.text::<Aarch64Isa>().unwrap_err(), EditError::NoTextLifted);
+    assert_eq!(
+        editor.text::<Aarch64Isa>().unwrap_err(),
+        EditError::NoTextLifted
+    );
     assert_eq!(editor.x86_text_mut().unwrap_err(), EditError::NoTextLifted);
-    assert!(matches!(editor.symbols_in_section(), Err(EditError::NoTextLifted)));
+    assert!(matches!(
+        editor.symbols_in_section(),
+        Err(EditError::NoTextLifted)
+    ));
     // Modes for other architectures are refused, and nothing is lifted.
     for (mode, operation) in [
         (LiftMode::PatchOnly, "lift (patch-only mode)"),
@@ -1662,19 +1802,56 @@ fn lift_options_and_text_accessors_report_misuse() {
         (LiftMode::Thumb, "lift (Thumb mode)"),
     ] {
         assert_eq!(
-            editor.lift(".text", LiftOptions::default().mode(mode)).unwrap_err(),
-            EditError::UnsupportedArchitecture { operation, architecture: Architecture::Aarch64 }
+            editor
+                .lift(".text", LiftOptions::default().mode(mode))
+                .unwrap_err(),
+            EditError::UnsupportedArchitecture {
+                operation,
+                architecture: Architecture::Aarch64
+            }
         );
     }
     assert!(editor.lifted().is_none());
     // A tolerant lift of clean code reports nothing undecodable.
-    let report = editor.lift(".text", LiftOptions::default().tolerant(true)).unwrap();
+    let report = editor
+        .lift(".text", LiftOptions::default().tolerant(true))
+        .unwrap();
     assert!(report.undecodable.is_empty());
     let (binary, text) = editor.split_mut::<Aarch64Isa>().unwrap();
     assert_eq!(text.base_address(), 0x1000);
     assert_eq!(binary.function_address("main"), Ok(0x1000));
     assert_eq!(
         editor.x86_text().unwrap_err(),
-        EditError::LiftedIsaMismatch { requested: "x86", lifted: "AArch64" }
+        EditError::LiftedIsaMismatch {
+            requested: "x86",
+            lifted: "AArch64"
+        }
     );
+}
+
+#[test]
+fn tls_callback_on_coff_object_returns_missing_pe_image_instead_of_panicking() {
+    // COFF objects parse with `format == Pe`, but unlike linked exe/dll
+    // images they do not carry `pe_image`. The TLS operation must reject
+    // that state as a structured error rather than indexing an invariant
+    // that only linked images satisfy.
+    let container = Container {
+        format: BinaryFormat::Pe,
+        architecture: Architecture::X86_64,
+        kind: ContainerKind::Relocatable,
+        sections: Vec::new(),
+        symbols: Vec::new(),
+        relocations: Vec::new(),
+        file_flags: None,
+        elf_image: None,
+        macho_image: None,
+        pe_image: None,
+        dwarf: None,
+    };
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    let err = editor
+        .binary
+        .add_tls_callback_x86("callback", 0, Vec::new())
+        .expect_err("COFF object is not a linked PE image");
+    assert_eq!(err, EditError::AppendMissingPeImage);
 }

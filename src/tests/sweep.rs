@@ -2,7 +2,7 @@
 
 use super::common::*;
 use crate::isa::aarch64;
-use crate::isa::aarch64::{DisassembleError, Aarch64Mnemonic};
+use crate::isa::aarch64::{Aarch64Mnemonic, DisassembleError};
 use crate::mc::{ControlFlow, InstructionInfo};
 
 /// Encode each fixture word as little-endian bytes and concatenate.
@@ -109,8 +109,5 @@ fn sweep_feeds_classifier_naturally() {
 
     // The branch fixture has a single `b 0x4c` at the start.
     let first = &swept[0];
-    assert_eq!(
-        first.control_flow(),
-        ControlFlow::Jump { target: 0x4c }
-    );
+    assert_eq!(first.control_flow(), ControlFlow::Jump { target: 0x4c });
 }

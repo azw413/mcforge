@@ -1,9 +1,7 @@
 //! Tests for recursive-descent disassembly.
 
 use crate::isa::aarch64;
-use crate::isa::aarch64::{
-    Aarch64Mnemonic, DataRange, DataReason, DecodedOperand, Disassembly,
-};
+use crate::isa::aarch64::{Aarch64Mnemonic, DataRange, DataReason, DecodedOperand, Disassembly};
 
 const NOP: u32 = 0xd503_201f;
 const RET: u32 = 0xd65f_03c0;
@@ -239,8 +237,7 @@ fn decode_failure_is_neighbored_by_unreachable() {
     // *different* reasons — Unreachable for the inert ones, since
     // recursive descent never queued them for decoding. (We only mark
     // DecodeError for words we attempted to decode.)
-    let trailing_reasons: Vec<DataReason> =
-        disasm.data_ranges.iter().map(|r| r.reason).collect();
+    let trailing_reasons: Vec<DataReason> = disasm.data_ranges.iter().map(|r| r.reason).collect();
     assert!(trailing_reasons.contains(&DataReason::Unreachable));
 }
 

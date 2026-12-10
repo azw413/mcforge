@@ -90,9 +90,10 @@ All through the `BinaryEditor` API:
   - Mach-O: rebuilds the export trie and `LC_SYMTAB`.
 - **`add_x86_function(name, locals, body)`** (x86-64): a new function in a
   standard frame, with generated unwind info on PE so it can call other
-  code. Build bodies from `isa::x86::synthesized` instructions, e.g.
-  `call_through(binary.pe_import_slot("GetProcAddress")?)` or
-  `lea_rip(reg, address)`.
+  code. Build bodies with the `rewrite::x86` helpers, e.g.
+  `call_through(binary.pe_import_slot("GetProcAddress")?)`,
+  `lea_rip(Gpr::Rcx, address)`, `jmp`/`call`/`jcc` to a `Target`, and
+  `bytes(&[...])` for any other position-independent machine code.
 - **`add_data`** / **`add_writable_data`**: append read-only data, or
   runtime-writable data in its own R+W segment (ELF only).
 - **`add_initialiser(name, body, position)`**: run code at load time.
@@ -118,7 +119,9 @@ All through the `BinaryEditor` API:
 
 `commit_to_bytes` chooses the right writer: an in-place edit when
 everything fits, or an appended segment when it doesn't. Mach-O output is
-re-signed ad hoc with `codesign`; use `commit_to_bytes_unsigned` to sign it
+re-signed ad hoc by writing a temporary file and executing `codesign` (so
+the tool must be available when signing is enabled); use
+`commit_to_bytes_unsigned` for a side-effect-free byte stream to sign
 yourself.
 
 ## Mach-O placement and the App Store
@@ -136,14 +139,14 @@ loads but fails App Store review.
 ## Names of appended segments and sections
 
 The loader ignores the names of the segments and sections that a commit
-adds, but anyone inspecting the output can see them. A fixed name would
-mark every rewritten binary and point straight at the injected code.
+adds, but anyone inspecting the output can see them. By default each editor
+uses fixed, transparent names (`AppendedSectionNames::deterministic()`), so
+rewriting the same input with the same operations produces reproducible
+bytes.
 
-So by default each editor picks **fresh random names**
-(`AppendedSectionNames::random()`), shaped like ordinary toolchain output:
-`.text.<id>` and `.data.<id>` for ELF, `__<ID>` / `__<id>` for Mach-O,
-`.<id>` for PE. To choose the names yourself, for example to blend in or
-to get reproducible output:
+For non-constant names shaped like ordinary toolchain output, opt into
+`AppendedSectionNames::random()` explicitly. To choose exact names yourself,
+for example to blend in or to satisfy a downstream layout convention:
 
 ```rust
 use mcforge::rewrite::AppendedSectionNames;
@@ -156,20 +159,31 @@ editor.binary.set_appended_section_names(AppendedSectionNames {
     pe_code: ".text2".into(),            // at most 8 bytes
 })?;
 
-// The names this editor will use, whether random or set:
+// The names this editor will use, whether deterministic, random, or set:
 let names = editor.binary.appended_section_names();
 ```
 
 ## Architecture
 
-The crate has four layers. Each one depends only on the layers below it:
+The crate has four modules in a directed dependency graph. `container` and
+`mc` are independent lower layers; `isa` depends on both, and `rewrite`
+depends on all three:
 
 ```text
-rewrite     symbolic IR, layout, emit, BinaryEditor          src/rewrite
-mc          architecture-neutral control flow + CFG          src/mc
-isa         per-architecture decode / encode / tables        src/isa/{aarch64,armv7,x86}
+rewrite     layout, emit, BinaryEditor                       src/rewrite
+   |
+isa         per-architecture decode / encode / symbolic IR   src/isa/{aarch64,armv7,x86}
+   |------------+----------------
+mc          neutral instruction views, control flow + CFG    src/mc
 container   format-neutral binaries + format writers         src/container
 ```
+
+The important direction is dependency inversion at the ISA boundary: `mc`
+owns architecture-neutral traits and analysis algorithms, while each ISA
+implements those traits. Symbolic machine-instruction IR is owned by `isa`
+because it is typed directly by ISA-associated operand and mnemonic types;
+`rewrite::ir` re-exports it for the rewrite pipeline. ISA production code
+therefore does not import the rewrite layer.
 
 - **Container**: `Container::from_bytes` parses with the
   [`object`](https://crates.io/crates/object) crate (plus
@@ -180,11 +194,15 @@ container   format-neutral binaries + format writers         src/container
   placement. `Container::to_bytes` uses the image to reproduce the input's
   layout faithfully.
 - **ISA**: AArch64 and ARMv7 are driven by imported opcode tables decoded
-  into typed operands. x86 wraps `iced-x86`. Every ISA implements
-  `InstructionInfo`, so the layers above stay generic.
-- **mc**: classifies control flow (`Fall`, `Jump`, `ConditionalJump`,
-  `Call`, `Return`, indirect forms, `Trap`) and builds basic blocks and the
-  `ControlFlowGraph`.
+  into typed operands. x86 uses `iced-x86` internally; neither decoding,
+  inspection nor building code needs iced types (an unstable
+  `isa::x86::iced` escape hatch exposes them). Every ISA implements
+  the neutral `mc` instruction traits and owns the typed symbolic machine IR
+  consumed by rewriting.
+- **mc**: owns the architecture-neutral decoded-instruction facade,
+  classifies control flow (`Fall`, `Jump`, `ConditionalJump`, `Call`,
+  `Return`, indirect forms, `Trap`), and builds basic blocks and the
+  `ControlFlowGraph` generically over those traits.
 - **rewrite**: the lower-level pipeline below, wrapped by `BinaryEditor`.
 
 ```text

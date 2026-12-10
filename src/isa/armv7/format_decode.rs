@@ -136,9 +136,7 @@ pub fn decode_operands_from_format(
         // Bitfield prefix: optional `<digits>-<digits>` or
         // `<digits>` followed by a single-letter code.
         let bitfield_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_digit() || bytes[i] == b'-')
-        {
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'-') {
             i += 1;
         }
         let bitfield = std::str::from_utf8(&bytes[bitfield_start..i]).unwrap_or("");
@@ -298,7 +296,7 @@ pub fn decode_operands_from_format(
                     // 16-bit %b is CZB's 6-bit unsigned branch destination.
                     if let Some((lo, hi)) = parse_bitfield(bitfield) {
                         let raw = extract_field(word, lo, hi) as i64;
-                        let target = (address as u64).wrapping_add(4).wrapping_add(raw as u64 * 2);
+                        let target = (address).wrapping_add(4).wrapping_add(raw as u64 * 2);
                         operands.push(DecodedOperand::BranchTarget(target));
                     }
                 }
@@ -494,9 +492,7 @@ pub fn decode_operands_from_format(
                     let off = (imm8 * 4) as i64;
                     let signed = if u == 1 { off } else { -off };
                     let pc_aligned = address & !3u64;
-                    let target = (pc_aligned as i64)
-                        .wrapping_add(4)
-                        .wrapping_add(signed) as u64;
+                    let target = (pc_aligned as i64).wrapping_add(4).wrapping_add(signed) as u64;
                     operands.push(DecodedOperand::PcRelative(target));
                 }
             }
@@ -519,9 +515,7 @@ pub fn decode_operands_from_format(
                     let i12 = word & 0xfff;
                     let signed = if u == 1 { i12 as i64 } else { -(i12 as i64) };
                     let pc_aligned = address & !3u64;
-                    let target = (pc_aligned as i64)
-                        .wrapping_add(4)
-                        .wrapping_add(signed) as u64;
+                    let target = (pc_aligned as i64).wrapping_add(4).wrapping_add(signed) as u64;
                     operands.push(DecodedOperand::PcRelative(target));
                 }
             }
@@ -664,8 +658,7 @@ fn decode_b_cond_wide_target(word: u32, address: u64) -> u64 {
     let imm6 = (word >> 16) & 0x3f;
     let imm11 = word & 0x7ff;
     // Concatenation: S:J2:J1:imm6:imm11:0  → 21 bits total.
-    let raw =
-        (s << 19) | (j2 << 18) | (j1 << 17) | (imm6 << 11) | imm11;
+    let raw = (s << 19) | (j2 << 18) | (j1 << 17) | (imm6 << 11) | imm11;
     let signed = sign_extend(raw as i64, 20).wrapping_mul(2);
     address.wrapping_add(4).wrapping_add(signed as u64)
 }
@@ -676,7 +669,7 @@ fn decode_b_cond_wide_target(word: u32, address: u64) -> u64 {
 /// Bits 11..10 select the expansion form:
 ///   00 → various replication patterns based on bits 9..8.
 ///   01..11 → 8-bit value rotated right by `unrotated_value`.
-fn thumb_expand_imm(imm12: u32) -> u32 {
+pub(crate) fn thumb_expand_imm(imm12: u32) -> u32 {
     let imm12 = imm12 & 0xfff;
     let high2 = (imm12 >> 10) & 0x3;
     let low8 = imm12 & 0xff;
@@ -768,12 +761,8 @@ mod tests {
     fn decodes_thumb1_ldr_word_scaled_offset() {
         // ldr r0, [r1, #4] → 0x6848. Format with %W *4 scaling.
         // binutils format: "ldr%c\t%0-2r, [%3-5r, %{I:#%6-10W%}]"
-        let (operands, _) = decode_operands_from_format(
-            "ldr%c\t%0-2r, [%3-5r, %{I:#%6-10W%}]",
-            0x6848,
-            0,
-            2,
-        );
+        let (operands, _) =
+            decode_operands_from_format("ldr%c\t%0-2r, [%3-5r, %{I:#%6-10W%}]", 0x6848, 0, 2);
         assert_eq!(operands.len(), 3);
         match (&operands[0], &operands[1], &operands[2]) {
             (DO::Register(rt), DO::Register(rn), DO::Immediate(imm)) => {
@@ -790,12 +779,7 @@ mod tests {
         // beq +6: imm8=3 → word 0xd003. Format: "b%8-11c.n\t%0-7B%X"
         // Note: condition `c` is decoder-display; only the
         // branch target operand (`%0-7B`) is emitted.
-        let (operands, _) = decode_operands_from_format(
-            "b%8-11c.n\t%0-7B%X",
-            0xd003,
-            0x2000,
-            2,
-        );
+        let (operands, _) = decode_operands_from_format("b%8-11c.n\t%0-7B%X", 0xd003, 0x2000, 2);
         // operands[0] = Condition (from %8-11c)
         // operands[1] = BranchTarget (from %0-7B)
         let target = operands
@@ -811,8 +795,7 @@ mod tests {
     #[test]
     fn decodes_unconditional_branch_target_thumb1() {
         // b +8 (imm11=4) → 0xe004. Format: "b%c.n\t%0-10B%x"
-        let (operands, _) =
-            decode_operands_from_format("b%c.n\t%0-10B%x", 0xe004, 0x1000, 2);
+        let (operands, _) = decode_operands_from_format("b%c.n\t%0-10B%x", 0xe004, 0x1000, 2);
         assert_eq!(operands.len(), 1);
         match &operands[0] {
             DO::BranchTarget(t) => assert_eq!(*t, 0x1000 + 4 + 8),
@@ -823,8 +806,7 @@ mod tests {
     #[test]
     fn decodes_bl_target() {
         // BL with target +4: word 0xf000_f802. Format: "bl%c\t%B%x"
-        let (operands, _) =
-            decode_operands_from_format("bl%c\t%B%x", 0xf000_f802, 0x1000, 4);
+        let (operands, _) = decode_operands_from_format("bl%c\t%B%x", 0xf000_f802, 0x1000, 4);
         assert_eq!(operands.len(), 1);
         match &operands[0] {
             DO::BranchTarget(t) => assert_eq!(*t, 0x1000 + 4 + 4),
@@ -867,12 +849,8 @@ mod tests {
         //   "mov%20's%c.w\t%8-11r, %M"
         // We expect Rd=0 (bits 11..8 of low halfword) and
         // immediate=1 (modified-imm form yields the constant 1).
-        let (operands, unhandled) = decode_operands_from_format(
-            "mov%20's%c.w\t%8-11r, %M",
-            0xf04f_0001,
-            0,
-            4,
-        );
+        let (operands, unhandled) =
+            decode_operands_from_format("mov%20's%c.w\t%8-11r, %M", 0xf04f_0001, 0, 4);
         assert!(unhandled.is_empty(), "unhandled: {unhandled:?}");
         // %M now emits OpaqueBits; the test confirms Rd
         // and the OpaqueBits payload carries the imm12.
@@ -880,10 +858,13 @@ mod tests {
             operands.first(),
             Some(DO::Register(r)) if r.index == 0
         ));
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         // imm12 stored at bit 26 + bits 12..14 + bits 0..7;
         // for value=1 the encoded imm12 = 1 (case-0 form).
         assert_eq!(opaque & 0xff, 1);
@@ -909,9 +890,11 @@ mod tests {
     #[test]
     fn skips_display_only_codes_without_emitting_operands() {
         // Format with only %c, %x, %X — no operand fields.
-        let (operands, unhandled) =
-            decode_operands_from_format("nop%c%x%X", 0xbf00, 0, 2);
-        assert!(operands.is_empty(), "expected no operands, got {operands:?}");
+        let (operands, unhandled) = decode_operands_from_format("nop%c%x%X", 0xbf00, 0, 2);
+        assert!(
+            operands.is_empty(),
+            "expected no operands, got {operands:?}"
+        );
         assert!(unhandled.is_empty(), "unhandled: {unhandled:?}");
     }
 
@@ -952,10 +935,13 @@ mod tests {
         let (operands, unhandled) =
             decode_operands_from_format("lsr%C\t%0-2r, %3-5r, %s", 0x0948, 0, 2);
         assert!(unhandled.is_empty(), "unhandled: {unhandled:?}");
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         assert_eq!((opaque >> 6) & 0x1f, 5);
     }
 
@@ -963,28 +949,29 @@ mod tests {
     fn decodes_thumb1_lsr_zero_means_thirty_two() {
         // imm5=0 case: OpaqueBits for %s carries bits 6..10
         // = 0 (which the decoder convention reads as 32).
-        let (operands, _) =
-            decode_operands_from_format("lsr%C\t%0-2r, %3-5r, %s", 0x0808, 0, 2);
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let (operands, _) = decode_operands_from_format("lsr%C\t%0-2r, %3-5r, %s", 0x0808, 0, 2);
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         assert_eq!((opaque >> 6) & 0x1f, 0);
     }
 
     #[test]
     fn decodes_thumb2_register_mask() {
         // %m now emits OpaqueBits covering low 16 bits.
-        let (operands, _) = decode_operands_from_format(
-            "ldmia%c.w\t%16-19r%21'!, %m",
-            0xe890_002a,
-            0,
-            4,
-        );
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let (operands, _) =
+            decode_operands_from_format("ldmia%c.w\t%16-19r%21'!, %m", 0xe890_002a, 0, 4);
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         assert_eq!(opaque & 0xffff, 0x002a);
     }
 
@@ -992,16 +979,14 @@ mod tests {
     fn decodes_bfi_lsb_and_width() {
         // %E now emits OpaqueBits.
         let word: u32 = (0xf361u32 << 16) | 0x100b;
-        let (operands, _) = decode_operands_from_format(
-            "bfi%c\t%8-11r, %16-19r, %E",
-            word,
-            0,
-            4,
-        );
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let (operands, _) = decode_operands_from_format("bfi%c\t%8-11r, %16-19r, %E", word, 0, 4);
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         // lsb extracted from bits 6..7 + 12..14:
         //   bit 6..7 = 0, bits 12..14 = 1 → lsb = 1 << 2 = 4.
         // msb = bits 0..4 = 11.
@@ -1014,16 +999,14 @@ mod tests {
     fn decodes_ubfx_lsb_and_width() {
         // %F now emits OpaqueBits.
         let word: u32 = (0xf3c1u32 << 16) | 0x0084;
-        let (operands, _) = decode_operands_from_format(
-            "ubfx%c\t%8-11r, %16-19r, %F",
-            word,
-            0,
-            4,
-        );
-        let opaque = operands.iter().find_map(|o| match o {
-            DO::OpaqueBits { bits, .. } => Some(*bits),
-            _ => None,
-        }).expect("OpaqueBits");
+        let (operands, _) = decode_operands_from_format("ubfx%c\t%8-11r, %16-19r, %F", word, 0, 4);
+        let opaque = operands
+            .iter()
+            .find_map(|o| match o {
+                DO::OpaqueBits { bits, .. } => Some(*bits),
+                _ => None,
+            })
+            .expect("OpaqueBits");
         assert_eq!(opaque & 0x1f, 4); // widthm1
         let lsb = (((opaque >> 12) & 0x7) << 2) | ((opaque >> 6) & 0x3);
         assert_eq!(lsb, 2);

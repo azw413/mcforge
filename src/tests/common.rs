@@ -350,8 +350,8 @@ pub(super) fn assert_decode_encode_roundtrip_fixture(fixture_name: &str, fixture
     assert!(!fixture.is_empty(), "empty fixture: {fixture_name}");
 
     for expected in fixture {
-        let decoded = aarch64::decode_instruction(expected.address, expected.word)
-            .unwrap_or_else(|err| {
+        let decoded =
+            aarch64::decode_instruction(expected.address, expected.word).unwrap_or_else(|err| {
                 panic!(
                     "decode failed while roundtripping {fixture_name} at {:#x}: {err:?}",
                     expected.address

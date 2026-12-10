@@ -38,7 +38,10 @@ pub(super) struct HoleReservation {
 /// [`HoleReservation`] that [`release_hole`] can roll back — O(holes) once, not a
 /// full clone per call. On success the pool is mutated exactly as [`take_hole`]
 /// would; callers that succeed simply drop the reservation.
-pub(super) fn reserve_hole(holes: &mut Vec<(u64, u64)>, need: u64) -> Option<(u64, HoleReservation)> {
+pub(super) fn reserve_hole(
+    holes: &mut Vec<(u64, u64)>,
+    need: u64,
+) -> Option<(u64, HoleReservation)> {
     let need = (need + 3) & !3;
     if need == 0 {
         return None;
@@ -110,13 +113,14 @@ impl BinaryEditor {
         data: &[u8],
         holes: &mut Vec<(u64, u64)>,
     ) -> Option<SymbolId> {
-        let Some(va) = take_hole(holes, data.len() as u64) else {
-            return None;
-        };
+        let va = take_hole(holes, data.len() as u64)?;
         let text = self.text.as_mut()?;
         let section = text.section_id();
         text.overlay_bytes(va, data.to_vec());
-        Some(self.binary.define_text_symbol(name, va, data.len() as u64, false, section))
+        Some(
+            self.binary
+                .define_text_symbol(name, va, data.len() as u64, false, section),
+        )
     }
 
     /// Place a position-independent code `plan` into a freed `.text` hole:
@@ -125,7 +129,7 @@ impl BinaryEditor {
     /// or would require a relocation (which an overlay can't carry) — the caller
     /// appends instead. Generic over the plan's [`Isa`]; the overlay routes
     /// through the lifted section regardless of ISA (x86 lands it as a byte-patch).
-    pub fn place_plan_in_holes<I: Isa>(
+    pub fn place_plan_in_holes<I: RewriteBackend>(
         &mut self,
         name: &str,
         plan: &RewritePlan<I>,
@@ -178,7 +182,10 @@ impl BinaryEditor {
             .ok_or_else(|| EditError::SectionNotFound("<no lifted .text>".into()))?;
         let section = text.section_id();
         text.overlay_bytes(va, output.bytes);
-        Ok(Some(self.binary.define_text_symbol(name, va, size, true, section)))
+        Ok(Some(
+            self.binary
+                .define_text_symbol(name, va, size, true, section),
+        ))
     }
 
     /// Place a position-independent AArch64 code `plan` SCATTERED across several
@@ -197,7 +204,7 @@ impl BinaryEditor {
     /// landed (its scattered VA plus its contiguous 0-based offset), so callers
     /// that need per-instruction addresses (e.g. a computed-goto dispatch table)
     /// can map a byte offset in the original blob to its scattered address.
-    pub fn place_plan_scattered<I: Isa>(
+    pub fn place_plan_scattered<I: RewriteBackend>(
         &mut self,
         name: &str,
         plan: &RewritePlan<I>,
@@ -213,7 +220,7 @@ impl BinaryEditor {
             .iter()
             .map(|b| b.ops.iter().map(|op| op.layout_byte_size()).sum())
             .collect();
-        if block_sizes.iter().any(|&s| s == 0) {
+        if block_sizes.contains(&0) {
             return Ok(None);
         }
         // Tentatively allocate each block into a hole using a clone of the pool,
@@ -254,8 +261,14 @@ impl BinaryEditor {
             text.overlay_bytes(addrs[bi], output.bytes[off..end].to_vec());
             off = end;
         }
-        let symbol = self.binary.define_text_symbol(name, addrs[0], total, true, section);
-        Ok(Some(ScatterPlacement { symbol, block_vas: addrs, block_offsets }))
+        let symbol = self
+            .binary
+            .define_text_symbol(name, addrs[0], total, true, section);
+        Ok(Some(ScatterPlacement {
+            symbol,
+            block_vas: addrs,
+            block_offsets,
+        }))
     }
 }
 
@@ -292,11 +305,11 @@ impl BinaryState {
     }
 
     /// Name the segments and sections a commit appends, for ELF and
-    /// Mach-O output. Without this call each editor uses a fresh
-    /// [`AppendedSectionNames::random`] set, so no fixed name marks
-    /// rewritten binaries; set names explicitly for reproducible output.
-    /// Fails if a name is empty, contains NUL, or (Mach-O) exceeds 16
-    /// bytes.
+    /// Mach-O output. Without this call each editor uses
+    /// [`AppendedSectionNames::deterministic`], keeping output reproducible;
+    /// use [`AppendedSectionNames::random`] or custom names when that is the
+    /// desired operational trade-off. Fails if a name is empty, contains NUL,
+    /// or (Mach-O) exceeds 16 bytes.
     pub fn set_appended_section_names(
         &mut self,
         names: AppendedSectionNames,
@@ -341,13 +354,9 @@ impl BinaryState {
         };
         let regions = image.layout.text_free_regions();
         // Find the region the segment_vaddr lives in.
-        let Some(region) = regions
-            .iter()
-            .find(|r| {
-                appended.segment_vaddr >= r.vaddr
-                    && appended.segment_vaddr < r.vaddr + r.size
-            })
-        else {
+        let Some(region) = regions.iter().find(|r| {
+            appended.segment_vaddr >= r.vaddr && appended.segment_vaddr < r.vaddr + r.size
+        }) else {
             // Not intra-text — segment fallback already
             // active; that's an internal inconsistency in
             // strict mode but we don't error here (caller
@@ -407,7 +416,7 @@ impl BinaryState {
                     .container
                     .macho_image
                     .as_ref()
-                    .ok_or(EditError::AppendMissingElfImage)?;
+                    .ok_or(EditError::AppendMissingMachoImage)?;
                 // Prefer placing into a free region inside the
                 // existing `__TEXT` segment so the output
                 // doesn't grow a new R-X segment (App Store
@@ -428,9 +437,7 @@ impl BinaryState {
                 // hint; the commit-time path validates the
                 // accumulated size still fits.
                 if !self.force_segment_placement {
-                    if let Some((vaddr, _file_offset)) =
-                        image.layout.allocate_in_text(4, 4)
-                    {
+                    if let Some((vaddr, _file_offset)) = image.layout.allocate_in_text(4, 4) {
                         return Ok(vaddr);
                     }
                 }
@@ -465,9 +472,7 @@ impl BinaryState {
                     .as_ref()
                     .ok_or(EditError::AppendUnsupportedKind(self.container.kind))?;
                 if self.appended_writable.is_some() {
-                    return Err(EditError::PeUnsupported(
-                        "writable appended data".into(),
-                    ));
+                    return Err(EditError::PeUnsupported("writable appended data".into()));
                 }
                 let rva = crate::container::pe_writer::appended_section_rva(image)?;
                 Ok(image.image_base + rva as u64)
@@ -574,7 +579,7 @@ impl BinaryState {
                 .container
                 .macho_image
                 .as_ref()
-                .ok_or(EditError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingMachoImage)?;
             let text = image
                 .layout
                 .segments
@@ -631,7 +636,7 @@ impl BinaryState {
                 .container
                 .macho_image
                 .as_ref()
-                .ok_or(EditError::AppendMissingElfImage)?;
+                .ok_or(EditError::AppendMissingMachoImage)?;
             let text = image
                 .layout
                 .segments
@@ -648,7 +653,7 @@ impl BinaryState {
                 .ok_or(EditError::AppendMissingElfImage)?;
             (growth_point, text.vmaddr + (growth_point - text.fileoff))
         };
-        let pages = ((needed + PAGE - 1) / PAGE).max(1);
+        let pages = needed.div_ceil(PAGE).max(1);
         let delta = pages * PAGE;
         self.pending_text_grow = Some((growth_point, delta));
         self.appended = Some(AppendedFunctionsState {
@@ -663,7 +668,12 @@ impl BinaryState {
         let id = RegionId(0);
         self.reserved_text_region = Some((
             id,
-            Region::new(base_address, growth_point, delta, SpaceSource::GrewText { pages }),
+            Region::new(
+                base_address,
+                growth_point,
+                delta,
+                SpaceSource::GrewText { pages },
+            ),
         ));
         Ok(Reservation {
             region: id,
@@ -692,13 +702,18 @@ impl BinaryState {
         let cur = r
             .base_address()
             .checked_add(r.used())
-            .ok_or(EditError::RegionFull { requested: 0, available: r.remaining() })?;
+            .ok_or(EditError::RegionFull {
+                requested: 0,
+                available: r.remaining(),
+            })?;
         let rem = cur % align;
         if rem == 0 {
             Ok(cur)
         } else {
-            cur.checked_add(align - rem)
-                .ok_or(EditError::RegionFull { requested: 0, available: r.remaining() })
+            cur.checked_add(align - rem).ok_or(EditError::RegionFull {
+                requested: 0,
+                available: r.remaining(),
+            })
         }
     }
 
@@ -718,7 +733,7 @@ impl BinaryState {
     ///
     /// The body may reference *other* already-registered symbols but not
     /// itself (its own symbol is minted after emit) in this increment.
-    pub fn add_function_in<I: Isa>(
+    pub fn add_function_in<I: RewriteBackend>(
         &mut self,
         region: RegionId,
         name: &str,
@@ -731,8 +746,7 @@ impl BinaryState {
         let target_addr = self.next_address_in(region, 4)?;
         // Lay out + emit at the target address (pure — no state change,
         // so a RegionFull carve below rolls nothing back).
-        let plan =
-            RewritePlan::<I>::from_instructions(instructions, Some(&self.container));
+        let plan = RewritePlan::<I>::from_instructions(instructions, Some(&self.container));
         let layout = lay_out(&plan, target_addr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
         let carve = {
@@ -775,7 +789,7 @@ impl BinaryState {
     ///
     /// Fails (region unchanged) if the plan emits an unplaceable relocation — the
     /// caller should leave that function native rather than ship a wrong jump.
-    pub fn add_function_from_plan_in<I: Isa>(
+    pub fn add_function_from_plan_in<I: RewriteBackend>(
         &mut self,
         region: RegionId,
         name: &str,
@@ -925,7 +939,7 @@ impl BinaryState {
             .container
             .macho_image
             .as_ref()
-            .ok_or(EditError::AppendMissingElfImage)?;
+            .ok_or(EditError::AppendMissingMachoImage)?;
         let mut regions: Vec<_> = image
             .layout
             .text_free_regions()
@@ -959,9 +973,16 @@ impl BinaryState {
             Some(state) => state.segment_vaddr,
             None => self.pick_append_vaddr()?,
         };
-        let cumulative = self.appended.as_ref().map(|s| s.bytes.len() as u64).unwrap_or(0);
-        let aligned_cumulative =
-            if align <= 1 { cumulative } else { (cumulative + align - 1) & !(align - 1) };
+        let cumulative = self
+            .appended
+            .as_ref()
+            .map(|s| s.bytes.len() as u64)
+            .unwrap_or(0);
+        let aligned_cumulative = if align <= 1 {
+            cumulative
+        } else {
+            (cumulative + align - 1) & !(align - 1)
+        };
         Ok(segment_vaddr + aligned_cumulative)
     }
 }

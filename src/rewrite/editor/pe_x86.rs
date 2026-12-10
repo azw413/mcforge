@@ -37,7 +37,11 @@ pub(super) fn share_unwind_info(
 ) -> Result<crate::container::PeRuntimeFunction, String> {
     let base = image.image_base;
     let (begin, end) = (base + rf.begin as u64, base + rf.end as u64);
-    let mut inside: Vec<_> = copied.iter().filter(|c| c.0 >= begin && c.0 < end).copied().collect();
+    let mut inside: Vec<_> = copied
+        .iter()
+        .filter(|c| c.0 >= begin && c.0 < end)
+        .copied()
+        .collect();
     inside.sort_unstable();
     let covered: u64 = inside.iter().map(|c| c.1).sum();
     if inside.first().map(|c| c.0) != Some(begin) || covered != end - begin {
@@ -70,16 +74,23 @@ pub(super) fn share_unwind_info(
     let strict = info.handler.is_some() || info.version >= 2;
     for &(source, len, new, size) in &inside {
         let offset = source - begin;
-        if (strict || offset < info.prolog_size as u64) && (new - new_begin != offset || size != len) {
+        if (strict || offset < info.prolog_size as u64)
+            && (new - new_begin != offset || size != len)
+        {
             return Err(format!(
                 "its layout changed at {source:#x} (a short branch re-encoded as rel32?), so \
                  its {} no longer matches",
-                if strict { "exception data" } else { "prologue unwind codes" },
+                if strict {
+                    "exception data"
+                } else {
+                    "prologue unwind codes"
+                },
             ));
         }
     }
     let new_end = inside.iter().map(|c| c.2 + c.3).max().unwrap();
-    let rva = |va: u64| u32::try_from(va - base).map_err(|_| "copy is outside the image".to_string());
+    let rva =
+        |va: u64| u32::try_from(va - base).map_err(|_| "copy is outside the image".to_string());
     Ok(crate::container::PeRuntimeFunction {
         begin: rva(new_begin)?,
         end: rva(new_end)?,
@@ -157,7 +168,10 @@ pub(super) fn commit_lifted_x86(
                 .checked_sub(section.base_address)
                 .and_then(|o| usize::try_from(o).ok())
                 .filter(|off| off + patch.len() <= bytes.len())
-                .ok_or(EditError::PatchOutsideSection { address: *addr, len: patch.len() })?;
+                .ok_or(EditError::PatchOutsideSection {
+                    address: *addr,
+                    len: patch.len(),
+                })?;
             bytes[off..off + patch.len()].copy_from_slice(patch);
         }
         // No relocations: the bytes are the original `.text` verbatim, so its
@@ -166,10 +180,17 @@ pub(super) fn commit_lifted_x86(
         // this field). Each patch is a self-contained `jmp rel32` trampoline,
         // which is PC-relative and needs no relocation. The relocated copy's own
         // references are folded/checked in `add_function_from_plan`.
-        EmitOutput { bytes, relocations: Vec::new() }
+        EmitOutput {
+            bytes,
+            relocations: Vec::new(),
+        }
     } else {
-        let assembled = x86::assemble(&section.instructions, section.base_address, section.bitness)?;
-        EmitOutput { bytes: assembled.bytes, relocations: Vec::new() }
+        let assembled =
+            x86::assemble(&section.instructions, section.base_address, section.bitness)?;
+        EmitOutput {
+            bytes: assembled.bytes,
+            relocations: Vec::new(),
+        }
     };
     let updated = commit_to_container(container, section.section_id, output.clone());
     Ok((updated, output, section.section_id))
@@ -180,8 +201,8 @@ pub(super) fn commit_lifted_x86(
 /// Distinct from [`LiftedTextSection<I>`]: x86 isn't driven through the
 /// `Isa`-generic rewrite plan (its branch layout is handled by
 /// `BlockEncoder` at emit time, not the fixed-width widening pass), so
-/// it keeps a plain editable list of `iced_x86::Instruction`s. Edit
-/// primitives mutate that list; commit re-assembles it.
+/// it keeps a private editable instruction list. Edit primitives mutate that
+/// list; commit re-assembles it.
 #[derive(Debug, Clone)]
 pub struct X86LiftedTextSection {
     pub(super) section_id: SectionId,
@@ -219,21 +240,27 @@ impl X86LiftedTextSection {
         Ok(())
     }
 
-    /// Replace the instruction at `address` with `new`. The replacement
-    /// keeps the slot's source IP so surrounding branches still resolve.
+    /// Replace the instruction at `address` with `new`, built with the
+    /// `rewrite::x86` helpers ([`x86::bytes`](crate::rewrite::x86::bytes),
+    /// [`x86::jmp`](crate::rewrite::x86::jmp), ...). Branch targets must be
+    /// [`Target::Absolute`](crate::rewrite::Target::Absolute): this section is
+    /// re-assembled directly, without symbol resolution. The replacement keeps
+    /// the slot's source IP so surrounding branches still resolve.
     pub fn replace_instruction_at(
         &mut self,
         address: u64,
-        mut new: iced_x86::Instruction,
+        new: crate::rewrite::x86::RewriteInstruction,
     ) -> Result<(), EditError> {
         let index = self.index_at(address)?;
+        let mut new = crate::rewrite::x86_build::to_iced(&new)?;
         new.set_ip(address);
         self.instructions[index] = new;
         Ok(())
     }
 
-    /// The decoded instruction list (read-only).
-    pub fn instructions(&self) -> &[iced_x86::Instruction] {
+    /// The editable instruction list (read-only), as raw iced instructions.
+    #[cfg(test)]
+    pub(crate) fn instructions(&self) -> &[iced_x86::Instruction] {
         &self.instructions
     }
 
@@ -332,7 +359,10 @@ impl BinaryEditor {
         use crate::isa::x86::jump_table::find_jump_tables;
         use crate::isa::x86::X86Isa;
         use iced_x86::{Mnemonic, OpKind};
-        let refuse = |reason: String| EditError::CannotRelocateFunction { address: entry, reason };
+        let refuse = |reason: String| EditError::CannotRelocateFunction {
+            address: entry,
+            reason,
+        };
 
         let container = &self.binary.container;
         if container.architecture != Architecture::X86_64 {
@@ -364,7 +394,7 @@ impl BinaryEditor {
             let address = entry + offset as u64;
             let insn = X86Isa::decode(address, &code[offset..])
                 .ok_or_else(|| refuse(format!("the bytes at {address:#x} don't decode")))?;
-            if insn.mnemonic() == Mnemonic::Jmp && insn.operands.is_empty() {
+            if insn.instr.mnemonic() == Mnemonic::Jmp && insn.operands.is_empty() {
                 match insn.instr.op0_kind() {
                     OpKind::Register => dispatches = true, // a jump table, checked below
                     OpKind::Memory if insn.instr.is_ip_rel_memory_operand() => {} // tail call via a slot
@@ -385,16 +415,21 @@ impl BinaryEditor {
 
         let tables = if dispatches {
             if container.format == crate::container::BinaryFormat::Macho {
-                return Err(refuse("jump tables in moved code aren't supported on Mach-O yet".into()));
+                return Err(refuse(
+                    "jump tables in moved code aren't supported on Mach-O yet".into(),
+                ));
             }
             let image_base = container.pe_image.as_ref().map(|i| i.image_base);
             let read_u32 = |va: u64| {
                 let section = container.section(container.section_for_address(va)?);
                 let at = usize::try_from(va - section.address).ok()?;
-                Some(u32::from_le_bytes(section.bytes.get(at..at + 4)?.try_into().ok()?))
+                Some(u32::from_le_bytes(
+                    section.bytes.get(at..at + 4)?.try_into().ok()?,
+                ))
             };
             let tables = find_jump_tables(&instructions, image_base, read_u32).map_err(&refuse)?;
-            let boundaries: std::collections::HashSet<u64> = instructions.iter().map(|i| i.address).collect();
+            let boundaries: std::collections::HashSet<u64> =
+                instructions.iter().map(|i| i.address).collect();
             for table in &tables {
                 if let Some(bad) = table.targets.iter().find(|t| !boundaries.contains(t)) {
                     return Err(refuse(format!(
@@ -411,7 +446,8 @@ impl BinaryEditor {
 
         match &self.text {
             None => {}
-            Some(LiftedTextSectionAny::X86(t)) if t.section_id == section_id && t.instructions.is_empty() => {}
+            Some(LiftedTextSectionAny::X86(t))
+                if t.section_id == section_id && t.instructions.is_empty() => {}
             Some(_) => {
                 return Err(refuse(
                     "another text section is already lifted for editing (relocation \
@@ -460,12 +496,15 @@ impl BinaryEditor {
                 let clone = self.binary.pending_append_vaddr(4)?;
                 let mut entries = Vec::with_capacity(table.targets.len() * 4);
                 for target in &table.targets {
-                    let entry_bytes = table
-                        .encode_entry(clone, moved_to[target])
-                        .ok_or_else(|| refuse(format!("jump-table entry for {target:#x} is out of range")))?;
+                    let entry_bytes =
+                        table.encode_entry(clone, moved_to[target]).ok_or_else(|| {
+                            refuse(format!("jump-table entry for {target:#x} is out of range"))
+                        })?;
                     entries.extend_from_slice(&entry_bytes);
                 }
-                let clone_symbol = self.binary.add_data(&format!("{name}_moved.jt{index}"), &entries, 4)?;
+                let clone_symbol =
+                    self.binary
+                        .add_data(&format!("{name}_moved.jt{index}"), &entries, 4)?;
                 debug_assert_eq!(self.binary.symbol_address(clone_symbol), clone);
 
                 for reference in &table.references {
@@ -476,9 +515,9 @@ impl BinaryEditor {
                     let mut retargeted = source.instr;
                     let displacement = match table.kind {
                         crate::isa::x86::jump_table::JumpTableKind::TableRelative => clone,
-                        crate::isa::x86::jump_table::JumpTableKind::ImageRelative { image_base } => {
-                            clone - image_base
-                        }
+                        crate::isa::x86::jump_table::JumpTableKind::ImageRelative {
+                            image_base,
+                        } => clone - image_base,
                     };
                     retargeted.set_memory_displacement64(displacement);
                     let at = moved_to[reference];
@@ -494,7 +533,10 @@ impl BinaryEditor {
         }
 
         if self.text.is_none() {
-            self.lift(&section_name, LiftOptions::default().mode(LiftMode::PatchOnly))?;
+            self.lift(
+                &section_name,
+                LiftOptions::default().mode(LiftMode::PatchOnly),
+            )?;
         }
         let text = self.x86_text_mut()?;
         text.add_trampoline(entry, copy_address)?;
@@ -503,20 +545,24 @@ impl BinaryEditor {
         }
         Ok(copy)
     }
-
 }
 
 impl BinaryState {
     /// The IAT slot of the PE import called `name` (e.g. `"GetProcAddress"`):
     /// the pointer the loader fills with the function's address. Call
-    /// through it with [`crate::isa::x86::call_through`].
+    /// through it with [`crate::rewrite::x86::call_through`].
     /// [`EditError::SymbolNotFound`] if the image doesn't import it (or isn't
     /// PE).
     pub fn pe_import_slot(&self, name: &str) -> Result<u64, EditError> {
         self.container
             .pe_image
             .as_ref()
-            .and_then(|image| image.imports.iter().find(|i| i.name.as_deref() == Some(name)))
+            .and_then(|image| {
+                image
+                    .imports
+                    .iter()
+                    .find(|i| i.name.as_deref() == Some(name))
+            })
             .map(|i| i.iat_address)
             .ok_or_else(|| EditError::SymbolNotFound(name.to_string()))
     }
@@ -528,10 +574,10 @@ impl BinaryState {
     ///
     /// `body` runs on entry with the caller's arguments still in registers
     /// and must fall through to the end (no `ret` of its own); the return
-    /// value is whatever it leaves in `rax`. Build it from
-    /// [`crate::isa::x86::synthesized`] instructions (`call_through`,
-    /// `lea_rip`, ...), branches, and position-independent `RewriteOp::Raw`
-    /// bytes.
+    /// value is whatever it leaves in `rax`. Build it with the
+    /// [`crate::rewrite::x86`] helpers ([`bytes`](crate::rewrite::x86::bytes),
+    /// `call_through`, `lea_rip`, `jmp`/`jcc`, ...) and position-independent
+    /// `RewriteOp::Raw` bytes.
     ///
     /// On PE x64 the frame's `UNWIND_INFO` is appended as data and the
     /// function gets an exception-table entry, so it may call other code:
@@ -555,12 +601,16 @@ impl BinaryState {
         ops.extend(body);
         ops.push(RewriteOp::Raw(frame.epilogue.clone()));
         let plan = RewritePlan {
-            blocks: vec![RewriteBlock { id: crate::mc::BasicBlockId(0), ops }],
+            blocks: vec![RewriteBlock {
+                id: crate::mc::BasicBlockId(0),
+                ops,
+            }],
         };
         let symbol = self.add_function_from_plan_impl(name, plan, true)?;
 
         let pe_x64 = self.container.pe_image.as_ref().and_then(|image| {
-            let amd64 = image.headers.as_ref()?.machine == crate::container::pe_image::PE_MACHINE_AMD64;
+            let amd64 =
+                image.headers.as_ref()?.machine == crate::container::pe_image::PE_MACHINE_AMD64;
             amd64.then_some(image.image_base)
         });
         if let Some(image_base) = pe_x64 {
@@ -623,7 +673,7 @@ impl BinaryState {
             .pe_image
             .as_ref()
             .map(|i| i.image_base)
-            .expect("format checked as PE above");
+            .ok_or(EditError::AppendMissingPeImage)?;
         let symbol = self.add_x86_function(name, locals, body)?;
         let va = self.symbol_address(symbol);
         let rva = u32::try_from(va.wrapping_sub(image_base))
@@ -649,7 +699,7 @@ impl BinaryState {
     /// - **Guard:** code containing a call needs an entry when the image
     ///   has an exception table, or an exception unwinding through it would
     ///   terminate the process. Without one the function is refused.
-    pub(super) fn pe_appended_function_fixups<I: Isa>(
+    pub(super) fn pe_appended_function_fixups<I: RewriteBackend>(
         &self,
         name: &str,
         plan: &RewritePlan<I>,
@@ -672,7 +722,9 @@ impl BinaryState {
         let mut has_call = false;
         for (block, placed) in plan.blocks.iter().zip(&layout.instruction_layouts) {
             for (op, at) in block.ops.iter().zip(placed) {
-                let RewriteOp::Instruction(insn) = op else { continue };
+                let RewriteOp::Instruction(insn) = op else {
+                    continue;
+                };
                 has_call |= I::is_call(insn.mnemonic);
                 let (Some(source), Some(len)) = (insn.original_address, insn.source_size) else {
                     continue;
@@ -714,7 +766,9 @@ impl BinaryState {
         if has_exception_table && has_call && fixups.runtime_functions.is_empty() && !own_unwind {
             return Err(match refusal {
                 Some((address, reason)) => EditError::CannotRelocateFunction { address, reason },
-                None => EditError::PeAppendNeedsUnwindInfo { name: name.to_string() },
+                None => EditError::PeAppendNeedsUnwindInfo {
+                    name: name.to_string(),
+                },
             });
         }
         Ok(fixups)

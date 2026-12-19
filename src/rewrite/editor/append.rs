@@ -318,6 +318,9 @@ impl BinaryState {
 
         let layout = lay_out(&plan, function_vaddr, Some(&self.container))?;
         let output = emit(&plan, &layout, Some(&self.container))?;
+        // The symbol was registered before layout (so the body can name
+        // itself); now the emitted size is known, record it.
+        self.container.symbols[symbol_id.0].size = output.bytes.len() as u64;
         let pe_fixups = match self.pe_appended_function_fixups(name, &plan, &layout, own_unwind) {
             Ok(relocs) => relocs,
             Err(err) => {

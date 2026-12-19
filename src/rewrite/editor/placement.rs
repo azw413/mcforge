@@ -176,6 +176,16 @@ impl BinaryEditor {
                 return Err(EditError::Emit(other));
             }
         };
+        // The size was taken from a layout at base 0; laid out at `va`, a
+        // conditional branch can need widening there and the blob grows. Never
+        // overlay past the reservation: that would overwrite whatever follows
+        // the hole (another placed body, or a relocated function's entry
+        // trampoline).
+        let emitted = output.bytes.len() as u64;
+        if emitted > reservation.need {
+            release_hole(holes, reservation);
+            return Ok(None);
+        }
         let text = self
             .text
             .as_mut()
@@ -184,7 +194,7 @@ impl BinaryEditor {
         text.overlay_bytes(va, output.bytes);
         Ok(Some(
             self.binary
-                .define_text_symbol(name, va, size, true, section),
+                .define_text_symbol(name, va, emitted, true, section),
         ))
     }
 
@@ -244,9 +254,15 @@ impl BinaryEditor {
         if !output.relocations.is_empty() {
             return Ok(None);
         }
+        let total: u64 = block_sizes.iter().sum();
+        // Blocks are sliced out of the output by their source sizes, so the
+        // output must be exactly that long (`lay_out_scattered` forbids
+        // widening); anything else would misplace bytes.
+        if output.bytes.len() as u64 != total {
+            return Ok(None);
+        }
         // Commit the hole allocation now that placement is guaranteed.
         *holes = tentative;
-        let total: u64 = block_sizes.iter().sum();
         let text = self
             .text
             .as_mut()

@@ -83,6 +83,14 @@ impl BinaryState {
         self.container.symbol(id).address
     }
 
+    /// `id`'s symbol as laid out so far: address, size, kind and section.
+    /// For code the editor placed ([`Self::add_function_from_plan`], a
+    /// placement into freed holes), `size` is the emitted byte count, so
+    /// callers can record exactly where each placed body lives.
+    pub fn symbol(&self, id: SymbolId) -> &Symbol {
+        self.container.symbol(id)
+    }
+
     /// Look up a function symbol by name. Stricter than
     /// [`Self::symbol_by_name`]: only matches `STT_FUNC`-kind
     /// symbols. Useful when redirecting calls to disambiguate

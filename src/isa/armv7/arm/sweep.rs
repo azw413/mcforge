@@ -83,6 +83,72 @@ impl std::error::Error for ArmDisassembleError {}
 
 const INSTRUCTION_BYTES: usize = 4;
 
+pub(crate) fn decode_word(
+    address: u64,
+    word: u32,
+) -> Result<ArmDecodedInstruction, ArmDisassembleError> {
+    // Try NEON / coprocessor first (binutils dispatch
+    // order — these tables are denser for instructions
+    // that overlap with main rows).
+    if let Some(neon_row) = match_neon_arm(word) {
+        // NEON / coprocessor: emit OpaqueBits carrying
+        // the full instruction word so the encoder can
+        // splice it back exactly. The full operand
+        // grammar (`%A`/`%D`/split-bitfield `R`s) isn't
+        // modelled yet; OpaqueBits provides bit-exact
+        // round-trip without it.
+        let operands = vec![DecodedOperand::OpaqueBits {
+            bits: word,
+            mask: 0xFFFF_FFFF,
+        }];
+        return Ok(ArmDecodedInstruction {
+            address,
+            word,
+            mnemonic: ArmMnemonicGenerated::Nop,
+            operands,
+            row: None,
+            neon_row: Some(neon_row),
+        });
+    }
+    let row = match_generated(word).ok_or(ArmDisassembleError::NoMatch { address, word })?;
+    let (mut operands, _unhandled) = decode_operands_from_format(row.format, word, address);
+    // Preserve row-mask-variable bits the format decoder did
+    // not model structurally. This matches the Thumb sweep and
+    // the recursive disassembler, so `Isa::decode` compares
+    // equal to the instructions used to lift a rewrite plan.
+    let tail_mask = !row.mask;
+    if tail_mask != 0 {
+        operands.push(DecodedOperand::OpaqueBits {
+            bits: word & tail_mask,
+            mask: tail_mask,
+        });
+    }
+    Ok(ArmDecodedInstruction {
+        address,
+        word,
+        mnemonic: row.mnemonic,
+        operands,
+        row: Some(row),
+        neon_row: None,
+    })
+}
+
+/// Decode one ARM instruction from the start of `bytes`.
+///
+/// Later bytes do not need to form valid instructions; only the
+/// first four are read. The emitter uses this when checking one
+/// unmodified instruction against its source bytes.
+pub fn decode_one(
+    address: u64,
+    bytes: &[u8],
+) -> Result<ArmDecodedInstruction, ArmDisassembleError> {
+    let chunk = bytes.get(..4).ok_or(ArmDisassembleError::UnalignedLength {
+        length: bytes.len(),
+    })?;
+    let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    decode_word(address, word)
+}
+
 /// Decode every ARM instruction in `bytes`, treating it as a
 /// contiguous instruction stream beginning at `base_address`.
 pub fn disassemble_bytes(
@@ -98,40 +164,7 @@ pub fn disassemble_bytes(
     for (idx, chunk) in bytes.as_chunks::<INSTRUCTION_BYTES>().0.iter().enumerate() {
         let address = base_address.wrapping_add((idx * INSTRUCTION_BYTES) as u64);
         let word = u32::from_le_bytes(*chunk);
-        // Try NEON / coprocessor first (binutils dispatch
-        // order — these tables are denser for instructions
-        // that overlap with main rows).
-        if let Some(neon_row) = match_neon_arm(word) {
-            // NEON / coprocessor: emit OpaqueBits carrying
-            // the full instruction word so the encoder can
-            // splice it back exactly. The full operand
-            // grammar (`%A`/`%D`/split-bitfield `R`s) isn't
-            // modelled yet; OpaqueBits provides bit-exact
-            // round-trip without it.
-            let operands = vec![DecodedOperand::OpaqueBits {
-                bits: word,
-                mask: 0xFFFF_FFFF,
-            }];
-            out.push(ArmDecodedInstruction {
-                address,
-                word,
-                mnemonic: ArmMnemonicGenerated::Nop,
-                operands,
-                row: None,
-                neon_row: Some(neon_row),
-            });
-            continue;
-        }
-        let row = match_generated(word).ok_or(ArmDisassembleError::NoMatch { address, word })?;
-        let (operands, _unhandled) = decode_operands_from_format(row.format, word, address);
-        out.push(ArmDecodedInstruction {
-            address,
-            word,
-            mnemonic: row.mnemonic,
-            operands,
-            row: Some(row),
-            neon_row: None,
-        });
+        out.push(decode_word(address, word)?);
     }
     Ok(out)
 }

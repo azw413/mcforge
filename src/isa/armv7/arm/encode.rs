@@ -231,6 +231,27 @@ pub fn encode_with_format(
             operand_idx += 1;
         }
     }
+    while operand_idx < operands.len() {
+        match &operands[operand_idx] {
+            DecodedOperand::OpaqueBits { bits, mask } => {
+                word &= !*mask;
+                word |= *bits & *mask;
+            }
+            // `%a` surfaces a convenience PcRelative in
+            // addition to the OpaqueBits that owns the encoded
+            // addressing bits. Treat that derived metadata as
+            // consumed, but never drop a real register,
+            // immediate, branch target, condition, or reglist.
+            DecodedOperand::PcRelative(_) => {}
+            _ => {
+                return Err(EncodeError::ArityMismatch {
+                    format_slots: operand_idx,
+                    operands: operands.len(),
+                });
+            }
+        }
+        operand_idx += 1;
+    }
     Ok(word)
 }
 

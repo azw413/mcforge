@@ -154,6 +154,124 @@ impl From<DecodeError> for ThumbDisassembleError {
     }
 }
 
+/// Decode one Thumb instruction from the start of `bytes`.
+///
+/// Unlike [`disassemble_bytes`], later bytes are only input to the
+/// variable-width read: decoding never requires the rest of the
+/// slice to form valid instructions. The emitter uses this when
+/// checking one unmodified instruction against its source bytes.
+pub fn decode_one(
+    address: u64,
+    bytes: &[u8],
+) -> Result<ThumbDecodedInstruction, ThumbDisassembleError> {
+    decode_at(address, bytes, 0)
+}
+
+fn decode_at(
+    base_address: u64,
+    bytes: &[u8],
+    offset: usize,
+) -> Result<ThumbDecodedInstruction, ThumbDisassembleError> {
+    let address = base_address.wrapping_add(offset as u64);
+    let (word, width_bytes) = match read_instruction(bytes, offset) {
+        Ok(v) => v,
+        Err(DecodeError::TruncatedInput {
+            offset, available, ..
+        }) => {
+            return Err(ThumbDisassembleError::Truncated { offset, available });
+        }
+        Err(other) => {
+            // OperandDecode and NoMatchingOpcode aren't
+            // produced by read_instruction, but if they
+            // ever are we surface them as NoMatch.
+            return Err(other.into());
+        }
+    };
+    let width = if width_bytes == 4 {
+        ThumbWidth::Word
+    } else {
+        ThumbWidth::Halfword
+    };
+    // Primary-table match first; for 32-bit Thumb words
+    // that fall outside the primary table (typical for
+    // NEON / VFP / coprocessor encodings), try the
+    // NEON / coprocessor table.
+    let primary = match_generated(word, width);
+    let (mnemonic, operands, row, neon_row) = match primary {
+        Some(row) => {
+            let (mut operands, _unhandled) =
+                decode_operands_from_format(row.format, word, address, width_bytes);
+            // Row-mask-tail OpaqueBits: cover bits the
+            // row's mask leaves variable that no format
+            // code captured. This catches stragglers
+            // like `clz`'s duplicated Rn at bits 0..3,
+            // `ldr%10'b`'s LDRB indicator at bit 10,
+            // and the S-bit on cmp-class data-processing
+            // forms whose format string uses `%20's`
+            // (which doesn't write a bit). For
+            // instructions where the row's format codes
+            // already cover everything, this OpaqueBits
+            // is just zero-mask and a no-op at encode.
+            let unmasked_word_bits = match width {
+                ThumbWidth::Halfword => word & 0xFFFF & !(row.mask & 0xFFFF),
+                ThumbWidth::Word => word & !row.mask,
+            };
+            let tail_mask = match width {
+                ThumbWidth::Halfword => 0xFFFFu32 & !(row.mask & 0xFFFF),
+                ThumbWidth::Word => !row.mask,
+            };
+            if tail_mask != 0 {
+                operands.push(DecodedOperand::OpaqueBits {
+                    bits: unmasked_word_bits,
+                    mask: tail_mask,
+                });
+            }
+            (row.mnemonic, operands, Some(row), None)
+        }
+        None if width_bytes == 4 => {
+            // Try NEON / coprocessor table. The matcher
+            // returns the row + the (potentially
+            // normalised) word the operand decoder
+            // should use.
+            let (neon_row, _norm_word) =
+                match_neon_thumb(word).ok_or(ThumbDisassembleError::NoMatch {
+                    address,
+                    word,
+                    width,
+                })?;
+            // NEON / coprocessor rows: their format
+            // strings use elaborate split-bitfield codes
+            // (`%A`, `%D`, multi-position `R`s) that the
+            // operand decoder doesn't yet model. Emit a
+            // single OpaqueBits operand carrying the
+            // *original* (un-normalised) instruction
+            // word so the encoder can reproduce it
+            // bit-for-bit.
+            let operands = vec![DecodedOperand::OpaqueBits {
+                bits: word,
+                mask: 0xFFFF_FFFF,
+            }];
+            (ThumbMnemonicGenerated::Nop, operands, None, Some(neon_row))
+        }
+        None => {
+            return Err(ThumbDisassembleError::NoMatch {
+                address,
+                word,
+                width,
+            });
+        }
+    };
+    Ok(ThumbDecodedInstruction {
+        address,
+        word,
+        width,
+        mnemonic,
+        operands,
+        row,
+        neon_row,
+    })
+}
+
 /// Decode every Thumb instruction in `bytes`, treating it as
 /// a contiguous instruction stream beginning at
 /// `base_address`.
@@ -164,105 +282,9 @@ pub fn disassemble_bytes(
     let mut out = Vec::new();
     let mut cursor = 0usize;
     while cursor < bytes.len() {
-        let address = base_address.wrapping_add(cursor as u64);
-        let (word, width_bytes) = match read_instruction(bytes, cursor) {
-            Ok(v) => v,
-            Err(DecodeError::TruncatedInput {
-                offset, available, ..
-            }) => {
-                return Err(ThumbDisassembleError::Truncated { offset, available });
-            }
-            Err(other) => {
-                // OperandDecode and NoMatchingOpcode aren't
-                // produced by read_instruction, but if they
-                // ever are we surface them as NoMatch.
-                return Err(other.into());
-            }
-        };
-        let width = if width_bytes == 4 {
-            ThumbWidth::Word
-        } else {
-            ThumbWidth::Halfword
-        };
-        // Primary-table match first; for 32-bit Thumb words
-        // that fall outside the primary table (typical for
-        // NEON / VFP / coprocessor encodings), try the
-        // NEON / coprocessor table.
-        let primary = match_generated(word, width);
-        let (mnemonic, operands, row, neon_row) = match primary {
-            Some(row) => {
-                let (mut operands, _unhandled) =
-                    decode_operands_from_format(row.format, word, address, width_bytes);
-                // Row-mask-tail OpaqueBits: cover bits the
-                // row's mask leaves variable that no format
-                // code captured. This catches stragglers
-                // like `clz`'s duplicated Rn at bits 0..3,
-                // `ldr%10'b`'s LDRB indicator at bit 10,
-                // and the S-bit on cmp-class data-processing
-                // forms whose format string uses `%20's`
-                // (which doesn't write a bit). For
-                // instructions where the row's format codes
-                // already cover everything, this OpaqueBits
-                // is just zero-mask and a no-op at encode.
-                let unmasked_word_bits = match width {
-                    ThumbWidth::Halfword => word & 0xFFFF & !(row.mask & 0xFFFF),
-                    ThumbWidth::Word => word & !row.mask,
-                };
-                let tail_mask = match width {
-                    ThumbWidth::Halfword => 0xFFFFu32 & !(row.mask & 0xFFFF),
-                    ThumbWidth::Word => !row.mask,
-                };
-                if tail_mask != 0 {
-                    operands.push(DecodedOperand::OpaqueBits {
-                        bits: unmasked_word_bits,
-                        mask: tail_mask,
-                    });
-                }
-                (row.mnemonic, operands, Some(row), None)
-            }
-            None if width_bytes == 4 => {
-                // Try NEON / coprocessor table. The matcher
-                // returns the row + the (potentially
-                // normalised) word the operand decoder
-                // should use.
-                let (neon_row, _norm_word) =
-                    match_neon_thumb(word).ok_or(ThumbDisassembleError::NoMatch {
-                        address,
-                        word,
-                        width,
-                    })?;
-                // NEON / coprocessor rows: their format
-                // strings use elaborate split-bitfield codes
-                // (`%A`, `%D`, multi-position `R`s) that the
-                // operand decoder doesn't yet model. Emit a
-                // single OpaqueBits operand carrying the
-                // *original* (un-normalised) instruction
-                // word so the encoder can reproduce it
-                // bit-for-bit.
-                let operands = vec![DecodedOperand::OpaqueBits {
-                    bits: word,
-                    mask: 0xFFFF_FFFF,
-                }];
-                (ThumbMnemonicGenerated::Nop, operands, None, Some(neon_row))
-            }
-            None => {
-                return Err(ThumbDisassembleError::NoMatch {
-                    address,
-                    word,
-                    width,
-                });
-            }
-        };
-        out.push(ThumbDecodedInstruction {
-            address,
-            word,
-            width,
-            mnemonic,
-            operands,
-            row,
-            neon_row,
-        });
-        cursor += width_bytes;
+        let insn = decode_at(base_address, bytes, cursor)?;
+        cursor += insn.size_bytes() as usize;
+        out.push(insn);
     }
     Ok(out)
 }

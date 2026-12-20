@@ -266,9 +266,23 @@ pub fn encode_with_format(
     // OpaqueBits to preserve bits the row's mask leaves
     // variable that no format code captured).
     while operand_idx < operands.len() {
-        if let DecodedOperand::OpaqueBits { bits, mask } = &operands[operand_idx] {
-            word &= !*mask;
-            word |= *bits & *mask;
+        match &operands[operand_idx] {
+            DecodedOperand::OpaqueBits { bits, mask } => {
+                word &= !*mask;
+                word |= *bits & *mask;
+            }
+            // `%a`/`%L` addressing modes surface a convenience
+            // PcRelative alongside the OpaqueBits that actually
+            // owns the encoded displacement. It is derived
+            // metadata rather than another assembly operand, so
+            // it does not make the row a shape mismatch.
+            DecodedOperand::PcRelative(_) => {}
+            _ => {
+                return Err(EncodeError::ArityMismatch {
+                    format_slots: operand_idx,
+                    operands: operands.len(),
+                });
+            }
         }
         operand_idx += 1;
     }
@@ -1071,6 +1085,23 @@ mod tests {
         let row = match_generated(word_in, ThumbWidth::Word).unwrap();
         let (operands, _) = decode_operands_from_format(row.format, word_in, 0, 4);
         let (word_out, _) = encode_with_row(row, &operands, 0).unwrap();
+        assert_eq!(word_out, word_in);
+    }
+
+    #[test]
+    fn mnemonic_only_add_immediate_selects_the_immediate_form() {
+        // Bytes `40 1d` = adds r0, r0, #5 (halfword 0x1d40).
+        // The table also has a shorter high-register `add %D, %S`
+        // row earlier in table order. Mnemonic-only encoding must
+        // not select that row by silently dropping the immediate
+        // operand — doing so emitted `40 45` (cmp r0, r8) and
+        // corrupted relocated Thumb code.
+        let word_in = 0x1d40u32;
+        let decoded =
+            crate::isa::armv7::sweep::decode_one(0, &[0x40, 0x1d]).expect("decode instruction");
+        let (word_out, width) = encode(ThumbMnemonicGenerated::Add, &decoded.operands, 0)
+            .expect("mnemonic-only encode");
+        assert_eq!(width, ThumbWidth::Halfword);
         assert_eq!(word_out, word_in);
     }
 

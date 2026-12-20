@@ -9,11 +9,7 @@
 //! fail-fast linear and only suitable for clean instruction
 //! streams.
 
-use crate::isa::armv7::arm::format_decode::decode_operands_from_format;
-use crate::isa::armv7::arm::sweep::ArmDecodedInstruction;
-use crate::isa::armv7::arm::table_generated::{match_generated, ArmMnemonicGenerated};
-use crate::isa::armv7::neon_table_generated::match_arm as match_neon_arm;
-use crate::isa::armv7::operand::DecodedOperand;
+use crate::isa::armv7::arm::sweep::{decode_word, ArmDecodedInstruction};
 use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
@@ -121,7 +117,7 @@ pub fn disassemble_recursive(
                 bytes[offset + 3],
             ]);
 
-            match decode_one(word, address) {
+            match decode_word(address, word) {
                 Ok(decoded) => {
                     let cf = decoded.control_flow();
                     status.insert(address, Status::Decoded(decoded));
@@ -162,7 +158,7 @@ pub fn disassemble_recursive(
                         None => break,
                     }
                 }
-                Err(()) => {
+                Err(_) => {
                     status.insert(address, Status::DecodeError);
                     break;
                 }
@@ -171,40 +167,6 @@ pub fn disassemble_recursive(
     }
 
     build_disassembly(base_address, bytes, aligned_len, status)
-}
-
-fn decode_one(word: u32, address: u64) -> Result<ArmDecodedInstruction, ()> {
-    if let Some(neon_row) = match_neon_arm(word) {
-        let operands = vec![DecodedOperand::OpaqueBits {
-            bits: word,
-            mask: 0xFFFF_FFFF,
-        }];
-        return Ok(ArmDecodedInstruction {
-            address,
-            word,
-            mnemonic: ArmMnemonicGenerated::Nop,
-            operands,
-            row: None,
-            neon_row: Some(neon_row),
-        });
-    }
-    let row = match_generated(word).ok_or(())?;
-    let (mut operands, _unhandled) = decode_operands_from_format(row.format, word, address);
-    let tail_mask = !row.mask;
-    if tail_mask != 0 {
-        operands.push(DecodedOperand::OpaqueBits {
-            bits: word & tail_mask,
-            mask: tail_mask,
-        });
-    }
-    Ok(ArmDecodedInstruction {
-        address,
-        word,
-        mnemonic: row.mnemonic,
-        operands,
-        row: Some(row),
-        neon_row: None,
-    })
 }
 
 enum Status {

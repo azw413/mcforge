@@ -82,6 +82,10 @@ impl Isa for ThumbIsa {
         insn.size_bytes()
     }
 
+    fn decode(address: u64, bytes: &[u8]) -> Option<Self::DecodedInstruction> {
+        super::sweep::decode_one(address, bytes).ok()
+    }
+
     fn pcrel_kind(operand: &Self::Operand) -> Option<(PcRelKind, u64)> {
         match operand {
             DecodedOperand::BranchTarget(addr) => Some((PcRelKind::Branch, *addr)),
@@ -436,6 +440,24 @@ mod tests {
     #[test]
     fn thumb_isa_satisfies_trait() {
         _assert_isa::<ThumbIsa>();
+    }
+
+    #[test]
+    fn decode_hook_decodes_one_variable_width_instruction() {
+        // `40 1d` is the 16-bit adds r0, r0, #5; the following
+        // bytes must not affect decoding or its size. The emitter
+        // uses this hook to copy unmodified instructions verbatim.
+        let decoded =
+            <ThumbIsa as Isa>::decode(0x1000, &[0x40, 0x1d, 0x70, 0x47]).expect("decode hook");
+        assert_eq!(decoded.address, 0x1000);
+        assert_eq!(decoded.word, 0x1d40);
+        assert_eq!(decoded.size_bytes(), 2);
+        assert_eq!(decoded.mnemonic, ThumbMnemonicGenerated::Add);
+
+        // A 32-bit Thumb-2 encoding must report size 4.
+        let wide =
+            <ThumbIsa as Isa>::decode(0x1000, &[0x4f, 0xf0, 0x01, 0x00]).expect("decode wide");
+        assert_eq!(wide.size_bytes(), 4);
     }
 
     #[test]

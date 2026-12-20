@@ -50,14 +50,7 @@
 //!    - `Trap` → conservatively continue (most syscalls return).
 //! 4. A halfword that has already been classified is skipped.
 
-use crate::isa::armv7::format_decode::decode_operands_from_format;
-use crate::isa::armv7::neon_table_generated::match_thumb as match_neon_thumb;
-use crate::isa::armv7::operand::DecodeError;
-use crate::isa::armv7::operand::DecodedOperand;
-use crate::isa::armv7::read_instruction;
-use crate::isa::armv7::sweep::ThumbDecodedInstruction;
-use crate::isa::armv7::table::ThumbWidth;
-use crate::isa::armv7::table_generated::{match_generated, ThumbMnemonicGenerated};
+use crate::isa::armv7::sweep::{ThumbDecodedInstruction, ThumbDisassembleError};
 use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
@@ -233,68 +226,17 @@ pub fn disassemble_recursive(
     build_disassembly(base_address, bytes, aligned_len, status)
 }
 
-/// Decode one Thumb instruction at `offset` within `bytes`,
-/// returning a populated `ThumbDecodedInstruction`. Mirrors
-/// the per-instruction logic of [`super::sweep::disassemble_bytes`]
-/// but avoids the linear-sweep loop so the recursive walker
-/// can decide where to go next based on `ControlFlow`.
+/// Decode one Thumb instruction at `offset` within `bytes`. The
+/// recursive walker slices at `offset` so the shared sweep decoder
+/// can decide the variable-width instruction boundary without
+/// requiring later bytes to decode.
 fn decode_one(
     bytes: &[u8],
     offset: usize,
     address: u64,
-) -> Result<ThumbDecodedInstruction, DecodeError> {
-    let (word, width_bytes) = read_instruction(bytes, offset)?;
-    let width = if width_bytes == 4 {
-        ThumbWidth::Word
-    } else {
-        ThumbWidth::Halfword
-    };
-    let primary = match_generated(word, width);
-    let (mnemonic, operands, row, neon_row) = match primary {
-        Some(row) => {
-            let (mut operands, _unhandled) =
-                decode_operands_from_format(row.format, word, address, width_bytes);
-            let unmasked_word_bits = match width {
-                ThumbWidth::Halfword => word & 0xFFFF & !(row.mask & 0xFFFF),
-                ThumbWidth::Word => word & !row.mask,
-            };
-            let tail_mask = match width {
-                ThumbWidth::Halfword => 0xFFFFu32 & !(row.mask & 0xFFFF),
-                ThumbWidth::Word => !row.mask,
-            };
-            if tail_mask != 0 {
-                operands.push(DecodedOperand::OpaqueBits {
-                    bits: unmasked_word_bits,
-                    mask: tail_mask,
-                });
-            }
-            (row.mnemonic, operands, Some(row), None)
-        }
-        None if width_bytes == 4 => {
-            // NEON / coprocessor.
-            let (neon_row, _norm) = match_neon_thumb(word)
-                .ok_or(DecodeError::NoMatchingOpcode { word, width_bytes })?;
-            let operands = vec![DecodedOperand::OpaqueBits {
-                bits: word,
-                mask: 0xFFFF_FFFF,
-            }];
-            (ThumbMnemonicGenerated::Nop, operands, None, Some(neon_row))
-        }
-        None => {
-            return Err(DecodeError::NoMatchingOpcode { word, width_bytes });
-        }
-    };
-    Ok(ThumbDecodedInstruction {
-        address,
-        word,
-        width,
-        mnemonic,
-        operands,
-        row,
-        neon_row,
-    })
+) -> Result<ThumbDecodedInstruction, ThumbDisassembleError> {
+    super::sweep::decode_one(address, &bytes[offset..])
 }
-
 enum Status {
     Decoded(ThumbDecodedInstruction),
     DecodeError,

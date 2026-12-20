@@ -58,6 +58,10 @@ impl Isa for ArmIsa {
         &insn.operands
     }
 
+    fn decode(address: u64, bytes: &[u8]) -> Option<Self::DecodedInstruction> {
+        super::sweep::decode_one(address, bytes).ok()
+    }
+
     fn pcrel_kind(operand: &Self::Operand) -> Option<(PcRelKind, u64)> {
         match operand {
             DecodedOperand::BranchTarget(addr) => Some((PcRelKind::Branch, *addr)),
@@ -331,6 +335,20 @@ mod tests {
     #[test]
     fn arm_isa_satisfies_trait() {
         _assert_isa::<ArmIsa>();
+    }
+
+    #[test]
+    fn decode_hook_decodes_one_arm_instruction() {
+        // mov r0, #1 = 0xe3a00001. Bytes after the first word
+        // must not affect decoding; the emitter uses this hook
+        // when deciding whether an unmodified relocated copy is
+        // byte-identical to its source.
+        let bytes = 0xe3a0_0001u32.to_le_bytes();
+        let decoded = <ArmIsa as Isa>::decode(0x2000, &bytes).expect("decode hook");
+        assert_eq!(decoded.address, 0x2000);
+        assert_eq!(decoded.word, 0xe3a0_0001);
+        assert_eq!(decoded.size_bytes(), 4);
+        assert_eq!(decoded.mnemonic, ArmMnemonicGenerated::Mov);
     }
 
     #[test]

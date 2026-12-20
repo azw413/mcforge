@@ -1,6 +1,7 @@
 //! AArch64 unit tests, split by concern: operand-level encoding, decode + format
 //! comparisons against `otool`, and table/group coverage assertions.
 
+mod armv7_rewrite;
 mod bitfield_aliases;
 mod bitfield_corpus;
 mod cfg;

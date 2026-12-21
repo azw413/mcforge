@@ -12,7 +12,7 @@
 //! - **Compare-and-branch**: `CBZ`, `CBNZ` — conditional jumps
 //!   with a register operand, encoded as 16-bit Thumb.
 //! - **Indirect branches and calls**: `BX`, `BLX` (register
-//!   form). `BX LR` is the canonical Thumb function return,
+//!   form), and table branches `TBB`/`TBH`. `BX LR` is the canonical Thumb function return,
 //!   so we classify it as `Return` if the register operand is
 //!   visibly LR, and `IndirectJump` otherwise. Misclassifying
 //!   `BX <other>` as a return would break the CFG; the
@@ -111,6 +111,11 @@ impl InstructionInfo for ThumbDecodedInstruction {
                     ControlFlow::IndirectJump
                 }
             }
+
+            // Table branches index an in-line byte/halfword displacement
+            // table and branch indirectly. The table resolver lives above
+            // raw decoding; here they are terminators with unknown targets.
+            M::Tbb | M::Tbh => ControlFlow::IndirectJump,
 
             // Pop is a Return when its reglist includes PC,
             // otherwise a plain instruction.

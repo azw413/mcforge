@@ -453,6 +453,19 @@ mod tests {
     }
 
     #[test]
+    fn table_branch_is_an_indirect_jump() {
+        // tbb [pc, r2]. Even though bytes follow it in memory, those bytes
+        // are table data rather than a fallthrough instruction stream.
+        let bytes: &[u8] = &[0xdf, 0xe8, 0x02, 0xf0];
+        let insns = disassemble_bytes(0x1000, bytes).expect("sweep");
+        assert_eq!(insns.len(), 1);
+        assert!(matches!(
+            crate::isa::InstructionInfo::control_flow(&insns[0]),
+            crate::isa::ControlFlow::IndirectJump
+        ));
+    }
+
+    #[test]
     fn truncated_input_reports_offset() {
         // First halfword indicates 32-bit (top 5 bits =
         // 11110), but only 2 bytes provided.

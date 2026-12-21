@@ -209,6 +209,9 @@ fn decoded_from_rewrite_operand(operand: &RewriteOperand<Aarch64Isa>) -> Decoded
         RewriteOperand::Decoded(d) => d.clone(),
         RewriteOperand::Branch(_) => DecodedOperand::BranchTarget(0),
         RewriteOperand::Page(_) => DecodedOperand::PageTarget(0),
+        // AArch64 does not construct Data operands today. Macros never
+        // contain one; the placeholder keeps this conversion total.
+        RewriteOperand::Data(_) => DecodedOperand::PageTarget(0),
     }
 }
 
@@ -284,6 +287,7 @@ fn verbatim_macro(
                     if resolve_target(*t, block_addresses, Some(container)) == Some(*a)),
                 RewriteOperand::Page(t) => matches!(d, DecodedOperand::PageTarget(a)
                     if resolve_target(*t, block_addresses, Some(container)) == Some(*a)),
+                RewriteOperand::Data(_) => false,
             };
             if !matches {
                 return None;

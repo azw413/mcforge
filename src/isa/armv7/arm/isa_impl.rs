@@ -65,9 +65,9 @@ impl Isa for ArmIsa {
     fn pcrel_kind(operand: &Self::Operand) -> Option<(PcRelKind, u64)> {
         match operand {
             DecodedOperand::BranchTarget(addr) => Some((PcRelKind::Branch, *addr)),
-            // ARM has no Page operand; PC-relative loads use
-            // `PcRelative`, which the rewriter doesn't yet
-            // treat as a layout-pass concern.
+            // Literal-pool loads carry a convenience PcRelative operand
+            // beside the opaque addressing bits that own its encoding.
+            DecodedOperand::PcRelative(addr) => Some((PcRelKind::Data, *addr)),
             _ => None,
         }
     }
@@ -75,6 +75,7 @@ impl Isa for ArmIsa {
     fn substitute_pcrel(operand: &Self::Operand, address: u64) -> Self::Operand {
         match operand {
             DecodedOperand::BranchTarget(_) => DecodedOperand::BranchTarget(address),
+            DecodedOperand::PcRelative(_) => DecodedOperand::PcRelative(address),
             other => other.clone(),
         }
     }
@@ -85,6 +86,7 @@ impl Isa for ArmIsa {
     ) -> Result<Self::Operand, PcRelOperandError> {
         match kind {
             PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
+            PcRelKind::Data => Ok(DecodedOperand::PcRelative(address)),
             PcRelKind::Page => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
@@ -101,6 +103,11 @@ impl Isa for ArmIsa {
         // `b%24'l%c\t%b`, where bit 24 chooses B vs BL.
         match mnemonic {
             ArmMnemonicGenerated::B => Some(32 * 1024 * 1024),
+            // A32 literal memory operands use a signed byte-granular imm12
+            // relative to PC = instruction + 8. The symmetric layout model
+            // can't express the forward/backward asymmetry; 4087 is the
+            // guaranteed forward reach and is conservative backward.
+            ArmMnemonicGenerated::Ldr => Some(0xff7),
             // BLX (immediate) — same 24-bit reach plus an
             // extra half-word offset bit; range is the same
             // for layout-pass purposes.
@@ -352,6 +359,32 @@ mod tests {
     }
 
     #[test]
+    fn arm_literal_load_retargets_opaque_pc_relative_displacement() {
+        use crate::isa::armv7::arm::encode::encode_with_row;
+        use crate::isa::armv7::arm::sweep::decode_one;
+
+        // 10 00 9f e5 is ldr r0, [pc, #16] at address zero
+        // (literal target 0x18). Retargeting to 0x1c must update
+        // the imm12 bits inside the opaque addressing operand.
+        let decoded = decode_one(0, &[0x10, 0x00, 0x9f, 0xe5]).expect("decode ldr literal");
+        let row = decoded.row.expect("primary row");
+        let mut operands = decoded.operands.clone();
+        for operand in &mut operands {
+            if let DecodedOperand::PcRelative(target) = operand {
+                *target = 0x1c;
+            }
+        }
+        let word = encode_with_row(row, &operands, 0).expect("encode ldr literal");
+        assert_eq!(word & 0xfff, 0x14, "pc base 8 to target 0x1c is 20 bytes");
+        let redecoded = decode_one(0, &word.to_le_bytes()).expect("redecode ldr literal");
+        let target = redecoded.operands.iter().find_map(|operand| match operand {
+            DecodedOperand::PcRelative(target) => Some(*target),
+            _ => None,
+        });
+        assert_eq!(target, Some(0x1c));
+    }
+
+    #[test]
     fn arm_page_operand_is_structured_error_not_panic() {
         assert_eq!(
             ArmIsa::make_pcrel_operand(PcRelKind::Page, 0x2000),
@@ -496,6 +529,18 @@ mod tests {
         // indirect jump; the layout pass shouldn't try to
         // range-check it).
         assert_eq!(symbolic_count, 0);
+        let data_count: usize = plan
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter_map(|op| match op {
+                RewriteOp::Instruction(insn) => Some(insn),
+                _ => None,
+            })
+            .flat_map(|i| i.operands.iter())
+            .filter(|o| matches!(o, RewriteOperand::Data(_)))
+            .count();
+        assert_eq!(data_count, 1, "the literal-pool ldr lifts as data");
         let _ = Target::Absolute(0); // silence unused import
     }
 }

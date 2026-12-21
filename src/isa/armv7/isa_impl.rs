@@ -89,6 +89,7 @@ impl Isa for ThumbIsa {
     fn pcrel_kind(operand: &Self::Operand) -> Option<(PcRelKind, u64)> {
         match operand {
             DecodedOperand::BranchTarget(addr) => Some((PcRelKind::Branch, *addr)),
+            DecodedOperand::PcRelative(addr) => Some((PcRelKind::Data, *addr)),
             _ => None,
         }
     }
@@ -96,6 +97,7 @@ impl Isa for ThumbIsa {
     fn substitute_pcrel(operand: &Self::Operand, address: u64) -> Self::Operand {
         match operand {
             DecodedOperand::BranchTarget(_) => DecodedOperand::BranchTarget(address),
+            DecodedOperand::PcRelative(_) => DecodedOperand::PcRelative(address),
             other => other.clone(),
         }
     }
@@ -106,6 +108,7 @@ impl Isa for ThumbIsa {
     ) -> Result<Self::Operand, PcRelOperandError> {
         match kind {
             PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
+            PcRelKind::Data => Ok(DecodedOperand::PcRelative(address)),
             PcRelKind::Page => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
@@ -138,6 +141,18 @@ impl Isa for ThumbIsa {
             // ±126 bytes" which is stricter than reality).
             ThumbMnemonicGenerated::Cbz | ThumbMnemonicGenerated::Cbnz => Some(126),
             _ => None,
+        }
+    }
+
+    fn pcrel_range_for_size(mnemonic: Self::Mnemonic, size: u64) -> Option<i64> {
+        match mnemonic {
+            // 16-bit `ldr Rt, [pc, #imm]` stores imm8 in words. PC is
+            // align4(PC + 4), whose bias from the instruction address is
+            // two or four bytes; 1020 is therefore a conservative symmetric
+            // range. Thumb-2 literal forms use a byte-granular signed imm12.
+            ThumbMnemonicGenerated::Ldr if size == 2 => Some(1020),
+            ThumbMnemonicGenerated::Ldr if size == 4 => Some(0xfff),
+            _ => Self::pcrel_range_bytes(mnemonic),
         }
     }
 
@@ -428,6 +443,7 @@ impl RewriteBackend for ThumbIsa {
 mod tests {
     use super::*;
     use crate::isa::armv7::sweep::disassemble_bytes;
+    use crate::isa::armv7::ThumbWidth;
     use crate::isa::ir::RewriteOp;
     use crate::mc::build_cfg;
     use crate::rewrite::plan::RewritePlan;
@@ -458,6 +474,59 @@ mod tests {
         let wide =
             <ThumbIsa as Isa>::decode(0x1000, &[0x4f, 0xf0, 0x01, 0x00]).expect("decode wide");
         assert_eq!(wide.size_bytes(), 4);
+    }
+
+    #[test]
+    fn thumb16_literal_load_retargets_pc_relative_displacement() {
+        use crate::isa::armv7::encode::encode_with_row;
+        use crate::isa::armv7::sweep::decode_one;
+
+        // ldr r0, [pc, #0] at a word-aligned address. Its literal
+        // target is initially pc_base + 0 = 0x1004.
+        let decoded = decode_one(0x1000, &[0x00, 0x48]).expect("decode ldr literal");
+        let row = decoded.row.expect("primary row");
+        let mut operands = decoded.operands.clone();
+        for operand in &mut operands {
+            if let DecodedOperand::PcRelative(target) = operand {
+                *target = 0x1008;
+            }
+        }
+        let (word, width) = encode_with_row(row, &operands, 0x1000).expect("encode ldr literal");
+        assert_eq!(width, ThumbWidth::Halfword);
+        assert_eq!(word & 0xffff, 0x4801, "one extra literal word");
+    }
+
+    #[test]
+    fn thumb32_literal_load_retargets_opaque_pc_relative_displacement() {
+        use crate::isa::armv7::encode::encode_with_row;
+        use crate::isa::armv7::sweep::decode_one;
+
+        // df f8 10 00 is ldr.w r0, [pc, #16] at address zero
+        // (literal target 0x14). Retargeting to 0x18 must update
+        // the imm12 bits inside the opaque addressing operand.
+        let decoded = decode_one(0, &[0xdf, 0xf8, 0x10, 0x00]).expect("decode ldr.w literal");
+        let row = decoded.row.expect("primary row");
+        let mut operands = decoded.operands.clone();
+        for operand in &mut operands {
+            if let DecodedOperand::PcRelative(target) = operand {
+                *target = 0x18;
+            }
+        }
+        let (word, width) = encode_with_row(row, &operands, 0).expect("encode ldr.w literal");
+        assert_eq!(width, ThumbWidth::Word);
+        assert_eq!(word & 0xfff, 0x14, "pc base 4 to target 0x18 is 20 bytes");
+
+        let hw1 = ((word >> 16) & 0xffff) as u16;
+        let hw2 = (word & 0xffff) as u16;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&hw1.to_le_bytes());
+        bytes.extend_from_slice(&hw2.to_le_bytes());
+        let redecoded = decode_one(0, &bytes).expect("redecode ldr.w literal");
+        let target = redecoded.operands.iter().find_map(|operand| match operand {
+            DecodedOperand::PcRelative(target) => Some(*target),
+            _ => None,
+        });
+        assert_eq!(target, Some(0x18));
     }
 
     #[test]

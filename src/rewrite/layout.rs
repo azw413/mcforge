@@ -4,8 +4,9 @@
 
 use crate::container::Container;
 use crate::isa::RewriteBackend;
-use crate::rewrite::ir::{RewriteInstruction, RewriteOp, Target};
+use crate::rewrite::ir::{ConstantId, RewriteInstruction, RewriteOp, Target};
 use crate::rewrite::plan::RewritePlan;
+use std::collections::HashMap;
 
 const MAX_LAYOUT_ITERATIONS: usize = 16;
 
@@ -58,6 +59,8 @@ pub struct Layout {
     pub block_addresses: Vec<u64>,
     /// Placement of each op, indexed `[block][op]` like the plan.
     pub instruction_layouts: Vec<Vec<InstructionLayout>>,
+    /// Assigned start address of each inline data constant in the plan.
+    pub constant_addresses: HashMap<ConstantId, u64>,
 }
 
 /// Why [`lay_out`] failed.
@@ -77,6 +80,20 @@ pub enum LayoutError {
     UnresolvableTarget {
         /// Which kind.
         kind: &'static str,
+    },
+    /// Two inline data ops use the same constant id.
+    DuplicateConstant {
+        /// The duplicated id.
+        constant_id: usize,
+    },
+    /// Inline data was laid out at an address violating its required alignment.
+    ConstantMisaligned {
+        /// The constant id.
+        constant_id: usize,
+        /// Assigned address.
+        address: u64,
+        /// Required alignment.
+        alignment: u64,
     },
     /// A symbol target has no address (an import with no PLT entry or
     /// stub).
@@ -105,6 +122,17 @@ impl std::fmt::Display for LayoutError {
                 )
             }
             Self::UnresolvableTarget { kind } => write!(f, "can't resolve a {kind} target"),
+            Self::DuplicateConstant { constant_id } => {
+                write!(f, "duplicate inline-data constant id {constant_id}")
+            }
+            Self::ConstantMisaligned {
+                constant_id,
+                address,
+                alignment,
+            } => write!(
+                f,
+                "inline-data constant {constant_id} at {address:#x} is not {alignment}-byte aligned"
+            ),
             Self::UndefinedSymbol { symbol_id } => {
                 write!(
                     f,
@@ -173,11 +201,13 @@ fn lay_out_inner<I: RewriteBackend>(
     for _iteration in 0..MAX_LAYOUT_ITERATIONS {
         let (block_addresses, total_size) =
             assign_addresses(plan, &mut instruction_layouts, base_address);
+        let constant_addresses = collect_constant_addresses(plan, &instruction_layouts)?;
 
         let grew = widen_out_of_range::<I>(
             plan,
             &mut instruction_layouts,
             &block_addresses,
+            &constant_addresses,
             container,
             size_probe,
         )?;
@@ -188,6 +218,7 @@ fn lay_out_inner<I: RewriteBackend>(
                 total_size,
                 block_addresses,
                 instruction_layouts,
+                constant_addresses,
             });
         }
     }
@@ -232,11 +263,14 @@ pub fn lay_out_scattered<I: RewriteBackend>(
         }
     }
 
+    let constant_addresses = collect_constant_addresses(plan, &instruction_layouts)?;
+
     // No widening for a fixed placement — if anything is out of range, bail.
     let grew = widen_out_of_range::<I>(
         plan,
         &mut instruction_layouts,
         block_addresses,
+        &constant_addresses,
         container,
         false,
     )?;
@@ -249,7 +283,36 @@ pub fn lay_out_scattered<I: RewriteBackend>(
         total_size,
         block_addresses: block_addresses.to_vec(),
         instruction_layouts,
+        constant_addresses,
     })
+}
+
+fn collect_constant_addresses<I: RewriteBackend>(
+    plan: &RewritePlan<I>,
+    instruction_layouts: &[Vec<InstructionLayout>],
+) -> Result<HashMap<ConstantId, u64>, LayoutError> {
+    let mut constants = HashMap::new();
+    for (block_index, block) in plan.blocks.iter().enumerate() {
+        for (op_index, op) in block.ops.iter().enumerate() {
+            let RewriteOp::Data(data) = op else {
+                continue;
+            };
+            let layout = instruction_layouts[block_index][op_index];
+            if data.align > 1 && !layout.address.is_multiple_of(data.align) {
+                return Err(LayoutError::ConstantMisaligned {
+                    constant_id: data.id.0,
+                    address: layout.address,
+                    alignment: data.align,
+                });
+            }
+            if constants.insert(data.id, layout.address).is_some() {
+                return Err(LayoutError::DuplicateConstant {
+                    constant_id: data.id.0,
+                });
+            }
+        }
+    }
+    Ok(constants)
 }
 
 fn assign_addresses<I: RewriteBackend>(
@@ -275,6 +338,7 @@ fn widen_out_of_range<I: RewriteBackend>(
     plan: &RewritePlan<I>,
     instruction_layouts: &mut [Vec<InstructionLayout>],
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
     size_probe: bool,
 ) -> Result<bool, LayoutError> {
@@ -285,11 +349,16 @@ fn widen_out_of_range<I: RewriteBackend>(
             let RewriteOp::Instruction(instr) = op else {
                 continue;
             };
-            let Some(target) = pc_relative_branch_target(instr) else {
+            let Some(target) = pc_relative_layout_target(instr) else {
                 continue;
             };
 
-            let target_address = match resolve_target(target, block_addresses, container) {
+            let target_address = match resolve_target_with_constants(
+                target,
+                block_addresses,
+                constant_addresses,
+                container,
+            ) {
                 Ok(addr) => addr,
                 Err(LayoutError::UndefinedSymbol { .. }) => continue,
                 Err(other) => return Err(other),
@@ -370,17 +439,18 @@ pub(crate) fn effective_range<I: RewriteBackend>(
     }
 }
 
-fn pc_relative_branch_target<I: RewriteBackend>(instr: &RewriteInstruction<I>) -> Option<Target> {
+fn pc_relative_layout_target<I: RewriteBackend>(instr: &RewriteInstruction<I>) -> Option<Target> {
     use crate::rewrite::ir::RewriteOperand;
     instr.operands.iter().find_map(|operand| match operand {
-        RewriteOperand::Branch(target) => Some(*target),
+        RewriteOperand::Branch(target) | RewriteOperand::Data(target) => Some(*target),
         _ => None,
     })
 }
 
-pub(crate) fn resolve_target(
+pub(crate) fn resolve_target_with_constants(
     target: Target,
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
 ) -> Result<u64, LayoutError> {
     match target {
@@ -392,6 +462,9 @@ pub(crate) fn resolve_target(
                 .callable_address_of_symbol(id)
                 .ok_or(LayoutError::UndefinedSymbol { symbol_id: id.0 })
         }
-        Target::Constant(_) => Err(LayoutError::UnresolvableTarget { kind: "Constant" }),
+        Target::Constant(id) => constant_addresses
+            .get(&id)
+            .copied()
+            .ok_or(LayoutError::UnresolvableTarget { kind: "Constant" }),
     }
 }

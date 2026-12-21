@@ -83,6 +83,7 @@ impl Isa for Aarch64Isa {
         match kind {
             PcRelKind::Branch => Ok(DecodedOperand::BranchTarget(address)),
             PcRelKind::Page => Ok(DecodedOperand::PageTarget(address)),
+            PcRelKind::Data => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
 
@@ -224,6 +225,7 @@ impl Isa for Aarch64Isa {
                 Aarch64Mnemonic::Adrp => Some(RelocationKind::AdrpPage21),
                 _ => None,
             },
+            PcRelKind::Data => None,
             PcRelKind::Branch => match mnemonic {
                 Aarch64Mnemonic::B | Aarch64Mnemonic::Bl => Some(RelocationKind::Branch26),
                 Aarch64Mnemonic::Beq

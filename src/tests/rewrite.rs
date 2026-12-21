@@ -177,7 +177,8 @@ fn replace_terminator_swaps_block_exit() {
             .pc_relative_target()
             .expect("head terminator should have a branch target"),
         crate::rewrite::aarch64::RewriteOp::Macro(_)
-        | crate::rewrite::aarch64::RewriteOp::Raw(_) => {
+        | crate::rewrite::aarch64::RewriteOp::Raw(_)
+        | crate::rewrite::aarch64::RewriteOp::Data(_) => {
             panic!("head terminator should be a singleton instruction")
         }
     };

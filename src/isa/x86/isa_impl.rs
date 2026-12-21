@@ -200,7 +200,7 @@ impl Isa for X86Isa {
         // x86 only produces `Branch`-style PC-relative operands (no `Page`).
         match kind {
             PcRelKind::Branch => Ok(X86Operand::Branch(address)),
-            PcRelKind::Page => Err(PcRelOperandError::UnsupportedKind(kind)),
+            PcRelKind::Page | PcRelKind::Data => Err(PcRelOperandError::UnsupportedKind(kind)),
         }
     }
 
@@ -328,7 +328,7 @@ impl Isa for X86Isa {
                 _ => None,
             },
             // x86 has no page-relative operand.
-            PcRelKind::Page => None,
+            PcRelKind::Page | PcRelKind::Data => None,
         }
     }
 

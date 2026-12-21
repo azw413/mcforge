@@ -258,7 +258,7 @@ impl<I: RewriteBackend> RewritePlan<I> {
     pub fn instruction_at(&self, address: u64) -> Option<&RewriteInstruction<I>> {
         match self.op_at(address)? {
             RewriteOp::Instruction(insn) => Some(insn),
-            RewriteOp::Macro(_) | RewriteOp::Raw(_) => None,
+            RewriteOp::Macro(_) | RewriteOp::Raw(_) | RewriteOp::Data(_) => None,
         }
     }
 
@@ -266,7 +266,7 @@ impl<I: RewriteBackend> RewritePlan<I> {
     pub fn instruction_at_mut(&mut self, address: u64) -> Option<&mut RewriteInstruction<I>> {
         match self.op_at_mut(address)? {
             RewriteOp::Instruction(insn) => Some(insn),
-            RewriteOp::Macro(_) | RewriteOp::Raw(_) => None,
+            RewriteOp::Macro(_) | RewriteOp::Raw(_) | RewriteOp::Data(_) => None,
         }
     }
 
@@ -277,7 +277,7 @@ impl<I: RewriteBackend> RewritePlan<I> {
             .ok_or(PlanError::AddressNotFound(address))?;
         let instr = match op {
             RewriteOp::Instruction(instr) => instr,
-            RewriteOp::Macro(_) | RewriteOp::Raw(_) => {
+            RewriteOp::Macro(_) | RewriteOp::Raw(_) | RewriteOp::Data(_) => {
                 return Err(PlanError::NotAnInstruction(address))
             }
         };
@@ -307,7 +307,9 @@ impl<I: RewriteBackend> RewritePlan<I> {
                 macro_op.target = new_target;
                 Ok(())
             }
-            RewriteOp::Instruction(_) | RewriteOp::Raw(_) => Err(PlanError::NotAMacro(address)),
+            RewriteOp::Instruction(_) | RewriteOp::Raw(_) | RewriteOp::Data(_) => {
+                Err(PlanError::NotAMacro(address))
+            }
         }
     }
 
@@ -394,6 +396,9 @@ fn lift_instruction<'a, I: RewriteBackend>(
             Some((PcRelKind::Page, addr)) => {
                 RewriteOperand::Page(reloc_target.unwrap_or(Target::Absolute(addr)))
             }
+            Some((PcRelKind::Data, addr)) => RewriteOperand::Data(
+                reloc_target.unwrap_or_else(|| resolve_address(addr, block_at_address, container)),
+            ),
             None => RewriteOperand::Decoded(operand.clone()),
         })
         .collect();

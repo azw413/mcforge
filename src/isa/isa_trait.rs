@@ -51,6 +51,8 @@ pub enum PcRelKind {
     /// Page-relative target (AArch64 `adrp`). ISAs without
     /// this concept never produce `Page` operands.
     Page,
+    /// PC-relative data/literal-pool target.
+    Data,
 }
 
 /// Why a PC-relative operand could not be constructed.

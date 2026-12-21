@@ -134,6 +134,10 @@ pub fn encode_with_format(
     address: u64,
     width_bytes: usize,
 ) -> Result<u32, EncodeError> {
+    let literal_operands =
+        retarget_literal_opaque(format, opcode_base, operands, address, width_bytes)?;
+    let literal_metadata_consumed = literal_operands.is_some();
+    let operands = literal_operands.as_deref().unwrap_or(operands);
     let mut word = opcode_base;
     // Seed variable bits preserved as OpaqueBits before packing structured
     // operands. The sweep's row-tail preservation mask is deliberately
@@ -288,7 +292,12 @@ pub fn encode_with_format(
             // owns the encoded displacement. It is derived
             // metadata rather than another assembly operand, so
             // it does not make the row a shape mismatch.
-            DecodedOperand::PcRelative(_) => {}
+            DecodedOperand::PcRelative(_) if literal_metadata_consumed => {}
+            DecodedOperand::PcRelative(_) => {
+                return Err(EncodeError::UnsupportedFormatCode {
+                    format_code: "unowned PC-relative literal".to_string(),
+                })
+            }
             _ => {
                 return Err(EncodeError::ArityMismatch {
                     format_slots: operand_idx,
@@ -749,6 +758,116 @@ fn applies_already(code: u8, bitfield: &str, width_bytes: usize) -> bool {
         b'N' | b'O' => true,
         _ => false,
     }
+}
+
+/// Validate or retarget the opaque literal-pool displacement carried beside a
+/// 32-bit `%a`/`%L` memory operand. The structured `PcRelative` operand is the
+/// rewrite system's authoritative target; the opaque bits are only a preservation
+/// template. If the preserved bits already encode that target they can be reused.
+/// Otherwise the simple literal forms are updated in place; complex addressing
+/// forms fail explicitly instead of silently preserving a stale displacement.
+fn retarget_literal_opaque(
+    format: &str,
+    opcode_base: u32,
+    operands: &[DecodedOperand],
+    address: u64,
+    width_bytes: usize,
+) -> Result<Option<Vec<DecodedOperand>>, EncodeError> {
+    if width_bytes != 4 {
+        return Ok(None);
+    }
+    let Some(pc_index) = operands
+        .iter()
+        .position(|operand| matches!(operand, DecodedOperand::PcRelative(_)))
+    else {
+        return Ok(None);
+    };
+    let DecodedOperand::PcRelative(target) = operands[pc_index] else {
+        return Ok(None);
+    };
+    let has_a = format.contains("%a");
+    let has_l = format.contains("%L");
+    if !has_a && !has_l {
+        return Ok(None);
+    }
+
+    let mut adjusted = operands.to_vec();
+    let wanted_mask = if has_a { 0x00EF_0FFF } else { 0x03AF_00FF };
+    let Some(opaque_index) = adjusted.iter().position(|operand| {
+        matches!(operand, DecodedOperand::OpaqueBits { mask, .. } if *mask == wanted_mask)
+    }) else {
+        return Err(EncodeError::UnsupportedFormatCode {
+            format_code: "PC-relative literal without its opaque address bits".to_string(),
+        });
+    };
+
+    let mut combined = opcode_base;
+    for operand in &adjusted {
+        if let DecodedOperand::OpaqueBits { bits, mask } = operand {
+            combined &= !*mask;
+            combined |= *bits & *mask;
+        }
+    }
+
+    if has_a {
+        // Thumb-2 literal load/store: PC is align4(insn + 4); U selects
+        // the sign of the byte-granular imm12 displacement.
+        let pc_base = (address & !3u64).wrapping_add(4);
+        let u = (combined >> 23) & 1;
+        let imm = u64::from(combined & 0xfff);
+        let encoded_target = if u == 1 {
+            pc_base.wrapping_add(imm)
+        } else {
+            pc_base.wrapping_sub(imm)
+        };
+        if encoded_target != target {
+            // With Rn=PC and bit 24 clear this is the simple literal
+            // immediate form. Other addressing shapes are not yet
+            // structurally editable.
+            let rn = (combined >> 16) & 0xf;
+            if rn != 15 || (combined >> 24) & 1 != 0 {
+                return Err(EncodeError::UnsupportedFormatCode {
+                    format_code: "complex PC-relative literal address".to_string(),
+                });
+            }
+            let displacement = target as i128 - pc_base as i128;
+            let magnitude = displacement.unsigned_abs();
+            if magnitude > 0xfff {
+                return Err(EncodeError::BranchOutOfRange {
+                    slot: pc_index,
+                    displacement: displacement as i64,
+                    bits: 12,
+                });
+            }
+            if let DecodedOperand::OpaqueBits { bits, .. } = &mut adjusted[opaque_index] {
+                if displacement >= 0 {
+                    *bits |= 1 << 23;
+                } else {
+                    *bits &= !(1 << 23);
+                }
+                *bits = (*bits & !0xfff) | magnitude as u32;
+            }
+        }
+    } else {
+        // ldrd/strd literal forms use imm8 * 4. The initial rewrite subset
+        // does not retarget them, but unchanged displacement is valid and
+        // must remain round-trippable.
+        let pc_base = (address & !3u64).wrapping_add(4);
+        let u = (combined >> 23) & 1;
+        let imm = u64::from((combined & 0xff) * 4);
+        let encoded_target = if u == 1 {
+            pc_base.wrapping_add(imm)
+        } else {
+            pc_base.wrapping_sub(imm)
+        };
+        if encoded_target != target {
+            return Err(EncodeError::UnsupportedFormatCode {
+                format_code: "ldrd/strd PC-relative literal retarget".to_string(),
+            });
+        }
+    }
+
+    Ok(Some(adjusted))
 }
 
 fn parse_bitfield(s: &str) -> Option<(u8, u8)> {

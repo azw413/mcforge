@@ -124,6 +124,9 @@ pub fn encode_with_format(
     operands: &[DecodedOperand],
     address: u64,
 ) -> Result<u32, EncodeError> {
+    let literal_operands = retarget_literal_opaque(format, opcode_base, operands, address)?;
+    let literal_metadata_consumed = literal_operands.is_some();
+    let operands = literal_operands.as_deref().unwrap_or(operands);
     let mut word = opcode_base;
     // Seed variable bits preserved as OpaqueBits before packing structured
     // operands. The sweep's row-tail preservation mask is deliberately
@@ -254,7 +257,12 @@ pub fn encode_with_format(
             // addressing bits. Treat that derived metadata as
             // consumed, but never drop a real register,
             // immediate, branch target, condition, or reglist.
-            DecodedOperand::PcRelative(_) => {}
+            DecodedOperand::PcRelative(_) if literal_metadata_consumed => {}
+            DecodedOperand::PcRelative(_) => {
+                return Err(EncodeError::UnsupportedFormatCode {
+                    format_code: "unowned PC-relative literal".to_string(),
+                })
+            }
             _ => {
                 return Err(EncodeError::ArityMismatch {
                     format_slots: operand_idx,
@@ -602,6 +610,91 @@ fn pack_operand(
             },
         }),
     }
+}
+
+/// Validate or retarget the opaque displacement carried beside an A32 `%a`
+/// literal-pool operand. `PcRelative` is the rewrite system's authoritative
+/// target; opaque bits are only a preservation template. Simple immediate
+/// `ldr/str [pc, #imm]` forms are editable. Complex addressing forms either
+/// already encode the requested displacement or fail explicitly.
+fn retarget_literal_opaque(
+    format: &str,
+    opcode_base: u32,
+    operands: &[DecodedOperand],
+    address: u64,
+) -> Result<Option<Vec<DecodedOperand>>, EncodeError> {
+    let Some(pc_index) = operands
+        .iter()
+        .position(|operand| matches!(operand, DecodedOperand::PcRelative(_)))
+    else {
+        return Ok(None);
+    };
+    let DecodedOperand::PcRelative(target) = operands[pc_index] else {
+        return Ok(None);
+    };
+    if !format.contains("%a") {
+        return Ok(None);
+    }
+
+    const A_MASK: u32 = 0x03AF_0FFF;
+    let mut adjusted = operands.to_vec();
+    let Some(opaque_index) = adjusted.iter().position(
+        |operand| matches!(operand, DecodedOperand::OpaqueBits { mask, .. } if *mask == A_MASK),
+    ) else {
+        return Err(EncodeError::UnsupportedFormatCode {
+            format_code: "PC-relative literal without its opaque address bits".to_string(),
+        });
+    };
+
+    let mut combined = opcode_base;
+    for operand in &adjusted {
+        if let DecodedOperand::OpaqueBits { bits, mask } = operand {
+            combined &= !*mask;
+            combined |= *bits & *mask;
+        }
+    }
+
+    // A32 literal load/store: PC is insn + 8; U selects the sign of the
+    // byte-granular imm12 displacement.
+    let pc_base = address.wrapping_add(8);
+    let u = (combined >> 23) & 1;
+    let imm = u64::from(combined & 0xfff);
+    let encoded_target = if u == 1 {
+        pc_base.wrapping_add(imm)
+    } else {
+        pc_base.wrapping_sub(imm)
+    };
+    if encoded_target != target {
+        let rn = (combined >> 16) & 0xf;
+        let simple_immediate = rn == 15
+            && (combined >> 25) & 1 == 0
+            && (combined >> 24) & 1 == 1
+            && (combined >> 21) & 1 == 0;
+        if !simple_immediate {
+            return Err(EncodeError::UnsupportedFormatCode {
+                format_code: "complex PC-relative literal address".to_string(),
+            });
+        }
+        let displacement = target as i128 - pc_base as i128;
+        let magnitude = displacement.unsigned_abs();
+        if magnitude > 0xfff {
+            return Err(EncodeError::BranchOutOfRange {
+                slot: pc_index,
+                displacement: displacement as i64,
+                bits: 12,
+            });
+        }
+        if let DecodedOperand::OpaqueBits { bits, .. } = &mut adjusted[opaque_index] {
+            if displacement >= 0 {
+                *bits |= 1 << 23;
+            } else {
+                *bits &= !(1 << 23);
+            }
+            *bits = (*bits & !0xfff) | magnitude as u32;
+        }
+    }
+
+    Ok(Some(adjusted))
 }
 
 fn parse_bitfield(s: &str) -> Option<(u8, u8)> {

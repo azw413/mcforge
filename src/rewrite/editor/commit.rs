@@ -115,7 +115,8 @@ pub(super) fn shift_plan_absolute_targets<I: RewriteBackend>(
                 RewriteOp::Instruction(instr) => {
                     for operand in &mut instr.operands {
                         if let RewriteOperand::Branch(Target::Absolute(a))
-                        | RewriteOperand::Page(Target::Absolute(a)) = operand
+                        | RewriteOperand::Page(Target::Absolute(a))
+                        | RewriteOperand::Data(Target::Absolute(a)) = operand
                         {
                             bump(a);
                         }
@@ -128,7 +129,7 @@ pub(super) fn shift_plan_absolute_targets<I: RewriteBackend>(
                         bump(a);
                     }
                 }
-                RewriteOp::Raw(_) => {}
+                RewriteOp::Raw(_) | RewriteOp::Data(_) => {}
             }
         }
     }

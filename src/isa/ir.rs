@@ -31,7 +31,8 @@ pub enum Target {
     /// A container symbol (a function, data, or an import reached through its
     /// PLT entry or stub).
     Symbol(SymbolId),
-    /// A constant-pool entry. Not resolved by layout yet.
+    /// An inline constant/data op, resolved to the address layout assigns
+    /// to the matching [`RewriteOp::Data`].
     Constant(ConstantId),
     /// A fixed address.
     Absolute(u64),
@@ -46,6 +47,8 @@ pub enum RewriteOperand<I: Isa> {
     Branch(Target),
     /// A page-relative address operand (AArch64 `adrp`).
     Page(Target),
+    /// A PC-relative data/literal-pool address operand.
+    Data(Target),
 }
 
 impl<I: Isa> Clone for RewriteOperand<I> {
@@ -54,6 +57,7 @@ impl<I: Isa> Clone for RewriteOperand<I> {
             Self::Decoded(o) => Self::Decoded(o.clone()),
             Self::Branch(t) => Self::Branch(*t),
             Self::Page(t) => Self::Page(*t),
+            Self::Data(t) => Self::Data(*t),
         }
     }
 }
@@ -64,6 +68,7 @@ impl<I: Isa> PartialEq for RewriteOperand<I> {
             (Self::Decoded(a), Self::Decoded(b)) => a == b,
             (Self::Branch(a), Self::Branch(b)) => a == b,
             (Self::Page(a), Self::Page(b)) => a == b,
+            (Self::Data(a), Self::Data(b)) => a == b,
             _ => false,
         }
     }
@@ -77,6 +82,7 @@ impl<I: Isa> Debug for RewriteOperand<I> {
             Self::Decoded(o) => f.debug_tuple("Decoded").field(o).finish(),
             Self::Branch(t) => f.debug_tuple("Branch").field(t).finish(),
             Self::Page(t) => f.debug_tuple("Page").field(t).finish(),
+            Self::Data(t) => f.debug_tuple("Data").field(t).finish(),
         }
     }
 }
@@ -206,6 +212,26 @@ impl<I: Isa> Debug for RewriteBlock<I> {
     }
 }
 
+/// Inline data copied with a code region — a literal-pool word, padding, or
+/// another control-flow-delimited datum. Each addressable literal must be a
+/// separate op because [`Target::Constant`] denotes the op's start and carries
+/// no addend.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DataOp {
+    /// Symbolic identifier used by [`Target::Constant`]. Ids must be unique
+    /// within a plan.
+    pub id: ConstantId,
+    /// Source address of the first byte, when lifted from an input image.
+    pub original_address: Option<u64>,
+    /// The datum bytes, copied verbatim.
+    pub bytes: Vec<u8>,
+    /// Required address alignment in bytes (`0`/`1` means byte alignment).
+    /// The initial layout implementation validates this alignment but does
+    /// not insert padding to repair it; callers placing data after variable
+    /// width mutations must emit the required padding explicitly.
+    pub align: u64,
+}
+
 /// One unit of code within a [`RewriteBlock`].
 #[non_exhaustive]
 pub enum RewriteOp<I: Isa> {
@@ -224,6 +250,11 @@ pub enum RewriteOp<I: Isa> {
     /// branch family) — everything else is verbatim-copied from the source, and
     /// `Raw` extends that to bytes with no source instruction.
     Raw(Vec<u8>),
+    /// Inline data copied with the code stream. Unlike [`Self::Raw`], this
+    /// op has a symbolic identity so PC-relative data operands can resolve
+    /// its assigned layout address. Its bytes are still copied verbatim;
+    /// address-bearing contents must be classified or rejected by the caller.
+    Data(DataOp),
 }
 
 impl<I: Isa> Clone for RewriteOp<I> {
@@ -232,6 +263,7 @@ impl<I: Isa> Clone for RewriteOp<I> {
             Self::Instruction(i) => Self::Instruction(i.clone()),
             Self::Macro(m) => Self::Macro(m.clone()),
             Self::Raw(b) => Self::Raw(b.clone()),
+            Self::Data(d) => Self::Data(d.clone()),
         }
     }
 }
@@ -242,6 +274,7 @@ impl<I: Isa> PartialEq for RewriteOp<I> {
             (Self::Instruction(a), Self::Instruction(b)) => a == b,
             (Self::Macro(a), Self::Macro(b)) => a == b,
             (Self::Raw(a), Self::Raw(b)) => a == b,
+            (Self::Data(a), Self::Data(b)) => a == b,
             _ => false,
         }
     }
@@ -255,6 +288,7 @@ impl<I: Isa> Debug for RewriteOp<I> {
             Self::Instruction(i) => f.debug_tuple("Instruction").field(i).finish(),
             Self::Macro(m) => f.debug_tuple("Macro").field(m).finish(),
             Self::Raw(b) => f.debug_tuple("Raw").field(b).finish(),
+            Self::Data(d) => f.debug_tuple("Data").field(d).finish(),
         }
     }
 }
@@ -319,6 +353,7 @@ impl<I: RewriteBackend> RewriteOp<I> {
             Self::Instruction(insn) => insn.source_byte_size(),
             Self::Macro(macro_op) => I::macro_source_size(&macro_op.original_instructions),
             Self::Raw(bytes) => bytes.len() as u64,
+            Self::Data(data) => data.bytes.len() as u64,
         }
     }
 
@@ -330,6 +365,7 @@ impl<I: RewriteBackend> RewriteOp<I> {
             Self::Instruction(insn) => insn.layout_byte_size(),
             Self::Macro(macro_op) => I::macro_layout_size(&macro_op.original_instructions),
             Self::Raw(bytes) => bytes.len() as u64,
+            Self::Data(data) => data.bytes.len() as u64,
         }
     }
 
@@ -339,6 +375,7 @@ impl<I: RewriteBackend> RewriteOp<I> {
             Self::Instruction(insn) => insn.original_address,
             Self::Macro(macro_op) => macro_op.original_addresses.first().copied(),
             Self::Raw(_) => None,
+            Self::Data(data) => data.original_address,
         }
     }
 
@@ -349,6 +386,7 @@ impl<I: RewriteBackend> RewriteOp<I> {
             Self::Instruction(insn) => insn.original_address == Some(address),
             Self::Macro(macro_op) => macro_op.original_addresses.contains(&address),
             Self::Raw(_) => false,
+            Self::Data(data) => data.original_address == Some(address),
         }
     }
 }
@@ -356,15 +394,20 @@ impl<I: RewriteBackend> RewriteOp<I> {
 impl<I: Isa> RewriteInstruction<I> {
     /// Whether any operand is a symbolic branch or page target.
     pub fn has_pc_relative_operand(&self) -> bool {
-        self.operands
-            .iter()
-            .any(|operand| matches!(operand, RewriteOperand::Branch(_) | RewriteOperand::Page(_)))
+        self.operands.iter().any(|operand| {
+            matches!(
+                operand,
+                RewriteOperand::Branch(_) | RewriteOperand::Page(_) | RewriteOperand::Data(_)
+            )
+        })
     }
 
     /// The first symbolic branch or page target, if any.
     pub fn pc_relative_target(&self) -> Option<Target> {
         self.operands.iter().find_map(|operand| match operand {
-            RewriteOperand::Branch(t) | RewriteOperand::Page(t) => Some(*t),
+            RewriteOperand::Branch(t) | RewriteOperand::Page(t) | RewriteOperand::Data(t) => {
+                Some(*t)
+            }
             _ => None,
         })
     }

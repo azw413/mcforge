@@ -7,9 +7,12 @@ use crate::container::{Container, RelocationKind, SectionId, SectionKind, Symbol
 use crate::isa::{
     MacroEmitError, MacroEmittedRelocation, PcRelKind, PcRelOperandError, RewriteBackend,
 };
-use crate::rewrite::ir::{MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target};
-use crate::rewrite::layout::{resolve_target, EmitStrategy, Layout, LayoutError};
+use crate::rewrite::ir::{
+    ConstantId, MacroOp, RewriteInstruction, RewriteOp, RewriteOperand, Target,
+};
+use crate::rewrite::layout::{EmitStrategy, Layout, LayoutError};
 use crate::rewrite::plan::RewritePlan;
+use std::collections::HashMap;
 
 /// A fix-up the rewriter wants the linker to apply.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
@@ -165,6 +168,7 @@ pub fn emit<I: RewriteBackend>(
                         instruction,
                         instr_layout,
                         &layout.block_addresses,
+                        &layout.constant_addresses,
                         container,
                         current_section,
                         &mut output,
@@ -183,6 +187,7 @@ pub fn emit<I: RewriteBackend>(
                 // Pre-encoded position-independent bytes: copied verbatim, no
                 // relocations (see `RewriteOp::Raw`).
                 RewriteOp::Raw(bytes) => output.bytes.extend_from_slice(bytes),
+                RewriteOp::Data(data) => output.bytes.extend_from_slice(&data.bytes),
             }
             let emitted = (output.bytes.len() - start) as u64;
             if emitted != instr_layout.size {
@@ -202,6 +207,7 @@ fn emit_instruction<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     instr_layout: crate::rewrite::layout::InstructionLayout,
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
     current_section: Option<SectionId>,
     output: &mut EmitOutput,
@@ -224,6 +230,7 @@ fn emit_instruction<I: RewriteBackend>(
             instr_layout.address,
             instr_layout.size,
             block_addresses,
+            constant_addresses,
             container,
         ) {
             output.bytes.extend_from_slice(&raw);
@@ -243,7 +250,8 @@ fn emit_instruction<I: RewriteBackend>(
 
     match instr_layout.strategy {
         EmitStrategy::Normal => {
-            let operands = lower_operands::<I>(instruction, block_addresses, container)?;
+            let operands =
+                lower_operands::<I>(instruction, block_addresses, constant_addresses, container)?;
             let out = I::encode_sized(
                 instruction.mnemonic,
                 &operands,
@@ -258,8 +266,12 @@ fn emit_instruction<I: RewriteBackend>(
             let target = instruction
                 .pc_relative_target()
                 .ok_or(EmitError::MissingWideningTarget)?;
-            let target_address =
-                crate::rewrite::layout::resolve_target(target, block_addresses, container)?;
+            let target_address = crate::rewrite::layout::resolve_target_with_constants(
+                target,
+                block_addresses,
+                constant_addresses,
+                container,
+            )?;
             // Build a placeholder operand list — the trait's
             // widening encoder will substitute the inner
             // branch's target.
@@ -277,8 +289,12 @@ fn emit_instruction<I: RewriteBackend>(
             let target = instruction
                 .pc_relative_target()
                 .ok_or(EmitError::MissingWideningTarget)?;
-            let target_address =
-                crate::rewrite::layout::resolve_target(target, block_addresses, container)?;
+            let target_address = crate::rewrite::layout::resolve_target_with_constants(
+                target,
+                block_addresses,
+                constant_addresses,
+                container,
+            )?;
             let operands_template = lower_operands_with_placeholder::<I>(instruction);
             let out = I::encode_widened_pcrel_data(
                 instruction.mnemonic,
@@ -304,6 +320,7 @@ fn verbatim_bytes<I: RewriteBackend>(
     emit_addr: u64,
     reserved: u64,
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
 ) -> Option<Vec<u8>> {
     let orig_addr = instruction.original_address?;
@@ -358,7 +375,12 @@ fn verbatim_bytes<I: RewriteBackend>(
             // `b stub`, resolves elsewhere and falls through to re-encode.)
             RewriteOperand::Branch(t) => match (
                 I::pcrel_kind(d),
-                resolve_target(*t, block_addresses, Some(container)),
+                crate::rewrite::layout::resolve_target_with_constants(
+                    *t,
+                    block_addresses,
+                    constant_addresses,
+                    Some(container),
+                ),
             ) {
                 (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs => true,
                 (Some((PcRelKind::Branch, abs)), Ok(now)) if now == abs.wrapping_add(delta) => {
@@ -367,8 +389,29 @@ fn verbatim_bytes<I: RewriteBackend>(
                 }
                 _ => false,
             },
+            RewriteOperand::Data(t) => match (
+                I::pcrel_kind(d),
+                crate::rewrite::layout::resolve_target_with_constants(
+                    *t,
+                    block_addresses,
+                    constant_addresses,
+                    Some(container),
+                ),
+            ) {
+                (Some((PcRelKind::Data, abs)), Ok(now)) if now == abs => true,
+                (Some((PcRelKind::Data, abs)), Ok(now)) if now == abs.wrapping_add(delta) => {
+                    displacement_preserved = true;
+                    true
+                }
+                _ => false,
+            },
             RewriteOperand::Page(t) => matches!(I::pcrel_kind(d), Some((PcRelKind::Page, abs))
-                if resolve_target(*t, block_addresses, Some(container)).ok() == Some(abs)),
+                if crate::rewrite::layout::resolve_target_with_constants(
+                    *t,
+                    block_addresses,
+                    constant_addresses,
+                    Some(container),
+                ).ok() == Some(abs)),
         };
         if !matches {
             return None;
@@ -434,6 +477,7 @@ fn needs_relocation<I: RewriteBackend>(
         let (target, kind) = match operand {
             RewriteOperand::Branch(target) => (*target, PcRelKind::Branch),
             RewriteOperand::Page(target) => (*target, PcRelKind::Page),
+            RewriteOperand::Data(target) => (*target, PcRelKind::Data),
             _ => continue,
         };
         if let Target::Symbol(id) = target {
@@ -518,6 +562,7 @@ fn emit_with_relocation<I: RewriteBackend>(
             RewriteOperand::Decoded(d) => Ok(d.clone()),
             RewriteOperand::Branch(_) => I::make_pcrel_operand(PcRelKind::Branch, here),
             RewriteOperand::Page(_) => I::make_pcrel_operand(PcRelKind::Page, here & !0xfff),
+            RewriteOperand::Data(_) => I::make_pcrel_operand(PcRelKind::Data, here),
         })
         .collect::<Result<_, _>>()
         .map_err(EmitError::UnsupportedPcRelOperand)?;
@@ -538,11 +583,17 @@ fn emit_with_relocation<I: RewriteBackend>(
 fn lower_operands<I: RewriteBackend>(
     instruction: &RewriteInstruction<I>,
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
 ) -> Result<Vec<I::Operand>, EmitError> {
     let mut out = Vec::with_capacity(instruction.operands.len());
     for operand in &instruction.operands {
-        out.push(lower_operand::<I>(operand, block_addresses, container)?);
+        out.push(lower_operand::<I>(
+            operand,
+            block_addresses,
+            constant_addresses,
+            container,
+        )?);
     }
     Ok(out)
 }
@@ -550,20 +601,39 @@ fn lower_operands<I: RewriteBackend>(
 fn lower_operand<I: RewriteBackend>(
     operand: &RewriteOperand<I>,
     block_addresses: &[u64],
+    constant_addresses: &HashMap<ConstantId, u64>,
     container: Option<&Container>,
 ) -> Result<I::Operand, EmitError> {
     match operand {
         RewriteOperand::Decoded(d) => Ok(d.clone()),
         RewriteOperand::Branch(target) => {
-            let address =
-                crate::rewrite::layout::resolve_target(*target, block_addresses, container)?;
+            let address = crate::rewrite::layout::resolve_target_with_constants(
+                *target,
+                block_addresses,
+                constant_addresses,
+                container,
+            )?;
             I::make_pcrel_operand(PcRelKind::Branch, address)
                 .map_err(EmitError::UnsupportedPcRelOperand)
         }
         RewriteOperand::Page(target) => {
-            let address =
-                crate::rewrite::layout::resolve_target(*target, block_addresses, container)?;
+            let address = crate::rewrite::layout::resolve_target_with_constants(
+                *target,
+                block_addresses,
+                constant_addresses,
+                container,
+            )?;
             I::make_pcrel_operand(PcRelKind::Page, address)
+                .map_err(EmitError::UnsupportedPcRelOperand)
+        }
+        RewriteOperand::Data(target) => {
+            let address = crate::rewrite::layout::resolve_target_with_constants(
+                *target,
+                block_addresses,
+                constant_addresses,
+                container,
+            )?;
+            I::make_pcrel_operand(PcRelKind::Data, address)
                 .map_err(EmitError::UnsupportedPcRelOperand)
         }
     }

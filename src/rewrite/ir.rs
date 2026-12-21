@@ -8,5 +8,6 @@
 
 pub use crate::container::SymbolId;
 pub use crate::isa::ir::{
-    ConstantId, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, Target,
+    ConstantId, DataOp, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand,
+    Target,
 };

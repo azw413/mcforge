@@ -29,12 +29,14 @@
 //!
 //! - In-place patches (no shifting), single-block edits, and inserts that
 //!   trigger conditional-branch widening: implemented and tested.
-//! - Out-of-range unconditional branches (>128 MiB), branch islands, and
-//!   literal-pool emission: not yet implemented; layout returns
-//!   [`LayoutError::DisplacementTooLarge`] in those cases.
+//! - Out-of-range unconditional branches (>128 MiB) and branch islands are not
+//!   yet implemented; layout returns [`LayoutError::DisplacementTooLarge`]
+//!   in those cases.
 //! - Symbol targets are resolved against the container's symbols at layout
-//!   and emit time. Constant-pool targets are defined but not yet resolved;
-//!   layout returns [`LayoutError::UnresolvableTarget`] for them.
+//!   and emit time. Inline data is represented by [`RewriteOp::Data`];
+//!   [`Target::Constant`] operands resolve to the layout address of their
+//!   matching data op. Data bytes are copied verbatim and alignment padding
+//!   is the caller's responsibility.
 
 mod aarch64_build;
 pub(crate) mod commit;
@@ -60,8 +62,8 @@ pub use editor::{
 };
 pub use emit::{emit, EmitError, EmitOutput, EmittedRelocation};
 pub use ir::{
-    ConstantId, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand, SymbolId,
-    Target,
+    ConstantId, DataOp, MacroOp, RewriteBlock, RewriteInstruction, RewriteOp, RewriteOperand,
+    SymbolId, Target,
 };
 pub use plan::RewritePlan;
 

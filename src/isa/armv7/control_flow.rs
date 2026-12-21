@@ -26,11 +26,12 @@
 //!
 //! ## What's deferred
 //!
-//! - **IT-block predicates**: instructions inside an IT block
-//!   are conditional even if their mnemonic doesn't say so.
-//!   The CFG currently models them as unconditional; a future
-//!   pass can collapse an IT + body into a richer block-level
-//!   construct.
+//! - **IT-block predicates**: when recursive descent or contiguous
+//!   sweep has annotated `it_condition`, control-flow terminators in
+//!   the IT body expose their not-taken fallthrough. An unconditional
+//!   direct branch becomes a conditional jump and a return becomes a
+//!   conditional return. There is no conditional-indirect-jump variant
+//!   yet, so indirect jumps remain conservative.
 //! - **Tail-call recognition**: `B <external>` is a tail call
 //!   on Thumb just like AArch64. The CFG marks it as a plain
 //!   `Jump`; the rewriter / analysis layer above can promote
@@ -52,6 +53,7 @@ impl InstructionInfo for ThumbDecodedInstruction {
 
     fn control_flow(&self) -> ControlFlow {
         let fallthrough = self.address.wrapping_add(self.size_bytes());
+        let it_predicated = self.it_condition.is_some();
 
         match self.mnemonic {
             // Unconditional direct branch. Binutils labels
@@ -62,7 +64,7 @@ impl InstructionInfo for ThumbDecodedInstruction {
             M::B => match direct_branch_target(&self.operands) {
                 Some(target) => {
                     let format = self.row.map(|r| r.format).unwrap_or("");
-                    if is_conditional_branch_format(format) {
+                    if is_conditional_branch_format(format) || it_predicated {
                         ControlFlow::ConditionalJump {
                             target,
                             fallthrough,
@@ -100,7 +102,11 @@ impl InstructionInfo for ThumbDecodedInstruction {
             // function return; anything else = indirect jump.
             M::Bx => {
                 if branches_via_lr(&self.operands) {
-                    ControlFlow::Return
+                    if it_predicated {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    } else {
+                        ControlFlow::Return
+                    }
                 } else {
                     ControlFlow::IndirectJump
                 }
@@ -110,7 +116,11 @@ impl InstructionInfo for ThumbDecodedInstruction {
             // otherwise a plain instruction.
             M::Pop => {
                 if pops_pc(&self.operands) {
-                    ControlFlow::Return
+                    if it_predicated {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    } else {
+                        ControlFlow::Return
+                    }
                 } else {
                     ControlFlow::Fall
                 }
@@ -120,7 +130,11 @@ impl InstructionInfo for ThumbDecodedInstruction {
             // another return idiom. Same predicate as pop.
             M::Ldmia | M::Ldmdb => {
                 if pops_pc(&self.operands) {
-                    ControlFlow::Return
+                    if it_predicated {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    } else {
+                        ControlFlow::Return
+                    }
                 } else {
                     ControlFlow::Fall
                 }

@@ -51,7 +51,7 @@
 //!    - `Trap` → conservatively continue (most syscalls return).
 //! 4. A halfword that has already been classified is skipped.
 
-use crate::isa::armv7::sweep::{ThumbDecodedInstruction, ThumbDisassembleError};
+use crate::isa::armv7::sweep::{apply_it_state, ThumbDecodedInstruction, ThumbDisassembleError};
 use crate::isa::{ControlFlow, InstructionInfo};
 use std::collections::BTreeMap;
 
@@ -154,6 +154,11 @@ pub fn disassemble_recursive(
         .collect();
 
     while let Some(mut address) = worklist.pop() {
+        // A new entry point or branch target starts outside architected
+        // IT state. Branches into the middle of an IT block are not a
+        // valid static input to this model; gecko rejects such shapes
+        // before relying on the result.
+        let mut it_state = None;
         loop {
             if !in_range(address) || status.contains_key(&address) {
                 break;
@@ -161,9 +166,11 @@ pub fn disassemble_recursive(
 
             let offset = (address - base_address) as usize;
             match decode_one(bytes, offset, address) {
-                Ok(decoded) => {
+                Ok(mut decoded) => {
+                    apply_it_state(&mut decoded, &mut it_state);
                     let cf = decoded.control_flow();
                     let size = decoded.size_bytes();
+                    let it_predicated = decoded.it_condition.is_some();
                     status.insert(address, Status::Decoded(decoded));
 
                     let next = match cf {
@@ -206,7 +213,15 @@ pub fn disassemble_recursive(
                             }
                             Some(fallthrough)
                         }
-                        ControlFlow::Return | ControlFlow::IndirectJump => None,
+                        ControlFlow::Return => None,
+                        // An indirect jump inside an IT block has a
+                        // not-taken fallthrough even though there is no
+                        // dedicated conditional-indirect-jump variant.
+                        // Continue decoding it as an over-approximation;
+                        // consumers that cannot model indirect control
+                        // flow still reject the instruction itself.
+                        ControlFlow::IndirectJump if it_predicated => Some(address + size),
+                        ControlFlow::IndirectJump => None,
                         ControlFlow::ConditionalReturn { fallthrough } => Some(fallthrough),
                         ControlFlow::IndirectCall { fallthrough } => Some(fallthrough),
                         ControlFlow::Trap => Some(address + size),
@@ -407,6 +422,30 @@ mod tests {
         let dis = disassemble_recursive(0x1000, bytes, &[0x1001]);
         assert!(!dis.instructions.is_empty());
         assert_eq!(dis.instructions[0].address, 0x1000);
+    }
+
+    #[test]
+    fn conditional_return_inside_it_block_preserves_fallthrough_reachability() {
+        // This is the shape clang emits for small early-exit Thumb
+        // functions: `itt lt; bxlt lr; sublt ...; bx lr`. Without IT
+        // state the predicated return looks like an unconditional return
+        // and the continuation is incorrectly classified as data.
+        let bytes: &[u8] = &[
+            0xbc, 0xbf, // itt lt
+            0x70, 0x47, // bxlt lr
+            0x03, 0x38, // sublt r0, #3
+            0x70, 0x47, // bx lr
+        ];
+        let dis = disassemble_recursive(0x1000, bytes, &[0x1000]);
+        assert_eq!(dis.instructions.len(), 4);
+        assert!(dis.data_ranges.is_empty());
+        assert_eq!(dis.instructions[1].it_condition, Some(11));
+        assert!(matches!(
+            dis.instructions[1].control_flow(),
+            ControlFlow::ConditionalReturn {
+                fallthrough: 0x1004
+            }
+        ));
     }
 
     #[test]

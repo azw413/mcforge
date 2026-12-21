@@ -20,13 +20,12 @@
 //!   caller must trim data ranges before sweeping, or use
 //!   recursive descent.
 //!
-//! - **IT blocks**: the four instructions following an `IT`
-//!   are conditional. The sweep emits them as ordinary
-//!   instructions; the predicate remains implicit on the
-//!   `IT` row's operands. CFG-level handling of IT predicates
-//!   is deferred — for the bootstrap, IT-body instructions
-//!   appear as "conditional-but-encoded-as-unconditional"
-//!   and look like normal members of the enclosing block.
+//! - **IT blocks**: the instructions following an `IT` are
+//!   conditional even though their encodings look unconditional.
+//!   The sweep tracks the architected IT mask and annotates each
+//!   body instruction with [`ThumbDecodedInstruction::it_condition`].
+//!   Control-flow classification uses that annotation to preserve
+//!   not-taken fallthrough edges.
 
 use super::format_decode::decode_operands_from_format;
 use super::neon_table_generated::{match_thumb as match_neon_thumb, NeonOpcodeGenerated};
@@ -64,6 +63,99 @@ pub struct ThumbDecodedInstruction {
     /// The matched NEON-table row, if the primary table
     /// didn't match. Mutually exclusive with `row`.
     pub neon_row: Option<&'static NeonOpcodeGenerated>,
+    /// Architected condition applied because this instruction occupies
+    /// an IT-block body slot. `None` means either no surrounding IT
+    /// block or decoding without enough context to know. The condition
+    /// uses the ARM condition-code encoding (`0` is EQ, `1` is NE, and
+    /// so on). This is control-flow-relevant state rather than part of
+    /// the instruction word; recursive descent and contiguous sweep
+    /// populate it while following an `IT` instruction.
+    pub it_condition: Option<u8>,
+}
+
+/// State for the architected Thumb IT mask.
+///
+/// The low set bit of the encoded mask marks the end of the block:
+/// bit 3 means one body instruction, bit 2 two, bit 1 three, and bit 0
+/// four. Bits above that marker select then/else for body instructions
+/// after the first, relative to the low bit of the first condition:
+/// a matching bit selects the first condition and the opposite bit
+/// selects its inverse.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ItBlockState {
+    firstcond: u8,
+    mask: u8,
+    slot: u8,
+    len: u8,
+}
+
+impl ItBlockState {
+    pub(crate) fn from_word(word: u32) -> Option<Self> {
+        let halfword = word & 0xffff;
+        if halfword & 0xff00 != 0xbf00 {
+            return None;
+        }
+        let firstcond = ((halfword >> 4) & 0xf) as u8;
+        let mask = (halfword & 0xf) as u8;
+        let len = if mask & 1 != 0 {
+            4
+        } else if mask & 2 != 0 {
+            3
+        } else if mask & 4 != 0 {
+            2
+        } else if mask & 8 != 0 {
+            1
+        } else {
+            return None;
+        };
+        Some(Self {
+            firstcond,
+            mask,
+            slot: 0,
+            len,
+        })
+    }
+
+    /// Return the condition for the current body slot and advance.
+    pub(crate) fn take_condition(&mut self) -> u8 {
+        let condition = if self.slot == 0 {
+            self.firstcond
+        } else {
+            let bit = match self.slot {
+                1 => 3,
+                2 => 2,
+                _ => 1,
+            };
+            if (self.mask >> bit) & 1 == self.firstcond & 1 {
+                self.firstcond
+            } else {
+                self.firstcond ^ 1
+            }
+        };
+        self.slot += 1;
+        condition
+    }
+
+    pub(crate) fn complete(self) -> bool {
+        self.slot >= self.len
+    }
+}
+
+/// Apply the current IT state to one newly decoded instruction, then
+/// start a new state when that instruction is itself `IT`.
+pub(crate) fn apply_it_state(
+    decoded: &mut ThumbDecodedInstruction,
+    state: &mut Option<ItBlockState>,
+) {
+    if let Some(active) = state.as_mut() {
+        decoded.it_condition = Some(active.take_condition());
+        if active.complete() {
+            *state = None;
+        }
+    }
+    if decoded.mnemonic == ThumbMnemonicGenerated::It {
+        *state = ItBlockState::from_word(decoded.word);
+    }
 }
 
 impl ThumbDecodedInstruction {
@@ -269,6 +361,7 @@ fn decode_at(
         operands,
         row,
         neon_row,
+        it_condition: None,
     })
 }
 
@@ -281,8 +374,10 @@ pub fn disassemble_bytes(
 ) -> Result<Vec<ThumbDecodedInstruction>, ThumbDisassembleError> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
+    let mut it_state = None;
     while cursor < bytes.len() {
-        let insn = decode_at(base_address, bytes, cursor)?;
+        let mut insn = decode_at(base_address, bytes, cursor)?;
+        apply_it_state(&mut insn, &mut it_state);
         cursor += insn.size_bytes() as usize;
         out.push(insn);
     }
@@ -314,6 +409,47 @@ mod tests {
         // Total addresses span exactly the byte slice.
         let total: u64 = insns.iter().map(|i| i.size_bytes()).sum();
         assert_eq!(total, bytes.len() as u64);
+    }
+
+    #[test]
+    fn it_block_conditions_are_tracked_per_slot() {
+        // ite eq; moveq r0,#0; movne r0,#0. The IT encoding is
+        // 0xbf0c: firstcond EQ (0) and a mask selecting inverse NE (1)
+        // for the second body instruction.
+        let bytes: &[u8] = &[
+            0x0c, 0xbf, // ite eq
+            0x00, 0x20, // movs r0, #0 (executes as moveq)
+            0x00, 0x20, // movs r0, #0 (executes as movne)
+        ];
+        let insns = disassemble_bytes(0x1000, bytes).expect("sweep");
+        assert_eq!(insns.len(), 3);
+        assert_eq!(insns[0].mnemonic, ThumbMnemonicGenerated::It);
+        assert_eq!(insns[0].it_condition, None);
+        assert_eq!(insns[1].it_condition, Some(0));
+        assert_eq!(insns[2].it_condition, Some(1));
+    }
+
+    #[test]
+    fn bx_lr_inside_it_block_is_a_conditional_return() {
+        // itt lt; bxlt lr; sublt r0,#3; bx lr. Both IT body
+        // instructions use LT (condition 11). The predicated `bx lr`
+        // must not terminate recursive/CFG reachability.
+        let bytes: &[u8] = &[
+            0xbc, 0xbf, // itt lt
+            0x70, 0x47, // bxlt lr
+            0x03, 0x38, // sublt r0, #3
+            0x70, 0x47, // bx lr
+        ];
+        let insns = disassemble_bytes(0x1000, bytes).expect("sweep");
+        assert_eq!(insns[1].it_condition, Some(11));
+        assert!(matches!(
+            crate::isa::InstructionInfo::control_flow(&insns[1]),
+            crate::isa::ControlFlow::ConditionalReturn {
+                fallthrough: 0x1004
+            }
+        ));
+        assert_eq!(insns[2].it_condition, Some(11));
+        assert_eq!(insns[3].it_condition, None);
     }
 
     #[test]

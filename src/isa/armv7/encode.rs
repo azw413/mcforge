@@ -135,6 +135,18 @@ pub fn encode_with_format(
     width_bytes: usize,
 ) -> Result<u32, EncodeError> {
     let mut word = opcode_base;
+    // Seed variable bits preserved as OpaqueBits before packing structured
+    // operands. The sweep's row-tail preservation mask is deliberately
+    // conservative and can overlap bits owned by a structured operand (notably
+    // branch displacements, and the A32 b/bl link bit shares those row-tail
+    // bits). Opaque preservation is only a template: a structured operand that
+    // the rewriter has retargeted or edited must win over the original bits.
+    for operand in operands {
+        if let DecodedOperand::OpaqueBits { bits, mask } = operand {
+            word &= !*mask;
+            word |= *bits & *mask;
+        }
+    }
     let bytes = format.as_bytes();
     let mut i = 0;
     let mut operand_idx = 0usize;
@@ -267,10 +279,10 @@ pub fn encode_with_format(
     // variable that no format code captured).
     while operand_idx < operands.len() {
         match &operands[operand_idx] {
-            DecodedOperand::OpaqueBits { bits, mask } => {
-                word &= !*mask;
-                word |= *bits & *mask;
-            }
+            // Already seeded before structured packing; applying it again
+            // here would let stale source bits overwrite a retargeted
+            // structured operand. Treat it as consumed preservation metadata.
+            DecodedOperand::OpaqueBits { .. } => {}
             // `%a`/`%L` addressing modes surface a convenience
             // PcRelative alongside the OpaqueBits that actually
             // owns the encoded displacement. It is derived
@@ -1076,6 +1088,45 @@ mod tests {
         let (operands, _) = decode_operands_from_format(row.format, word_in, address, 4);
         let (word_out, _) = encode_with_row(row, &operands, address).unwrap();
         assert_eq!(word_out, word_in);
+    }
+
+    #[test]
+    fn relocated_bl_keeps_absolute_target_when_tail_opaque_bits_overlap() {
+        // Bytes from a real BL at 0x200b6 targeting 0x200ca. The sweep
+        // appends row-tail OpaqueBits whose mask overlaps the displacement
+        // fields. Re-encoding at a new address must let the structured
+        // BranchTarget win over that stale preservation payload.
+        let original_address = 0x200b6u64;
+        let copied_address = 0x30002u64;
+        let original_bytes = [0x00, 0xf0, 0x08, 0xf8];
+        let decoded = crate::isa::armv7::sweep::decode_one(original_address, &original_bytes)
+            .expect("decode BL");
+        let target = decoded
+            .operands
+            .iter()
+            .find_map(|operand| match operand {
+                DecodedOperand::BranchTarget(target) => Some(*target),
+                _ => None,
+            })
+            .expect("BL target");
+        assert_eq!(target, 0x200ca);
+        let (word_out, _) =
+            encode_with_row(decoded.row.unwrap(), &decoded.operands, copied_address)
+                .expect("encode relocated BL");
+        let hw1 = (word_out >> 16) as u16;
+        let hw2 = word_out as u16;
+        let copied_bytes = [hw1 as u8, (hw1 >> 8) as u8, hw2 as u8, (hw2 >> 8) as u8];
+        let copied = crate::isa::armv7::sweep::decode_one(copied_address, &copied_bytes)
+            .expect("decode copied BL");
+        let copied_target = copied
+            .operands
+            .iter()
+            .find_map(|operand| match operand {
+                DecodedOperand::BranchTarget(target) => Some(*target),
+                _ => None,
+            })
+            .expect("copied BL target");
+        assert_eq!(copied_target, target);
     }
 
     #[test]

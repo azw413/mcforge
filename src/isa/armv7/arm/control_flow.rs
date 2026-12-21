@@ -77,7 +77,7 @@ impl InstructionInfo for ArmDecodedInstruction {
             // ldm Rn!, {…, pc} — pop-shaped return idiom.
             // ldmfd is the "full-descending" pop variant
             // GCC uses for function epilogues.
-            M::Ldm | M::Ldmfd => {
+            M::Ldm | M::Ldmfd | M::Pop => {
                 if list_contains_pc(&self.operands) {
                     ControlFlow::Return
                 } else {
@@ -175,6 +175,15 @@ mod tests {
             ControlFlow::Call { fallthrough, .. } => assert_eq!(fallthrough, 4),
             other => panic!("expected Call, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn classifies_multi_register_pop_pc_as_return() {
+        // pop {r4, pc} → e8bd8010. Binutils uses the multi-register `pop`
+        // alias row rather than the generic ldmfd row for this common epilogue.
+        let bytes = [0x10, 0x80, 0xbd, 0xe8];
+        let insns = disassemble_bytes(0, &bytes).unwrap();
+        assert_eq!(insns[0].control_flow(), ControlFlow::Return);
     }
 
     #[test]

@@ -149,6 +149,7 @@ pub fn disassemble_recursive(
                             Some(fallthrough)
                         }
                         ControlFlow::Return | ControlFlow::IndirectJump => None,
+                        ControlFlow::ConditionalReturn { fallthrough } => Some(fallthrough),
                         ControlFlow::IndirectCall { fallthrough } => Some(fallthrough),
                         ControlFlow::Trap => Some(address + INSTRUCTION_BYTES as u64),
                     };
@@ -314,6 +315,28 @@ mod tests {
             dis.instructions.len() >= 3,
             "expected ≥3 instructions, got {}",
             dis.instructions.len()
+        );
+    }
+
+    #[test]
+    fn conditional_return_continues_on_not_taken_edge() {
+        // movlt r0, #0; bxlt lr; mov r1, #0; bx lr. Before ConditionalReturn
+        // existed, recursive descent stopped at bxlt and misclassified the
+        // not-taken continuation as data.
+        let bytes: &[u8] = &[
+            0x00, 0x00, 0xa0, 0xb3, // movlt r0, #0
+            0x1e, 0xff, 0x2f, 0xb1, // bxlt lr
+            0x00, 0x10, 0xa0, 0xe3, // mov r1, #0
+            0x1e, 0xff, 0x2f, 0xe1, // bx lr
+        ];
+        let dis = disassemble_recursive(0x1000, bytes, &[0x1000]);
+        assert_eq!(dis.instructions.len(), 4);
+        assert!(dis.data_ranges.is_empty());
+        assert_eq!(
+            dis.instructions[1].control_flow(),
+            ControlFlow::ConditionalReturn {
+                fallthrough: 0x1008
+            }
         );
     }
 

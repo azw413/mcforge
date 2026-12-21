@@ -69,7 +69,11 @@ impl InstructionInfo for ArmDecodedInstruction {
             },
             M::Bx => {
                 if branches_via_lr(&self.operands) {
-                    ControlFlow::Return
+                    if is_unconditional {
+                        ControlFlow::Return
+                    } else {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    }
                 } else {
                     ControlFlow::IndirectJump
                 }
@@ -79,7 +83,11 @@ impl InstructionInfo for ArmDecodedInstruction {
             // GCC uses for function epilogues.
             M::Ldm | M::Ldmfd | M::Pop => {
                 if list_contains_pc(&self.operands) {
-                    ControlFlow::Return
+                    if is_unconditional {
+                        ControlFlow::Return
+                    } else {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    }
                 } else {
                     ControlFlow::Fall
                 }
@@ -97,7 +105,11 @@ impl InstructionInfo for ArmDecodedInstruction {
             // mov pc, lr — classic ARM return.
             M::Mov => {
                 if first_register_is_pc(&self.operands) && branches_via_lr(&self.operands) {
-                    ControlFlow::Return
+                    if is_unconditional {
+                        ControlFlow::Return
+                    } else {
+                        ControlFlow::ConditionalReturn { fallthrough }
+                    }
                 } else if first_register_is_pc(&self.operands) {
                     ControlFlow::IndirectJump
                 } else {
@@ -164,6 +176,17 @@ mod tests {
         let bytes = [0x1e, 0xff, 0x2f, 0xe1];
         let insns = disassemble_bytes(0, &bytes).unwrap();
         assert_eq!(insns[0].control_flow(), ControlFlow::Return);
+    }
+
+    #[test]
+    fn classifies_conditional_bx_lr_as_conditional_return() {
+        // bxlt lr → b12fff1e.
+        let bytes = [0x1e, 0xff, 0x2f, 0xb1];
+        let insns = disassemble_bytes(0x100, &bytes).unwrap();
+        assert_eq!(
+            insns[0].control_flow(),
+            ControlFlow::ConditionalReturn { fallthrough: 0x104 }
+        );
     }
 
     #[test]

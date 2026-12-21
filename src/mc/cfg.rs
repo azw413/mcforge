@@ -311,6 +311,14 @@ fn attach_successors(blocks: &mut [BasicBlock], block_at_address: &HashMap<u64, 
             ControlFlow::Return => {
                 // No successors — destination is in the link register.
             }
+            ControlFlow::ConditionalReturn { fallthrough } => {
+                // The taken return edge leaves the analyzed function. Only the
+                // not-taken edge remains visible intraprocedurally.
+                block.successors.push(Edge {
+                    kind: EdgeKind::Fallthrough,
+                    target: resolve(fallthrough, block_at_address),
+                });
+            }
             ControlFlow::IndirectJump => {
                 block.successors.push(Edge {
                     kind: EdgeKind::Jump,

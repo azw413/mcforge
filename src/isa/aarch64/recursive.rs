@@ -23,7 +23,8 @@
 //!      continue at `fallthrough`.
 //!    - `Call { target, fallthrough }` → enqueue `target`, continue at
 //!      `fallthrough` (calls return).
-//!    - `Return` / `IndirectJump` → stop.
+//!    - `Return` / `IndirectJump` → stop; `ConditionalReturn` continues
+//!      on its not-taken fallthrough edge.
 //!    - `IndirectCall { fallthrough }` → continue at `fallthrough`.
 //!    - `Trap` → conservatively continue (most syscalls return).
 //! 4. A word that has already been classified is skipped.
@@ -171,6 +172,7 @@ pub fn disassemble_recursive(base_address: u64, bytes: &[u8], entry_points: &[u6
                             Some(fallthrough)
                         }
                         ControlFlow::Return | ControlFlow::IndirectJump => None,
+                        ControlFlow::ConditionalReturn { fallthrough } => Some(fallthrough),
                         ControlFlow::IndirectCall { fallthrough } => Some(fallthrough),
                         // Most traps return; cheap to be conservative.
                         ControlFlow::Trap => Some(address + INSTRUCTION_BYTES as u64),

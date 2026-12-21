@@ -48,6 +48,14 @@ pub enum ControlFlow {
     /// or stack), so it is not statically known.
     Return,
 
+    /// Predicated function return. When the predicate is false, execution
+    /// continues at `fallthrough`; when true, control leaves the function
+    /// through a runtime-derived destination just like [`ControlFlow::Return`].
+    ConditionalReturn {
+        /// Next instruction when the return predicate is false.
+        fallthrough: u64,
+    },
+
     /// Unconditional branch through a register. The destination is not
     /// statically known.
     IndirectJump,
@@ -79,6 +87,7 @@ impl ControlFlow {
         match self {
             ControlFlow::Fall
             | ControlFlow::ConditionalJump { .. }
+            | ControlFlow::ConditionalReturn { .. }
             | ControlFlow::Call { .. }
             | ControlFlow::IndirectCall { .. }
             | ControlFlow::Trap => true,

@@ -438,13 +438,15 @@ pub fn decode_operands_from_format(
                 });
             }
             b'b' if bitfield.is_empty() && width_bytes == 2 => {
-                // 16-bit %b: CZB (CBZ/CBNZ) target. Preserve
-                // via OpaqueBits.
-                const B16_MASK: u32 = 0x02F8;
-                operands.push(DecodedOperand::OpaqueBits {
-                    bits: word & B16_MASK,
-                    mask: B16_MASK,
-                });
+                // 16-bit %b: CZB (CBZ/CBNZ) forward branch
+                // target. The six immediate halfwords are split
+                // across bit 9 (imm[5]) and bits 7..3
+                // (imm[4:0]); bit 8 is part of the fixed opcode.
+                let imm6 = (((word >> 9) & 0x1) << 5) | ((word >> 3) & 0x1f);
+                let target = (address as i64)
+                    .wrapping_add(4)
+                    .wrapping_add((imm6 * 2) as i64) as u64;
+                operands.push(DecodedOperand::BranchTarget(target));
             }
             b'm' | b'n' if width_bytes == 4 => {
                 // 32-bit register mask: preserve low 16 bits

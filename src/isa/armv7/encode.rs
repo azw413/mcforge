@@ -525,6 +525,31 @@ fn pack_operand(
             pack_b_cond_wide_target(word, target, address, slot)?;
             Ok(true)
         }
+        b'b' if bitfield.is_empty() && width_bytes == 2 => {
+            // 16-bit CBZ/CBNZ: unsigned forward branch with the
+            // six immediate halfwords split across bit 9 (imm[5])
+            // and bits 7..3 (imm[4:0]).
+            let target = expect_branch_target(operand, slot, "b")?;
+            let displacement = (target as i64).wrapping_sub(address as i64).wrapping_sub(4);
+            if displacement < 0 || displacement % 2 != 0 {
+                return Err(EncodeError::BranchOutOfRange {
+                    slot,
+                    displacement,
+                    bits: 6,
+                });
+            }
+            let halfwords = (displacement / 2) as u32;
+            if halfwords >= 64 {
+                return Err(EncodeError::BranchOutOfRange {
+                    slot,
+                    displacement,
+                    bits: 6,
+                });
+            }
+            place_field(word, 9, 9, (halfwords >> 5) & 0x1);
+            place_field(word, 3, 7, halfwords & 0x1f);
+            Ok(true)
+        }
         b'b' if !bitfield.is_empty() && width_bytes == 2 => {
             // CZB 6-bit unsigned forward branch.
             let (lo, hi) = unwrap_bitfield(bitfield, slot, "b")?;
@@ -749,7 +774,7 @@ fn pack_operand(
 fn applies_already(code: u8, bitfield: &str, width_bytes: usize) -> bool {
     match code {
         b'a' => !bitfield.is_empty(),
-        b'b' => width_bytes == 4 || !bitfield.is_empty(),
+        b'b' => width_bytes == 4 || width_bytes == 2 || !bitfield.is_empty(),
         b'B' => !bitfield.is_empty() || width_bytes == 4,
         b'D' | b'S' => !bitfield.is_empty() || width_bytes == 2,
         b'H' => !bitfield.is_empty(),
@@ -1424,6 +1449,54 @@ mod tests {
             matches!(err, EncodeError::ArityMismatch { .. }),
             "got: {err:?}"
         );
+    }
+
+    #[test]
+    fn cbz_round_trips_and_retargets_split_immediate() {
+        // cbz r0, +8 at 0x20118 is encoded as 0xb120. Its
+        // forward displacement is split across bit 9 and bits
+        // 7..3 rather than forming one contiguous field.
+        let address = 0x20118u64;
+        let word_in = 0xb120u32;
+        let row = match_generated(word_in, ThumbWidth::Halfword).unwrap();
+        let (operands, unhandled) = decode_operands_from_format(row.format, word_in, address, 2);
+        assert!(unhandled.is_empty(), "unhandled slots: {unhandled:?}");
+        assert_eq!(operands.len(), 2);
+        assert!(matches!(operands[1], DecodedOperand::BranchTarget(0x20124)));
+
+        let (word_out, width) = encode_with_row(row, &operands, address).unwrap();
+        assert_eq!(width, ThumbWidth::Halfword);
+        assert_eq!(word_out, word_in);
+
+        // Retargeting by two more halfwords updates only the split
+        // immediate field and preserves the fixed opcode bits.
+        let retargeted = vec![operands[0].clone(), DecodedOperand::BranchTarget(0x20128)];
+        let (word_out, _) = encode_with_row(row, &retargeted, address).unwrap();
+        assert_eq!(word_out, 0xb130);
+    }
+
+    #[test]
+    fn cbz_rejects_backward_and_out_of_range_targets() {
+        let address = 0x20118u64;
+        let row = match_generated(0xb120, ThumbWidth::Halfword).unwrap();
+        let operands = vec![
+            DecodedOperand::Register(Register {
+                class: RegisterClass::R,
+                index: 0,
+            }),
+            DecodedOperand::BranchTarget(address),
+        ];
+        let err = encode_with_row(row, &operands, address).unwrap_err();
+        assert!(matches!(err, EncodeError::BranchOutOfRange { .. }));
+
+        let operands = vec![
+            operands[0].clone(),
+            // Maximum encodable forward displacement is 126 bytes
+            // after the PC+4 base; 128 bytes is out of range.
+            DecodedOperand::BranchTarget(address + 4 + 128),
+        ];
+        let err = encode_with_row(row, &operands, address).unwrap_err();
+        assert!(matches!(err, EncodeError::BranchOutOfRange { .. }));
     }
 
     #[test]

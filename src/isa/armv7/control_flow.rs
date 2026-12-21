@@ -230,6 +230,23 @@ mod tests {
     }
 
     #[test]
+    fn classifies_cbz_as_conditional_jump() {
+        // cbz r0, +8 (20 b1) at address 0x20118.
+        let bytes = [0x20, 0xb1];
+        let insns = disassemble_bytes(0x20118, &bytes).unwrap();
+        match insns[0].control_flow() {
+            ControlFlow::ConditionalJump {
+                target,
+                fallthrough,
+            } => {
+                assert_eq!(target, 0x20124);
+                assert_eq!(fallthrough, 0x2011a);
+            }
+            other => panic!("expected ConditionalJump, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn classifies_bl_as_call() {
         // bl _start (ff f7 fe ff) at 0x14.
         let bytes = [0xff, 0xf7, 0xfe, 0xff];

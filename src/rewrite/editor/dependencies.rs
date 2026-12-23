@@ -280,29 +280,23 @@ impl BinaryState {
             return Ok(existing_segment_bytes);
         };
 
+        let dynamic_entry_size = if container.is_64() { 16 } else { 8 };
         if override_bytes.len() <= original_size {
-            // Fits in place. Pad with DT_NULL entries (16-byte
-            // each) up to the original section size so the
-            // writer's in-place override path emits the right
-            // number of bytes.
+            // Fits in place. Pad with DT_NULL entries up to the original
+            // section size so the writer's in-place override path emits the
+            // right number of bytes. Elf64_Dyn is 16 bytes; Elf32_Dyn is 8.
             if override_bytes.len() < original_size {
                 let mut padded = override_bytes.clone();
                 let needed_padding = original_size - padded.len();
-                // Each DT_NULL is 16 zero bytes; partial padding
-                // would be malformed, but original_size and
-                // override length are both multiples of 16 by
-                // construction.
-                debug_assert!(needed_padding.is_multiple_of(16));
+                debug_assert!(needed_padding.is_multiple_of(dynamic_entry_size));
                 padded.extend(std::iter::repeat_n(0u8, needed_padding));
                 overrides.insert(dynamic_index, padded);
             }
             return Ok(existing_segment_bytes);
         }
 
-        // Override grew past original size → relocate. Add
-        // headroom DT_NULL slots so subsequent calls can re-grow
-        // without another relocation. 32 spare slots × 16 bytes
-        // = 512 extra bytes; small relative to page alignment.
+        // Override grew past original size → relocate. Add headroom DT_NULL
+        // slots so subsequent calls can re-grow without another relocation.
         const HEADROOM_NULL_SLOTS: usize = 32;
         let entries = dx::parse_dynamic(&override_bytes, container.is_64())?;
         // Strip trailing nulls and re-append exactly one
@@ -321,9 +315,13 @@ impl BinaryState {
         let relocated_bytes = dx::encode_dynamic(&grown, container.is_64());
 
         let mut segment_bytes = existing_segment_bytes;
-        // .dynamic entries are 8-byte aligned (Elf64_Dyn = 8B
-        // tag + 8B value); align to 8 in the segment.
-        let new_dynamic_vaddr = pack(&mut segment_bytes, segment_vaddr, &relocated_bytes, 8);
+        let dynamic_align = if container.is_64() { 8 } else { 4 };
+        let new_dynamic_vaddr = pack(
+            &mut segment_bytes,
+            segment_vaddr,
+            &relocated_bytes,
+            dynamic_align,
+        );
         let new_dynamic_filesz = relocated_bytes.len() as u64;
 
         // Patch PT_DYNAMIC's p_vaddr/p_memsz/p_filesz/p_offset.
@@ -468,6 +466,44 @@ mod tests {
             pe_image: None,
             dwarf: None,
         }
+    }
+
+    #[test]
+    fn finalize_dynamic_pads_elf32_nulls_with_eight_byte_entries() {
+        let mut container = x86_64_dynamic_container();
+        container.architecture = Architecture::Arm;
+        let entries = vec![
+            DynamicEntry {
+                tag: DT_NULL as u64,
+                value: 0,
+            };
+            4
+        ];
+        let bytes = encode_dynamic(&entries, false);
+        container.sections[0].bytes = bytes;
+        container.sections[0].size = 32;
+        container.sections[0].align = 4;
+        container.elf_image.as_mut().unwrap().dynamic = entries.clone();
+
+        let mut image = container.elf_image.clone().unwrap();
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert(0, encode_dynamic(&entries[..1], false));
+        let segment = BinaryState::finalize_dynamic_size_or_relocate(
+            0x9000,
+            Vec::new(),
+            &mut image,
+            &container,
+            &mut overrides,
+        )
+        .expect("ELF32 dynamic padding");
+        assert!(segment.is_empty());
+        let padded = overrides.get(&0).expect("padded override");
+        assert_eq!(padded.len(), 32);
+        assert!(padded
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .all(|entry| entry == &[0; 8]));
     }
 
     #[test]

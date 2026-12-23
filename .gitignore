@@ -9,4 +9,8 @@ tests/macho_runtime/fixtures/lib_demo/host_dlopen
 tests/macho_runtime/fixtures/lib_demo/host_dlopen.dSYM/
 tests/macho_runtime/fixtures/lib_demo/libdep.dylib
 tests/macho_runtime/fixtures/lib_demo/libdep.dylib.dSYM/
+tests/arm_elf32_runtime/fixtures/hello
+tests/arm_elf32_runtime/fixtures/initialiser-host
+tests/arm_elf32_runtime/fixtures/libinitialiser-*.so
+tests/arm_elf32_runtime/scratch/
 .claude/

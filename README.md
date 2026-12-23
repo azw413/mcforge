@@ -101,6 +101,9 @@ All through the `BinaryEditor` API:
     `__init_offsets` slot) and chain on to the original constructor, so it
     still runs.
   - `Append` (ELF) adds a new slot.
+  - AArch64 ELF uses `.rela.dyn`; ARMv7 ELF32 accepts ARM and Thumb bodies,
+    rebuilds `.rel.dyn` with 4-byte constructor slots, and preserves Thumb
+    mode when chaining through the original constructor.
 - **`add_library_dependency`** / **`remove_library_dependency`**: add or
   drop a `DT_NEEDED` entry (ELF) or an `LC_LOAD_DYLIB` command (Mach-O).
   When the ELF `.dynamic` section has no spare slots, it is moved into the

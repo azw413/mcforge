@@ -80,8 +80,8 @@ use pe_x86::*;
 pub use pe_x86::{RelocateOptions, X86LiftedTextSection};
 pub use placement::ScatterPlacement;
 
-// The instruction type of the AArch64-only paths (`add_initialiser`, whose
-// wrapper is built from AArch64 templates).
+// The instruction type used by the AArch64-specific Mach-O and ELF64
+// initialiser paths after the generic public API dispatches on ISA.
 type A64Instruction = RewriteInstruction<Aarch64Isa>;
 /// High-level editor for an ELF, Mach-O or PE binary.
 ///
@@ -150,14 +150,14 @@ pub struct BinaryState {
     appended_writable: Option<WritableState>,
     /// Whole-section byte overrides queued by editor methods
     /// (e.g. [`Self::add_initialiser`] queues a rewritten
-    /// `.rela.dyn`). Applied at commit time on the
+    /// `.init_array`, `.rela.dyn`, or `.rel.dyn`). Applied at commit time on the
     /// appended-segment writer path. Keyed by section index;
     /// later entries supersede earlier ones for the same
     /// section.
     section_overrides: Vec<(usize, Vec<u8>)>,
     /// New `.init_array` slots that should land in the appended
-    /// segment with matching new `R_AARCH64_RELATIVE` entries
-    /// in a rebuilt `.rela.dyn`. Populated by
+    /// segment with matching new relative entries in a rebuilt
+    /// `.rela.dyn` (ELF64) or `.rel.dyn` (ELF32 ARMv7). Populated by
     /// [`Self::add_initialiser`] with
     /// [`InitialiserPosition::Append`]. Resolved at commit
     /// time alongside (or instead of) the dynsym-export rebuild.

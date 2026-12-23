@@ -137,6 +137,20 @@ pub enum EditError {
     /// reloc. Synthesising `.rela.dyn` from scratch is future
     /// work.
     NoExistingRelaDyn,
+    /// `add_initialiser` couldn't find the matching `R_ARM_RELATIVE`
+    /// entry in `.rel.dyn` for the ELF32 `.init_array` slot it wants
+    /// to hijack.
+    NoMatchingRelDynEntry {
+        /// Address of the `.init_array` slot.
+        init_array_vaddr: u64,
+    },
+    /// `add_initialiser(Append)` requires an ELF32 input to have a
+    /// `.rel.dyn` section to extend with the new relative relocation.
+    NoExistingRelDyn,
+    /// Constructor injection is not implemented for this binary format.
+    InitialiserUnsupportedFormat(crate::container::BinaryFormat),
+    /// Constructor metadata has an invalid size or inconsistent counts.
+    MalformedInitialiserSection(&'static str),
     /// The caller set [`BinaryState::prohibit_new_segments`]
     /// (typically because they're targeting iOS / App Store,
     /// which rejects dylibs / executables with multiple R-X
@@ -446,9 +460,9 @@ impl std::fmt::Display for EditError {
             ),
             Self::NoExistingInitArray => write!(
                 f,
-                "add_initialiser requires the input to have a non-empty \
-                 .init_array; synthesising .init_array from scratch is \
-                 not yet supported",
+                "add_initialiser(First/Last) requires the input to have a \
+                 non-empty .init_array; use InitialiserPosition::Append to \
+                 synthesise or extend one",
             ),
             Self::NoMatchingRelaDynEntry { init_array_vaddr } => write!(
                 f,
@@ -461,6 +475,24 @@ impl std::fmt::Display for EditError {
                  .rela.dyn section; synthesising .rela.dyn from scratch \
                  is not yet supported",
             ),
+            Self::NoMatchingRelDynEntry { init_array_vaddr } => write!(
+                f,
+                "add_initialiser: no R_ARM_RELATIVE entry in .rel.dyn \
+                 targets the .init_array slot at vaddr 0x{init_array_vaddr:x}",
+            ),
+            Self::NoExistingRelDyn => write!(
+                f,
+                "add_initialiser(Append) requires the ELF32 input to have \
+                 a .rel.dyn section; synthesising .rel.dyn from scratch \
+                 is not yet supported",
+            ),
+            Self::InitialiserUnsupportedFormat(format) => write!(
+                f,
+                "add_initialiser does not support {format:?} inputs"
+            ),
+            Self::MalformedInitialiserSection(reason) => {
+                write!(f, "malformed initialiser metadata: {reason}")
+            }
             Self::WouldCreateNewSegment { reason } => write!(
                 f,
                 "operation would create a new segment but \

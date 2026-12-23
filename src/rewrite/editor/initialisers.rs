@@ -28,13 +28,14 @@ pub enum InitialiserPosition {
     /// initialiser without disturbing any existing ctor's
     /// behaviour.
     ///
-    /// The new `.init_array` (originals plus one new slot) and the
-    /// extended `.rela.dyn` (originals plus one new `R_AARCH64_RELATIVE`)
-    /// are emitted in the appended segment, and `.dynamic` is patched to
-    /// point at them via DT_INIT_ARRAY / DT_INIT_ARRAYSZ / DT_RELA /
-    /// DT_RELASZ / DT_RELACOUNT. When the input's `.dynamic` lacks spare
-    /// trailing DT_NULL entries for new tags, commit relocates `.dynamic`
-    /// into the appended segment and retargets PT_DYNAMIC.
+    /// The new `.init_array` (originals plus one new slot) and extended
+    /// relocation table are emitted in the appended segment. ELF64 uses
+    /// `.rela.dyn` / `R_AARCH64_RELATIVE` and DT_RELA / DT_RELASZ /
+    /// DT_RELACOUNT; ELF32 ARMv7 uses `.rel.dyn` / `R_ARM_RELATIVE` and
+    /// DT_REL / DT_RELSZ / DT_RELCOUNT. DT_INIT_ARRAY / DT_INIT_ARRAYSZ
+    /// are updated in both formats. When `.dynamic` lacks spare trailing
+    /// DT_NULL entries for new tags, commit relocates it and retargets
+    /// PT_DYNAMIC.
     ///
     /// No chain-back: the user `body` is registered as a ctor in
     /// its own right and runs after all original ctors complete.
@@ -48,19 +49,21 @@ impl BinaryState {
     /// **How it works.** ELF shared objects expose a list of
     /// constructor function pointers via the `.init_array`
     /// section, which the dynamic linker walks during `dlopen` /
-    /// initial process startup. Each slot is an 8-byte pointer
-    /// fixed up at load time by an `R_AARCH64_RELATIVE` entry in
-    /// `.rela.dyn`. `add_initialiser` redirects one such slot
-    /// (the first or last, per `position`) to a
-    /// freshly-appended wrapper that:
+    /// initial process startup. ELF64 slots are 8-byte pointers fixed up by
+    /// `R_AARCH64_RELATIVE` entries in `.rela.dyn`; ELF32 ARMv7 slots are
+    /// 4-byte implicit addends fixed up by `R_ARM_RELATIVE` entries in
+    /// `.rel.dyn`. `add_initialiser` redirects one slot (the first or last,
+    /// per `position`) to a freshly-appended wrapper that:
     ///
-    /// 1. saves the loader-supplied `(argc, argv, envp)`
-    ///    arguments (`x0`/`x1`/`x2`) on the stack;
+    /// 1. saves the loader-supplied argument registers (`x0`–`x2` on
+    ///    AArch64, `r0`–`r2` on ARMv7) and its return address;
     /// 2. calls the user-supplied `body` as a regular function;
-    /// 3. restores `(argc, argv, envp)`;
-    /// 4. tail-calls the *original* constructor that the slot
-    ///    pointed to (so existing init code still runs);
+    /// 3. restores the argument registers;
+    /// 4. calls the *original* constructor so existing init code still runs;
     /// 5. returns to the loader.
+    ///
+    /// ARMv7 wrappers use same-mode BL or interworking BLX as required by
+    /// the original constructor's Thumb bit.
     ///
     /// The chain order within the hijacked slot is therefore
     /// "user code first, original ctor second" — RunBefore
@@ -71,12 +74,11 @@ impl BinaryState {
     /// final ctor only (CRT helpers and earlier user ctors run
     /// untouched, before the wrapper).
     ///
-    /// `body` is a complete AArch64 function: it must include
-    /// its own prologue, epilogue, and `ret`. The wrapper calls
-    /// it with `bl`, so the body is treated as a leaf-style
-    /// callee that may freely use any caller-saved registers.
-    /// `x0`/`x1`/`x2` reaching the body carry the loader's
-    /// `(argc, argv, envp)`; the body may ignore them.
+    /// `body` is a complete function in the container's instruction set
+    /// (AArch64, ARM, or Thumb): it must include its own prologue, epilogue,
+    /// and return. The wrapper calls it with BL, so the body may freely use
+    /// caller-saved registers but must obey the platform callee-saved rules.
+    /// The loader's argument registers reach the body unchanged.
     ///
     /// ## Limits for `First` / `Last`
     ///
@@ -89,23 +91,50 @@ impl BinaryState {
     ///   slot twice, which works but produces a chain (each
     ///   call's wrapper tail-calls the previous wrapper) — for
     ///   most use cases, prefer one call per position.
-    /// - The slot must be relocated by an `R_AARCH64_RELATIVE`
-    ///   entry in `.rela.dyn`. Other relocation kinds (e.g.
-    ///   IRELATIVE for ifuncs) return
-    ///   [`EditError::NoMatchingRelaDynEntry`].
+    /// - The slot must be relocated by an `R_AARCH64_RELATIVE` entry in
+    ///   `.rela.dyn` (ELF64) or an `R_ARM_RELATIVE` entry in `.rel.dyn`
+    ///   (ELF32 ARMv7). Other relocation kinds return
+    ///   [`EditError::NoMatchingRelaDynEntry`] or
+    ///   [`EditError::NoMatchingRelDynEntry`].
     ///
     /// ## Returns
     ///
     /// The [`SymbolId`] of the user `body` function (not the
     /// wrapper). Callers can pass it to other editor methods if
     /// they want to call the same code from elsewhere.
-    pub fn add_initialiser(
+    pub fn add_initialiser<I: RewriteBackend>(
+        &mut self,
+        name: &str,
+        body: Vec<RewriteInstruction<I>>,
+        position: InitialiserPosition,
+    ) -> Result<SymbolId, EditError> {
+        use std::any::{Any, TypeId};
+
+        self.check_isa::<I>("add_initialiser")?;
+        if TypeId::of::<I>() == TypeId::of::<Aarch64Isa>() {
+            let body: Box<dyn Any> = Box::new(body);
+            let body = *body
+                .downcast::<Vec<A64Instruction>>()
+                .expect("AArch64 TypeId matches the body instruction type");
+            return self.add_initialiser_aarch64(name, body, position);
+        }
+        if TypeId::of::<I>() == TypeId::of::<ArmIsa>()
+            || TypeId::of::<I>() == TypeId::of::<ThumbIsa>()
+        {
+            return self.add_initialiser_armv7(name, body, position);
+        }
+        Err(EditError::UnsupportedInstructionSet {
+            operation: "add_initialiser",
+            instruction_set: std::any::type_name::<I>(),
+        })
+    }
+
+    fn add_initialiser_aarch64(
         &mut self,
         name: &str,
         body: Vec<A64Instruction>,
         position: InitialiserPosition,
     ) -> Result<SymbolId, EditError> {
-        self.check_isa::<Aarch64Isa>("add_initialiser")?;
         if body.is_empty() {
             return Err(EditError::EmptyFunction(name.to_string()));
         }
@@ -301,6 +330,154 @@ impl BinaryState {
         Ok(user_body_id)
     }
 
+    /// ELF32 ARMv7 implementation. REL relocations store their addend in
+    /// the `.init_array` slot itself, so hijacking updates the slot rather
+    /// than the relocation entry. Function pointers carry Thumb mode in bit
+    /// zero; direct branch targets always use the real (bit-clear) address.
+    fn add_initialiser_armv7<I: RewriteBackend>(
+        &mut self,
+        name: &str,
+        body: Vec<RewriteInstruction<I>>,
+        position: InitialiserPosition,
+    ) -> Result<SymbolId, EditError> {
+        use std::any::TypeId;
+
+        let wrapper_is_thumb = TypeId::of::<I>() == TypeId::of::<ThumbIsa>();
+        if body.is_empty() {
+            return Err(EditError::EmptyFunction(name.to_string()));
+        }
+        if !matches!(
+            self.container.kind,
+            crate::container::ContainerKind::SharedObject
+                | crate::container::ContainerKind::Executable,
+        ) {
+            return Err(EditError::AppendUnsupportedKind(self.container.kind));
+        }
+        if self.container.format != crate::container::BinaryFormat::Elf {
+            return Err(EditError::InitialiserUnsupportedFormat(
+                self.container.format,
+            ));
+        }
+
+        if matches!(position, InitialiserPosition::Append) {
+            let rel_dyn_idx = self
+                .container
+                .sections
+                .iter()
+                .position(|section| section.name == ".rel.dyn")
+                .ok_or(EditError::NoExistingRelDyn)?;
+            validate_elf32_rel_dyn(&self.container, rel_dyn_idx)?;
+            let body_name = format!("{name}__body");
+            let user_body_id = self.add_function(&body_name, body)?;
+            let body_vaddr = self.container.symbol(user_body_id).address & !1u64;
+            let encoded_body = body_vaddr | u64::from(wrapper_is_thumb);
+            self.pending_appended_init_slots.push(encoded_body);
+            return Ok(user_body_id);
+        }
+
+        let init_array_idx = self
+            .container
+            .sections
+            .iter()
+            .position(|section| section.name == ".init_array")
+            .ok_or(EditError::NoExistingInitArray)?;
+        let init_array_bytes = self.effective_section_bytes(init_array_idx).to_vec();
+        if init_array_bytes.len() < 4 {
+            return Err(EditError::NoExistingInitArray);
+        }
+        if !init_array_bytes.len().is_multiple_of(4) {
+            return Err(EditError::MalformedInitialiserSection(
+                ".init_array length is not a multiple of four",
+            ));
+        }
+        let slot_count = init_array_bytes.len() / 4;
+        let slot_index = match position {
+            InitialiserPosition::First => 0,
+            InitialiserPosition::Last => slot_count - 1,
+            InitialiserPosition::Append => unreachable!("handled above"),
+        };
+        let slot_offset = slot_index * 4;
+        let slot_vaddr = self.container.sections[init_array_idx].address + slot_offset as u64;
+        let original_ctor_encoded = u32::from_le_bytes(
+            init_array_bytes[slot_offset..slot_offset + 4]
+                .try_into()
+                .expect("four-byte initialiser slot"),
+        ) as u64;
+        let original_ctor_vaddr = original_ctor_encoded & !1u64;
+
+        // As on AArch64, require a defined function symbol for the original
+        // target. Compare real addresses so a repeated hijack of an appended
+        // Thumb wrapper (whose neutral symbol keeps the real, even VA) works.
+        if !self.container.symbols.iter().any(|symbol| {
+            symbol.kind == SymbolKind::Function
+                && !symbol.is_undefined
+                && symbol.address & !1u64 == original_ctor_vaddr
+        }) {
+            return Err(EditError::SymbolNotFound(format!(
+                "<original ctor at encoded vaddr 0x{original_ctor_encoded:x}>"
+            )));
+        }
+
+        let rel_dyn_idx = self
+            .container
+            .sections
+            .iter()
+            .position(|section| section.name == ".rel.dyn")
+            .ok_or(EditError::NoMatchingRelDynEntry {
+                init_array_vaddr: slot_vaddr,
+            })?;
+        validate_elf32_rel_dyn(&self.container, rel_dyn_idx)?;
+        let rel_dyn_bytes = self.effective_section_bytes(rel_dyn_idx);
+        const REL_ENTRY_SIZE: usize = 8;
+        const R_ARM_RELATIVE: u32 = 23;
+        if !rel_dyn_bytes.len().is_multiple_of(REL_ENTRY_SIZE) {
+            return Err(EditError::MalformedInitialiserSection(
+                ".rel.dyn length is not a multiple of eight",
+            ));
+        }
+        let mut found = false;
+        for entry in rel_dyn_bytes.as_chunks::<REL_ENTRY_SIZE>().0 {
+            let r_offset = u32::from_le_bytes(entry[0..4].try_into().unwrap()) as u64;
+            let r_info = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+            let r_type = r_info & 0xff;
+            let r_sym = r_info >> 8;
+            if r_offset == slot_vaddr && r_type == R_ARM_RELATIVE && r_sym == 0 {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(EditError::NoMatchingRelDynEntry {
+                init_array_vaddr: slot_vaddr,
+            });
+        }
+
+        let body_name = format!("{name}__body");
+        let user_body_id = self.add_function(&body_name, body)?;
+        let user_body_vaddr = self.container.symbol(user_body_id).address & !1u64;
+        let wrapper = armv7_initialiser_wrapper::<I>(
+            user_body_vaddr,
+            original_ctor_encoded,
+            wrapper_is_thumb,
+        );
+        let wrapper_name = format!("{name}__wrapper");
+        let wrapper_id = self.add_function_from_plan(&wrapper_name, wrapper)?;
+        let wrapper_vaddr = self.container.symbol(wrapper_id).address & !1u64;
+        let encoded_wrapper = wrapper_vaddr | u64::from(wrapper_is_thumb);
+        let encoded_wrapper = u32::try_from(encoded_wrapper).map_err(|_| {
+            EditError::MalformedInitialiserSection(
+                "an ELF32 wrapper address does not fit in four bytes",
+            )
+        })?;
+
+        let mut new_init_array = init_array_bytes;
+        new_init_array[slot_offset..slot_offset + 4]
+            .copy_from_slice(&encoded_wrapper.to_le_bytes());
+        self.section_overrides
+            .push((init_array_idx, new_init_array));
+        Ok(user_body_id)
+    }
+
     /// Mach-O implementation of [`Self::add_initialiser`].
     /// Hijacks the existing `__init_offsets` slot (which
     /// modern macOS toolchains emit by default in lieu of
@@ -456,6 +633,17 @@ impl BinaryState {
     ) -> Result<Vec<u8>, EditError> {
         use crate::container::dynsym_extension as dx;
         use object::elf::*;
+
+        if container.architecture == Architecture::Arm {
+            return Self::extend_segment_for_appended_init_slots_elf32(
+                segment_vaddr,
+                existing_segment_bytes,
+                pending_slots,
+                image,
+                container,
+                overrides,
+            );
+        }
 
         // .rela.dyn must exist (Stage-B limit).
         let rela_dyn_idx = container
@@ -663,6 +851,359 @@ impl BinaryState {
         overrides.remove(&rela_dyn_idx);
 
         Ok(segment_bytes)
+    }
+
+    /// ELF32 counterpart to the ELF64 append builder. `.init_array` slots
+    /// are four-byte implicit REL addends and `.rel.dyn` entries are eight-byte
+    /// `Elf32_Rel` records. New slot bytes therefore contain the encoded body
+    /// address (including the Thumb bit), not zero.
+    fn extend_segment_for_appended_init_slots_elf32(
+        segment_vaddr: u64,
+        existing_segment_bytes: Vec<u8>,
+        pending_slots: &[u64],
+        image: &crate::container::ElfImage,
+        container: &Container,
+        overrides: &mut std::collections::HashMap<usize, Vec<u8>>,
+    ) -> Result<Vec<u8>, EditError> {
+        use crate::container::dynsym_extension as dx;
+        use object::elf::*;
+
+        const REL_ENTRY_SIZE: usize = 8;
+        const R_ARM_RELATIVE: u32 = 23;
+        let rel_dyn_idx = container
+            .sections
+            .iter()
+            .position(|section| section.name == ".rel.dyn")
+            .ok_or(EditError::NoExistingRelDyn)?;
+        validate_elf32_rel_dyn(container, rel_dyn_idx)?;
+        let original_rel_dyn = overrides
+            .get(&rel_dyn_idx)
+            .cloned()
+            .unwrap_or_else(|| container.sections[rel_dyn_idx].bytes.clone());
+        if !original_rel_dyn.len().is_multiple_of(REL_ENTRY_SIZE) {
+            return Err(EditError::MalformedInitialiserSection(
+                ".rel.dyn length is not a multiple of eight",
+            ));
+        }
+
+        let original_init_array_idx = container
+            .sections
+            .iter()
+            .position(|section| section.name == ".init_array");
+        let original_init_array_bytes = match original_init_array_idx {
+            Some(index) => overrides
+                .get(&index)
+                .cloned()
+                .unwrap_or_else(|| container.sections[index].bytes.clone()),
+            None => Vec::new(),
+        };
+        if !original_init_array_bytes.len().is_multiple_of(4) {
+            return Err(EditError::MalformedInitialiserSection(
+                ".init_array length is not a multiple of four",
+            ));
+        }
+        let original_init_array_vaddr = original_init_array_idx
+            .map(|index| container.sections[index].address)
+            .unwrap_or(0);
+        let original_init_array_len = original_init_array_bytes.len() as u64;
+
+        let mut new_init_array_bytes = original_init_array_bytes.clone();
+        for &encoded_body in pending_slots {
+            let encoded_body = u32::try_from(encoded_body).map_err(|_| {
+                EditError::MalformedInitialiserSection(
+                    "an ELF32 constructor address does not fit in four bytes",
+                )
+            })?;
+            new_init_array_bytes.extend_from_slice(&encoded_body.to_le_bytes());
+        }
+        let mut segment_bytes = existing_segment_bytes;
+        let new_init_array_vaddr =
+            pack(&mut segment_bytes, segment_vaddr, &new_init_array_bytes, 4);
+        let new_init_array_size = new_init_array_bytes.len() as u64;
+
+        let mut decoded: Vec<(u32, u32)> = Vec::with_capacity(original_rel_dyn.len() / 8);
+        for entry in original_rel_dyn.as_chunks::<REL_ENTRY_SIZE>().0 {
+            let mut r_offset = u32::from_le_bytes(entry[0..4].try_into().unwrap());
+            let r_info = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+            let offset64 = r_offset as u64;
+            if original_init_array_len > 0
+                && offset64 >= original_init_array_vaddr
+                && offset64 < original_init_array_vaddr + original_init_array_len
+            {
+                let delta = offset64 - original_init_array_vaddr;
+                r_offset = u32::try_from(new_init_array_vaddr + delta).map_err(|_| {
+                    EditError::MalformedInitialiserSection(
+                        "a translated ELF32 relocation offset does not fit in four bytes",
+                    )
+                })?;
+            }
+            decoded.push((r_offset, r_info));
+        }
+
+        // DT_RELCOUNT describes the leading relative run. Insert new entries
+        // at the end of that run, not at the back of the table, so GLOB_DAT and
+        // other relocations never end up inside the counted prefix.
+        let leading_relatives = decoded
+            .iter()
+            .take_while(|(_, r_info)| r_info & 0xff == R_ARM_RELATIVE && r_info >> 8 == 0)
+            .count();
+        if let Some(declared) = image
+            .dynamic
+            .iter()
+            .find(|entry| entry.tag == DT_RELCOUNT as u64)
+            .map(|entry| entry.value as usize)
+        {
+            if declared > leading_relatives || declared > decoded.len() {
+                return Err(EditError::MalformedInitialiserSection(
+                    "DT_RELCOUNT exceeds the leading R_ARM_RELATIVE run",
+                ));
+            }
+        }
+        let new_slots_first_vaddr = new_init_array_vaddr + original_init_array_len;
+        let new_relative_entries: Vec<(u32, u32)> = pending_slots
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let slot_vaddr = new_slots_first_vaddr + index as u64 * 4;
+                u32::try_from(slot_vaddr)
+                    .map(|offset| (offset, R_ARM_RELATIVE))
+                    .map_err(|_| {
+                        EditError::MalformedInitialiserSection(
+                            "a new ELF32 relocation offset does not fit in four bytes",
+                        )
+                    })
+            })
+            .collect::<Result<_, _>>()?;
+        let mut combined = Vec::with_capacity(decoded.len() + new_relative_entries.len());
+        combined.extend_from_slice(&decoded[..leading_relatives]);
+        combined.extend_from_slice(&new_relative_entries);
+        combined.extend_from_slice(&decoded[leading_relatives..]);
+        let mut new_rel_dyn = Vec::with_capacity(combined.len() * REL_ENTRY_SIZE);
+        for (r_offset, r_info) in combined {
+            new_rel_dyn.extend_from_slice(&r_offset.to_le_bytes());
+            new_rel_dyn.extend_from_slice(&r_info.to_le_bytes());
+        }
+        let new_rel_dyn_vaddr = pack(&mut segment_bytes, segment_vaddr, &new_rel_dyn, 4);
+        let new_rel_dyn_size = new_rel_dyn.len() as u64;
+        let new_relcount = (leading_relatives + pending_slots.len()) as u64;
+
+        let dynamic_index = container
+            .sections
+            .iter()
+            .position(|section| section.name == ".dynamic")
+            .ok_or(EditError::AppendMissingElfImage)?;
+        let starting_dynamic = match overrides.get(&dynamic_index) {
+            Some(bytes) => dx::parse_dynamic(bytes, false)?,
+            None => image.dynamic.clone(),
+        };
+        for tag in [DT_REL, DT_RELSZ, DT_RELENT] {
+            if !starting_dynamic.iter().any(|entry| entry.tag == tag as u64) {
+                return Err(EditError::MalformedInitialiserSection(
+                    "ELF32 constructor append requires DT_REL, DT_RELSZ and DT_RELENT",
+                ));
+            }
+        }
+        if starting_dynamic
+            .iter()
+            .find(|entry| entry.tag == DT_RELENT as u64)
+            .is_some_and(|entry| entry.value != REL_ENTRY_SIZE as u64)
+        {
+            return Err(EditError::MalformedInitialiserSection(
+                "DT_RELENT is not eight for Elf32_Rel",
+            ));
+        }
+
+        let updates = &[
+            (DT_REL as u64, new_rel_dyn_vaddr),
+            (DT_RELSZ as u64, new_rel_dyn_size),
+            (DT_RELCOUNT as u64, new_relcount),
+            (DT_INIT_ARRAY as u64, new_init_array_vaddr),
+            (DT_INIT_ARRAYSZ as u64, new_init_array_size),
+        ];
+        let mut new_dynamic = dx::update_dynamic_tags(&starting_dynamic, updates);
+        let additions: Vec<(u64, u64)> = updates
+            .iter()
+            .copied()
+            .filter(|(tag, _)| {
+                *tag != DT_RELCOUNT as u64
+                    && !starting_dynamic.iter().any(|entry| entry.tag == *tag)
+            })
+            .collect();
+        if !additions.is_empty() {
+            new_dynamic = dx::insert_dynamic_tags_growing(&new_dynamic, &additions);
+        }
+        overrides.insert(dynamic_index, dx::encode_dynamic(&new_dynamic, false));
+
+        // The loader follows the new DT_* pointers. The original sections are
+        // orphaned, so stale in-place overrides must not be emitted as though
+        // they were the active constructor metadata.
+        overrides.remove(&rel_dyn_idx);
+        if let Some(index) = original_init_array_idx {
+            overrides.remove(&index);
+        }
+        Ok(segment_bytes)
+    }
+}
+
+/// Validate that the section-based REL view matches the loader's dynamic
+/// view before using it as a constructor carrier. In particular, rebuilding
+/// a section that merely contains DT_REL could drop entries or duplicate
+/// PLT relocations into the new dynamic table.
+fn validate_elf32_rel_dyn(container: &Container, rel_dyn_idx: usize) -> Result<(), EditError> {
+    use object::elf::{DT_JMPREL, DT_PLTRELSZ, DT_REL, DT_RELENT, DT_RELSZ};
+
+    let section = &container.sections[rel_dyn_idx];
+    if !section.bytes.len().is_multiple_of(8) {
+        return Err(EditError::MalformedInitialiserSection(
+            ".rel.dyn length is not a multiple of eight",
+        ));
+    }
+    let image = container
+        .elf_image
+        .as_ref()
+        .ok_or(EditError::AppendMissingElfImage)?;
+    let value = |tag| {
+        image
+            .dynamic
+            .iter()
+            .find(|entry| entry.tag == u64::from(tag))
+            .map(|entry| entry.value)
+    };
+    if section.size != section.bytes.len() as u64
+        || value(DT_REL) != Some(section.address)
+        || value(DT_RELSZ) != Some(section.size)
+        || value(DT_RELENT) != Some(8)
+    {
+        return Err(EditError::MalformedInitialiserSection(
+            ".rel.dyn does not exactly match DT_REL/DT_RELSZ/DT_RELENT",
+        ));
+    }
+
+    let rel_start = section.address;
+    let rel_end =
+        rel_start
+            .checked_add(section.size)
+            .ok_or(EditError::MalformedInitialiserSection(
+                ".rel.dyn address range overflows",
+            ))?;
+    match (value(DT_JMPREL), value(DT_PLTRELSZ)) {
+        (Some(plt_start), Some(plt_size)) => {
+            let plt_end =
+                plt_start
+                    .checked_add(plt_size)
+                    .ok_or(EditError::MalformedInitialiserSection(
+                        "DT_JMPREL address range overflows",
+                    ))?;
+            if rel_start < plt_end && plt_start < rel_end {
+                return Err(EditError::MalformedInitialiserSection(
+                    "DT_JMPREL overlaps .rel.dyn; refusing to duplicate PLT relocations",
+                ));
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(EditError::MalformedInitialiserSection(
+                "DT_JMPREL and DT_PLTRELSZ must be present together",
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Build an ARMv7 constructor wrapper in the same mode as the user body.
+/// The 24-byte frame preserves r0–r2 and the loader's LR across both calls
+/// and keeps SP eight-byte aligned. Same-mode calls use BL; a mode-changing
+/// call to the original constructor uses BLX. All targets are real (bit-clear)
+/// VAs so the PC-relative encodings remain valid under load bias.
+fn armv7_initialiser_wrapper<I: RewriteBackend>(
+    user_body_vaddr: u64,
+    original_ctor_encoded: u64,
+    wrapper_is_thumb: bool,
+) -> RewritePlan<I> {
+    fn push<I: RewriteBackend>(output: &mut Vec<RewriteOp<I>>, bytes: &[u8], target: Option<u64>) {
+        let Some(target) = target else {
+            // Fixed non-branch instructions must not be re-encoded from a
+            // mnemonic-only representation: some ARM addressing forms have
+            // multiple rows and can otherwise change opcode (for example
+            // LDR -> BICS). Raw ops preserve the validated template exactly.
+            output.push(RewriteOp::Raw(bytes.to_vec()));
+            return;
+        };
+        let decoded = I::decode(0, bytes).expect("fixed ARMv7 initialiser template decodes");
+        let size = I::decoded_size(&decoded);
+        assert_eq!(size as usize, bytes.len(), "template instruction width");
+        let mut operands: Vec<RewriteOperand<I>> = I::decoded_operands(&decoded)
+            .iter()
+            .cloned()
+            .map(RewriteOperand::Decoded)
+            .collect();
+        let branch = operands
+            .iter()
+            .position(|operand| match operand {
+                RewriteOperand::Decoded(decoded) => matches!(
+                    I::pcrel_kind(decoded),
+                    Some((crate::isa::PcRelKind::Branch, _))
+                ),
+                _ => false,
+            })
+            .expect("fixed ARMv7 call template has a branch target");
+        operands[branch] = RewriteOperand::Branch(Target::Absolute(target & !1u64));
+        output.push(RewriteOp::Instruction(RewriteInstruction {
+            mnemonic: I::decoded_mnemonic(&decoded),
+            operands,
+            original_address: None,
+            source_size: Some(size),
+            layout_size: None,
+        }));
+    }
+
+    let original_is_thumb = original_ctor_encoded & 1 != 0;
+    let original_call_is_blx = original_is_thumb != wrapper_is_thumb;
+    let mut output = Vec::new();
+    if wrapper_is_thumb {
+        push::<I>(&mut output, &[0x1f, 0xb5], None); // push {r0-r4,lr}
+        push::<I>(
+            &mut output,
+            &[0x00, 0xf0, 0x00, 0xf8],
+            Some(user_body_vaddr),
+        ); // bl
+        push::<I>(&mut output, &[0x00, 0x98], None); // ldr r0, [sp]
+        push::<I>(&mut output, &[0x01, 0x99], None); // ldr r1, [sp,#4]
+        push::<I>(&mut output, &[0x02, 0x9a], None); // ldr r2, [sp,#8]
+        let original_call: &[u8] = if original_call_is_blx {
+            &[0x00, 0xf0, 0x00, 0xe8] // blx (Thumb -> ARM)
+        } else {
+            &[0x00, 0xf0, 0x00, 0xf8] // bl (Thumb -> Thumb)
+        };
+        push::<I>(&mut output, original_call, Some(original_ctor_encoded));
+        push::<I>(&mut output, &[0x05, 0x9b], None); // ldr r3, [sp,#20]
+        push::<I>(&mut output, &[0x06, 0xb0], None); // add sp, sp, #24
+        push::<I>(&mut output, &[0x18, 0x47], None); // bx r3 (loader LR)
+    } else {
+        push::<I>(&mut output, &[0x1f, 0x40, 0x2d, 0xe9], None); // push {r0-r4,lr}
+        push::<I>(
+            &mut output,
+            &[0x00, 0x00, 0x00, 0xeb],
+            Some(user_body_vaddr),
+        ); // bl
+        push::<I>(&mut output, &[0x00, 0x00, 0x9d, 0xe5], None); // ldr r0, [sp]
+        push::<I>(&mut output, &[0x04, 0x10, 0x9d, 0xe5], None); // ldr r1, [sp,#4]
+        push::<I>(&mut output, &[0x08, 0x20, 0x9d, 0xe5], None); // ldr r2, [sp,#8]
+        let original_call: &[u8] = if original_call_is_blx {
+            &[0x00, 0x00, 0x00, 0xfa] // blx (ARM -> Thumb)
+        } else {
+            &[0x00, 0x00, 0x00, 0xeb] // bl (ARM -> ARM)
+        };
+        push::<I>(&mut output, original_call, Some(original_ctor_encoded));
+        push::<I>(&mut output, &[0x14, 0x30, 0x9d, 0xe5], None); // ldr r3, [sp,#20]
+        push::<I>(&mut output, &[0x18, 0xd0, 0x8d, 0xe2], None); // add sp, sp, #24
+        push::<I>(&mut output, &[0x13, 0xff, 0x2f, 0xe1], None); // bx r3 (loader LR)
+    }
+    RewritePlan {
+        blocks: vec![crate::rewrite::ir::RewriteBlock {
+            id: crate::mc::BasicBlockId(0),
+            ops: output,
+        }],
     }
 }
 

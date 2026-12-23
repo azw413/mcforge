@@ -2,7 +2,8 @@
 
 Minimal end-to-end harness for the editor's ARMv7 ELF32 code
 paths. Mirrors the structure of `tests/elf_runtime/` but at a
-much smaller scope: one fixture, one smoke test.
+smaller scope: no-op round-trip smoke tests and constructor-carrier
+execution tests.
 
 ## What it covers
 
@@ -15,6 +16,18 @@ output is byte-identical.
 Catches the "rewriter produces an ELF that no longer loads"
 class of bug — the kind unit tests can't see because they
 don't actually execute the rewritten binary.
+
+The constructor test builds ARM and Thumb shared libraries at `-O0`
+(so Clang does not fold the constructors into initial data), injects
+First/Last/Append initialisers, and checks the exact event sequence under
+qemu-arm. First covers every ARM/Thumb wrapper/original mode combination;
+Last and Append cover same-mode chaining. The host also calls an exported
+function after `dlopen` to verify the rewritten library remains usable.
+Generated host/library binaries and `scratch/` are gitignored.
+
+Structural Android NDK fixture tests live separately in
+`tests/armv7_initialisers.rs` and run in the ordinary `cargo test` suite;
+they do not claim Android execution.
 
 ## What it does NOT cover
 

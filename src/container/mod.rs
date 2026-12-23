@@ -43,6 +43,7 @@ pub(crate) mod chained_fixups;
 pub mod dynamic_relocs;
 #[doc(hidden)]
 pub mod dynsym_extension;
+pub(crate) mod elf_dynamic;
 mod elf_image;
 pub(crate) mod elf_writer;
 pub(crate) mod gnu_hash;
@@ -67,7 +68,8 @@ pub use chained_fixups::{
     ResolvedTarget, SegmentFixups, SerializedChainedFixups,
 };
 pub use elf_image::{
-    DynamicEntry, ElfImage, ProgramHeader, RawNoteSection, RawSectionBytes, SectionLayout,
+    DynamicEntry, ElfDynamicRange, ElfDynamicRangeKind, ElfDynamicRelocationTable, ElfImage,
+    ProgramHeader, RawNoteSection, RawSectionBytes, RecoveredDynamicRelocation, SectionLayout,
 };
 pub use macho_image::{
     MachOBuildVersion, MachODysymtab, MachOFreeRegion, MachOImage, MachOLayout, MachOLinkeditData,

@@ -38,7 +38,7 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
 
     let (mut sections, section_index_to_id) = lift_sections(&file);
     populate_elf_raw_sh_type(bytes, &mut sections);
-    let (symbols, symbol_index_to_id) = lift_symbols(&file, &section_index_to_id);
+    let (mut symbols, symbol_index_to_id) = lift_symbols(&file, &section_index_to_id);
     let relocations = lift_relocations(
         &file,
         &section_index_to_id,
@@ -55,7 +55,7 @@ pub fn parse(bytes: &[u8]) -> Result<Container, ContainerError> {
     // ElfImage companion so the Stage 5 writer can reproduce them.
     let elf_image = match (format, kind) {
         (BinaryFormat::Elf, ContainerKind::SharedObject | ContainerKind::Executable) => {
-            lift_elf_image(bytes, &sections, &symbols)
+            lift_elf_image(bytes, &sections, &mut symbols, architecture)
         }
         _ => None,
     };
@@ -292,7 +292,8 @@ fn lift_pe_metadata<Pe: object::read::pe::ImageNtHeaders>(bytes: &[u8]) -> Optio
 fn lift_elf_image(
     bytes: &[u8],
     sections: &[Section],
-    symbols: &[Symbol],
+    symbols: &mut Vec<Symbol>,
+    architecture: Architecture,
 ) -> Option<crate::container::elf_image::ElfImage> {
     use object::read::elf::{ElfFile32, ElfFile64};
     use object::Endianness;
@@ -301,10 +302,10 @@ fn lift_elf_image(
     // over the FileHeader trait so the same routine
     // populates the full image for either width.
     if let Ok(elf) = ElfFile64::<Endianness>::parse(bytes) {
-        return lift_elf_image_typed(bytes, sections, symbols, &elf);
+        return lift_elf_image_typed(bytes, sections, symbols, architecture, &elf);
     }
     if let Ok(elf) = ElfFile32::<Endianness>::parse(bytes) {
-        return lift_elf_image_typed(bytes, sections, symbols, &elf);
+        return lift_elf_image_typed(bytes, sections, symbols, architecture, &elf);
     }
     None
 }
@@ -312,7 +313,8 @@ fn lift_elf_image(
 fn lift_elf_image_typed<'data, Elf>(
     bytes: &'data [u8],
     sections: &[Section],
-    symbols: &[Symbol],
+    symbols: &mut Vec<Symbol>,
+    architecture: Architecture,
     elf: &object::read::elf::ElfFile<'data, Elf, &'data [u8]>,
 ) -> Option<crate::container::elf_image::ElfImage>
 where
@@ -411,6 +413,31 @@ where
         // The .dynamic section's neutral id, located by name.
         image.dynamic_section = sections.iter().find(|s| s.name == ".dynamic").map(|s| s.id);
     }
+
+    // 4a. Sectionless dynamic recovery. The section table is optional in
+    // a linked ELF; PT_DYNAMIC is the loader's authoritative metadata.
+    // Prefer the section-shaped parse above when present, but fall back to
+    // the dynamic segment and then use DT_* addresses resolved through
+    // PT_LOAD for table ranges, dynsym entries, and relocations.
+    if image.dynamic.is_empty() {
+        image.dynamic = crate::container::elf_dynamic::parse_dynamic_segment(
+            bytes,
+            endian,
+            Elf::is_type_64_sized(),
+            &image,
+        );
+    }
+    let dynamic_analysis = crate::container::elf_dynamic::analyse_dynamic(
+        bytes,
+        endian,
+        Elf::is_type_64_sized(),
+        &image,
+        symbols,
+        architecture,
+        sections.is_empty(),
+    );
+    image.dynamic_ranges = dynamic_analysis.ranges;
+    image.recovered_dynamic_relocations = dynamic_analysis.relocations;
 
     // 5. Raw passthrough sections — find each by name and snapshot
     // its bytes. Using name-based lookup is fine here because these
@@ -1136,7 +1163,7 @@ fn map_relocation_kind(reloc: &object::Relocation, architecture: Architecture) -
     }
 }
 
-fn map_elf_relocation(r_type: u32, architecture: Architecture) -> RelocationKind {
+pub(crate) fn map_elf_relocation(r_type: u32, architecture: Architecture) -> RelocationKind {
     use object::elf;
     // x86 ELF reloc codes occupy disjoint ABI code spaces that share
     // small numeric values (e.g. R_386_32 == R_X86_64_64 == 1), so we

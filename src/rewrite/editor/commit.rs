@@ -594,17 +594,47 @@ fn commit_elf_append(input: ElfAppendCommit<'_>) -> Result<Vec<u8>, EditError> {
             & !(crate::container::elf_writer::APPEND_PAGE_ALIGN - 1);
         let pad = (aligned - cur) as usize;
         if pad > 0 {
-            // NOP-pad — same instruction (`nop`)
-            // mcforge emits elsewhere when it
-            // needs filler in executable regions.
-            let nop = [0x1fu8, 0x20, 0x03, 0xd5];
-            let mut padded = Vec::with_capacity(appended.bytes.len() + pad);
-            padded.extend_from_slice(&appended.bytes);
-            for _ in 0..(pad / 4) {
-                padded.extend_from_slice(&nop);
+            if updated.architecture == Architecture::Arm {
+                // The appended extent can contain both A32 and Thumb
+                // functions. Padding at its end must match the final
+                // item's mode; an AArch64 NOP (or a Thumb NOP in A32)
+                // is not a safe universal filler.
+                let pattern: &[u8] = match appended.items.last() {
+                    Some(RetainedAppend::Function {
+                        plan: RetainedPlanAny::Arm(_),
+                        ..
+                    }) => &crate::container::elf_writer::ARM_NOP_PADDING,
+                    Some(RetainedAppend::Function {
+                        plan: RetainedPlanAny::Thumb(_),
+                        ..
+                    }) => &crate::container::elf_writer::THUMB_NOP_PADDING,
+                    Some(RetainedAppend::Data { .. }) => &[0],
+                    Some(RetainedAppend::Function { .. }) | None => {
+                        return Err(EditError::ArmPaddingModeUnknown(
+                            "the appended segment".to_string(),
+                        ));
+                    }
+                };
+                if !pad.is_multiple_of(pattern.len()) {
+                    return Err(EditError::InvalidAlignment);
+                }
+                let mut padding = Vec::with_capacity(pad);
+                while padding.len() < pad {
+                    padding.extend_from_slice(pattern);
+                }
+                appended.bytes.extend_from_slice(&padding);
+            } else {
+                // Preserve the existing fixed-width append behaviour
+                // for the other backends.
+                let nop = [0x1fu8, 0x20, 0x03, 0xd5];
+                let mut padded = Vec::with_capacity(appended.bytes.len() + pad);
+                padded.extend_from_slice(&appended.bytes);
+                for _ in 0..(pad / 4) {
+                    padded.extend_from_slice(&nop);
+                }
+                padded.extend(std::iter::repeat_n(0, pad % 4));
+                appended.bytes = padded;
             }
-            padded.extend(std::iter::repeat_n(0, pad % 4));
-            appended.bytes = padded;
         }
     }
 

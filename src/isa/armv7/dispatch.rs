@@ -319,17 +319,7 @@ mod tests {
         assert_eq!(image1.plt_stubs.len(), image2.plt_stubs.len());
     }
 
-    #[test]
-    fn arm_elf32_appended_segment_writes_valid_elf() {
-        // Phase 3 deliverable: grow .text via with_section_bytes
-        // and confirm the append-PT_LOAD path emits a valid
-        // ELF32 with a Thumb-mode trampoline at the original
-        // function entry.
-        let bytes = std::fs::read(libtool_checker_path()).expect("read");
-        let c = container::Container::from_bytes(&bytes).expect("parse");
-
-        // Find .text and append a single Thumb NOP halfword
-        // (0xbf00) to grow it by 2 bytes.
+    fn grow_libtool_text(c: &container::Container) -> container::Container {
         let text = c
             .sections
             .iter()
@@ -337,17 +327,62 @@ mod tests {
             .expect(".text");
         let mut new_text = text.bytes.clone();
         new_text.extend_from_slice(&[0x00, 0xbf]);
-        let grown = c.with_section_bytes(text.id, new_text);
+        c.with_section_bytes(text.id, new_text)
+    }
 
-        let written = grown.to_bytes().expect("write grown");
-        // Re-parsing should yield a valid container.
+    #[test]
+    fn arm_elf32_grown_mixed_text_without_mappings_is_rejected() {
+        let bytes = std::fs::read(libtool_checker_path()).expect("read");
+        let c = container::Container::from_bytes(&bytes).expect("parse");
+        let err = grow_libtool_text(&c)
+            .to_bytes()
+            .expect_err("stripped mixed A32/Thumb text must not be padded by guessing");
+        assert!(
+            err.to_string().contains("mapping symbols"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn arm_elf32_appended_segment_with_mappings_writes_valid_elf() {
+        // Structural coverage for the grown-text writer. This stripped
+        // fixture has no mapping symbols, so supply the mode boundaries
+        // visible in its disassembly: A32 at .text start, Thumb at
+        // 0x1180, A32 unw_getcontext at 0x1ba0, then Thumb at 0x1bd0.
+        let bytes = std::fs::read(libtool_checker_path()).expect("read");
+        let mut c = container::Container::from_bytes(&bytes).expect("parse");
+        let text_id = c
+            .sections
+            .iter()
+            .find(|s| s.name == ".text")
+            .expect(".text")
+            .id;
+        for (name, address) in [
+            ("$a", 0x113c),
+            ("$t", 0x1180),
+            ("$a.1", 0x1ba0),
+            ("$t.1", 0x1bd0),
+        ] {
+            let id = container::SymbolId(c.symbols.len());
+            c.symbols.push(container::Symbol {
+                id,
+                name: name.to_string(),
+                address,
+                size: 0,
+                kind: container::SymbolKind::Unknown,
+                binding: container::SymbolBinding::Local,
+                section: Some(text_id),
+                is_undefined: false,
+                flags: None,
+            });
+        }
+
+        let written = grow_libtool_text(&c)
+            .to_bytes()
+            .expect("write grown text with mapping symbols");
         let c2 = container::Container::from_bytes(&written).expect("re-parse");
         assert_eq!(c2.architecture, container::Architecture::Arm);
-        // The append path produces an extra PT_LOAD. The
-        // section count should be ≥ the original (we don't
-        // shrink anything).
         assert!(c2.sections.len() >= c.sections.len());
-        // Save for objdump inspection if desired.
         std::fs::write("/tmp/libtool-checker-grown.so", &written).ok();
     }
 

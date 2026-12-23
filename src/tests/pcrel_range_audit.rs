@@ -106,6 +106,31 @@ fn thumb_pcrel_ranges_are_within_thumb2_limits() {
 }
 
 #[test]
+fn thumb_branch_ranges_use_the_conservative_shared_form_limits() {
+    use crate::isa::armv7::table_generated::ThumbMnemonicGenerated;
+
+    // Conditional and unconditional branches share the `B` mnemonic. Layout
+    // must not approve a conditional displacement using the unconditional
+    // form's larger range; the existing widening path handles longer targets.
+    assert_eq!(
+        <ThumbIsa as Isa>::pcrel_range_bytes(ThumbMnemonicGenerated::B),
+        Some(1024 * 1024)
+    );
+    assert_eq!(
+        <ThumbIsa as Isa>::pcrel_range_for_size(ThumbMnemonicGenerated::B, 2),
+        Some(256)
+    );
+    assert_eq!(
+        <ThumbIsa as Isa>::pcrel_range_for_size(ThumbMnemonicGenerated::B, 4),
+        Some(1024 * 1024)
+    );
+    assert_eq!(
+        <ThumbIsa as Isa>::widened_conditional_range(),
+        16 * 1024 * 1024
+    );
+}
+
+#[test]
 fn thumb_operand_bit_ranges_stay_within_word() {
     for row in thumb_iter_opcodes() {
         for (slot, ranges) in row.operand_bit_ranges().iter().enumerate() {

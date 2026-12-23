@@ -115,22 +115,22 @@ impl Isa for ThumbIsa {
 
     fn pcrel_range_bytes(mnemonic: Self::Mnemonic) -> Option<i64> {
         // Thumb branch ranges depend on the encoding form,
-        // not just the mnemonic — the table mnemonic is
-        // shared across 16- and 32-bit forms. Layout's
-        // displacement check happens before the encoder
-        // commits to a form, so we must report the *largest*
-        // range that any encoding for this mnemonic
-        // supports. If the displacement turns out to fit a
-        // smaller form, the encoder will pick that form.
-        // Reporting too-tight a range would prematurely
-        // trigger widening; too-loose would silently overflow
-        // the encoder.
-        //
-        // Conservative max-range table:
+        // not just the mnemonic. Conditional and unconditional
+        // branches share `B`, but conditional B.W (T3) reaches
+        // only ±1 MiB while unconditional B.W (T4) reaches
+        // ±16 MiB. Layout runs before the encoder chooses a
+        // form, so use the conservative shared limit and let
+        // the existing widening path handle longer targets.
+        // Reporting the larger T4 range here would let an
+        // out-of-range conditional branch reach the encoder.
         match mnemonic {
-            // Unconditional B: T2 (16-bit, ±2 KiB) or T4
-            // (32-bit, ±16 MiB).
-            ThumbMnemonicGenerated::B => Some(16 * 1024 * 1024),
+            // B: T1 conditional (16-bit, ±256 bytes), T2
+            // unconditional (16-bit, ±2 KiB), T3 conditional
+            // (32-bit, ±1 MiB), or T4 unconditional (32-bit,
+            // ±16 MiB). The size-specific hook narrows the
+            // 16-bit case; this is the conservative 32-bit
+            // limit shared by conditional and unconditional B.
+            ThumbMnemonicGenerated::B => Some(1024 * 1024),
             // BL/BLX: 32-bit only, ±16 MiB.
             ThumbMnemonicGenerated::Bl | ThumbMnemonicGenerated::Blx => Some(16 * 1024 * 1024),
             // CBZ/CBNZ: forward 0..126 bytes only — but our
@@ -146,6 +146,10 @@ impl Isa for ThumbIsa {
 
     fn pcrel_range_for_size(mnemonic: Self::Mnemonic, size: u64) -> Option<i64> {
         match mnemonic {
+            // A 16-bit B may be conditional (±256 bytes) or
+            // unconditional (±2 KiB). Use the smaller shared
+            // range; longer branches are widened by layout.
+            ThumbMnemonicGenerated::B if size == 2 => Some(256),
             // 16-bit `ldr Rt, [pc, #imm]` stores imm8 in words. PC is
             // align4(PC + 4), whose bias from the instruction address is
             // two or four bytes; 1020 is therefore a conservative symmetric

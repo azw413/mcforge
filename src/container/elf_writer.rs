@@ -42,7 +42,7 @@
 use crate::container::elf_image::ElfImage;
 use crate::container::{
     Architecture, Container, ContainerKind, ContainerWriteError, FileFlags, Section, SectionId,
-    SectionKind,
+    SectionKind, Symbol, SymbolKind,
 };
 use object::elf;
 use object::write::elf::{FileHeader, ProgramHeader, SectionHeader, Writer};
@@ -54,6 +54,11 @@ use std::collections::HashMap;
 /// segments use 64 KiB alignment on aarch64; we match that so the
 /// dynamic linker accepts the new segment without complaint.
 pub(crate) const APPEND_PAGE_ALIGN: u64 = 0x10000;
+
+/// ARMv7 A32 `nop` (`0xe320f000`, little-endian).
+pub(crate) const ARM_NOP_PADDING: [u8; 4] = [0x00, 0xf0, 0x20, 0xe3];
+/// Thumb `nop` (`0xbf00`, little-endian).
+pub(crate) const THUMB_NOP_PADDING: [u8; 2] = [0x00, 0xbf];
 
 /// Describes a fresh PT_LOAD R-X segment to append to the output.
 /// Used by both the grown-text path (where the bytes are
@@ -94,8 +99,9 @@ pub(crate) struct AppendedSegment {
     /// [`Self::p_flags`].
     ///
     /// Page padding is inserted between the two halves so the
-    /// data region starts on a page-aligned vaddr; readable bytes
-    /// in the gap are zeroes.
+    /// data region starts on a page-aligned vaddr. The editor fills
+    /// an executable gap with mode-appropriate NOPs (or zeroes when
+    /// the preceding appended item is data).
     pub code_len: u64,
 }
 
@@ -380,16 +386,21 @@ pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
         }
         writer.write(&section.bytes);
 
-        // Pad out to in_place_extent. For SHF_EXECINSTR sections
-        // we pad with AArch64 NOPs (`0xd503201f` little-endian) so
-        // execution that falls through landing there is well-
-        // defined; everything else gets zeros.
+        // Pad out to in_place_extent. Executable sections receive
+        // instruction-appropriate NOPs; everything else gets zeros.
         let trailing = plan
             .in_place_extent
             .saturating_sub(section.bytes.len() as u64);
         if trailing > 0 {
             if section_is_executable(section) {
-                emit_nop_padding(&mut writer, trailing as usize, container.architecture);
+                emit_nop_padding(
+                    &mut writer,
+                    trailing as usize,
+                    container,
+                    section,
+                    section.address + section.bytes.len() as u64,
+                    plan.in_place_extent,
+                )?;
             } else {
                 writer.write(&vec![0u8; trailing as usize]);
             }
@@ -893,7 +904,14 @@ pub(crate) fn write_with_appended_segment_inner(
             .saturating_sub(bytes_to_write.len() as u64);
         if trailing > 0 {
             if section_is_executable(section) {
-                emit_nop_padding(&mut writer, trailing as usize, container.architecture);
+                emit_nop_padding(
+                    &mut writer,
+                    trailing as usize,
+                    container,
+                    section,
+                    section.address + bytes_to_write.len() as u64,
+                    plan.in_place_extent,
+                )?;
             } else {
                 writer.write(&vec![0u8; trailing as usize]);
             }
@@ -971,12 +989,17 @@ pub(crate) fn write_with_appended_segment_inner(
     // PT_PHDR must precede the first PT_LOAD per ELF spec
     // (and SysV uses it for AT_PHDR). Counted in
     // `reserve_program_headers((N + 2) as u32)` above.
-    let phdr_entry_size: u64 = 56; // sizeof(Elf64_Phdr)
+    // Elf64_Phdr is 56 bytes with 8-byte alignment; Elf32_Phdr is
+    // 32 bytes with 4-byte alignment. Using the ELF64 values for
+    // ARMv7 makes PT_PHDR disagree with e_phoff and overstates the
+    // PT_LOAD coverage needed for the PHT. Reuse the Writer's class
+    // decision from the start of this function.
+    let phdr_entry_size: u64 = if is_64 { 56 } else { 32 };
+    let elf_align: u64 = if is_64 { 8 } else { 4 };
     let phdr_count: u64 = (phdrs_to_emit.len() as u64)
         + 1
         + appended_pt_load_count as u64
         + writable_pt_load_count as u64;
-    let elf_align: u64 = 8;
     let pht_file_offset =
         (appended_file_offset + new_seg_filesz + elf_align - 1) & !(elf_align - 1);
     let pht_size = phdr_count * phdr_entry_size;
@@ -989,7 +1012,7 @@ pub(crate) fn write_with_appended_segment_inner(
         p_paddr: pht_vaddr,
         p_filesz: pht_size,
         p_memsz: pht_size,
-        p_align: 8,
+        p_align: elf_align,
     });
     for phdr in &phdrs_to_emit {
         let p_offset = if phdr.p_vaddr >= new_seg_vaddr
@@ -1220,6 +1243,205 @@ fn build_original_extent_stub_aarch64(
     Ok(bytes)
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum ArmPaddingMode {
+    Arm,
+    Thumb,
+    Data,
+}
+
+fn arm_mapping_symbol_mode(symbol: &Symbol) -> Option<ArmPaddingMode> {
+    let name = symbol.name.as_bytes();
+    if name.len() < 2 || name[0] != b'$' {
+        return None;
+    }
+    match name[1] {
+        b'a' => Some(ArmPaddingMode::Arm),
+        b't' => Some(ArmPaddingMode::Thumb),
+        b'd' => Some(ArmPaddingMode::Data),
+        _ => None,
+    }
+}
+
+/// Return the common mode of all function symbols in the section, or
+/// `None` when there are no functions or their modes differ. Thumb
+/// function symbols carry the standard low-bit marker.
+fn arm_uniform_function_mode(
+    container: &Container,
+    section: &Section,
+    extent: u64,
+) -> Option<ArmPaddingMode> {
+    let mut uniform = None;
+    for symbol in &container.symbols {
+        if symbol.kind != SymbolKind::Function
+            || symbol.section != Some(section.id)
+            || symbol.is_undefined
+        {
+            continue;
+        }
+        let entry = symbol.address & !1u64;
+        if entry < section.address || entry >= section.address + extent {
+            continue;
+        }
+        let mode = if symbol.address & 1 == 1 {
+            ArmPaddingMode::Thumb
+        } else {
+            ArmPaddingMode::Arm
+        };
+        if uniform.is_some_and(|previous| previous != mode) {
+            return None;
+        }
+        uniform = Some(mode);
+    }
+    uniform
+}
+
+/// Find the mapping symbol in force at `address`. Mapping symbols run
+/// until the next `$a`, `$t`, or `$d` marker in the same section.
+fn arm_mapping_mode_at(
+    container: &Container,
+    section: &Section,
+    address: u64,
+) -> Result<Option<ArmPaddingMode>, ContainerWriteError> {
+    let mut best: Option<(u64, ArmPaddingMode)> = None;
+    for symbol in &container.symbols {
+        if symbol.section != Some(section.id)
+            || symbol.is_undefined
+            || symbol.address < section.address
+            || symbol.address > address
+        {
+            continue;
+        }
+        let Some(mode) = arm_mapping_symbol_mode(symbol) else {
+            continue;
+        };
+        match best {
+            None => best = Some((symbol.address, mode)),
+            Some((best_address, _)) if symbol.address > best_address => {
+                best = Some((symbol.address, mode));
+            }
+            Some((best_address, best_mode))
+                if symbol.address == best_address && mode != best_mode =>
+            {
+                return Err(ContainerWriteError::ObjectWrite(format!(
+                    "conflicting ARM mapping symbols at {:#x} in section {}",
+                    symbol.address, section.name
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(best.map(|(_, mode)| mode))
+}
+
+fn arm_padding_mode_at(
+    container: &Container,
+    section: &Section,
+    address: u64,
+    extent: u64,
+) -> Result<ArmPaddingMode, ContainerWriteError> {
+    if let Some(mode) = arm_mapping_mode_at(container, section, address)? {
+        return Ok(mode);
+    }
+    if let Some(mode) = arm_uniform_function_mode(container, section, extent) {
+        return Ok(mode);
+    }
+    Err(ContainerWriteError::ObjectWrite(format!(
+        "cannot prove A32/Thumb mode for executable padding in section {} at {address:#x}; \
+         provide $a/$t/$d mapping symbols or keep the section single-mode",
+        section.name
+    )))
+}
+
+fn arm_padding_bytes(
+    count: usize,
+    mode: ArmPaddingMode,
+    context: &str,
+) -> Result<Vec<u8>, ContainerWriteError> {
+    let pattern: &[u8] = match mode {
+        ArmPaddingMode::Arm => &ARM_NOP_PADDING,
+        ArmPaddingMode::Thumb => &THUMB_NOP_PADDING,
+        ArmPaddingMode::Data => return Ok(vec![0; count]),
+    };
+    if !count.is_multiple_of(pattern.len()) {
+        return Err(ContainerWriteError::ObjectWrite(format!(
+            "{context} has {count} padding bytes, which is not aligned to the \
+             {}-byte instruction size",
+            pattern.len()
+        )));
+    }
+    let mut bytes = Vec::with_capacity(count);
+    while bytes.len() < count {
+        bytes.extend_from_slice(pattern);
+    }
+    Ok(bytes)
+}
+
+/// Fill a grown section's original extent according to its mapping
+/// symbols. Without mappings, a section is fillable only when all its
+/// function symbols agree on one mode; guessing across an A32/Thumb
+/// boundary would emit instructions that are invalid in one mode.
+fn fill_arm_original_extent(
+    bytes: &mut [u8],
+    section: &Section,
+    original_extent: u64,
+    container: &Container,
+) -> Result<(), ContainerWriteError> {
+    let section_end = section.address + original_extent;
+    let mut mappings: Vec<(u64, ArmPaddingMode)> = container
+        .symbols
+        .iter()
+        .filter(|symbol| {
+            symbol.section == Some(section.id)
+                && !symbol.is_undefined
+                && symbol.address >= section.address
+                && symbol.address < section_end
+        })
+        .filter_map(|symbol| arm_mapping_symbol_mode(symbol).map(|mode| (symbol.address, mode)))
+        .collect();
+    mappings.sort_by_key(|(address, _)| *address);
+
+    let mut regions: Vec<(usize, ArmPaddingMode)> = Vec::with_capacity(mappings.len());
+    for (address, mode) in mappings {
+        let offset = (address - section.address) as usize;
+        if let Some((previous_offset, previous_mode)) = regions.last_mut() {
+            if *previous_offset == offset {
+                if *previous_mode != mode {
+                    return Err(ContainerWriteError::ObjectWrite(format!(
+                        "conflicting ARM mapping symbols at {address:#x} in section {}",
+                        section.name
+                    )));
+                }
+                continue;
+            }
+        }
+        regions.push((offset, mode));
+    }
+
+    if regions.is_empty() {
+        let mode = arm_padding_mode_at(container, section, section.address, original_extent)?;
+        let padding = arm_padding_bytes(bytes.len(), mode, "ARM original extent")?;
+        bytes.copy_from_slice(&padding);
+        return Ok(());
+    }
+
+    if regions[0].0 != 0 {
+        let mode = arm_padding_mode_at(container, section, section.address, original_extent)?;
+        regions.insert(0, (0, mode));
+    }
+    for index in 0..regions.len() {
+        let start = regions[index].0;
+        let end = regions
+            .get(index + 1)
+            .map(|(offset, _)| *offset)
+            .unwrap_or(bytes.len());
+        let padding =
+            arm_padding_bytes(end - start, regions[index].1, "ARM original-extent region")?;
+        bytes[start..end].copy_from_slice(&padding);
+    }
+    Ok(())
+}
+
 /// ARMv7 trampoline builder. Functions in ARM-mode (symbol
 /// address low-bit clear) get an ARM `B` (4 bytes, ±32 MiB
 /// range, encoding `0xea000000 | imm24`). Functions in
@@ -1233,13 +1455,7 @@ fn build_original_extent_stub_arm(
     container: &Container,
 ) -> Result<Vec<u8>, ContainerWriteError> {
     let mut bytes = vec![0u8; original_extent as usize];
-    // Fill with Thumb NOPs (0xbf00 = nop.n) — works for both
-    // ARM-mode (decodes as a harmless data word at worst,
-    // but section is Thumb-dominant on Android `.so`) and
-    // gaps between Thumb functions.
-    for chunk in bytes.as_chunks_mut::<2>().0 {
-        chunk.copy_from_slice(&[0x00, 0xbf]);
-    }
+    fill_arm_original_extent(&mut bytes, section, original_extent, container)?;
 
     for symbol in &container.symbols {
         use crate::container::SymbolKind;
@@ -1369,28 +1585,127 @@ fn section_is_executable(section: &Section) -> bool {
     }
 }
 
-/// Write `count` bytes of AArch64 NOP padding (`0xd503201f`,
-/// little-endian, 4 bytes per NOP) via `Writer::write`. Caller
-/// guarantees `count` is a multiple of 4 — true for any source ELF
-/// where text starts/ends aligned, which is the only case the
-/// shrink path applies to.
-fn emit_nop_padding(writer: &mut Writer<'_>, count: usize, arch: Architecture) {
-    let pattern: &[u8] = match arch {
-        // AArch64 NOP: 0xd503201f little-endian.
-        Architecture::Aarch64 => &[0x1f, 0x20, 0x03, 0xd5],
-        // ARMv7: pad with Thumb NOPs (0xbf00) since most
-        // Android `.so` text is Thumb-dominant. For pure
-        // ARM-mode sections this still decodes safely
-        // (0xbf00bf00 = nop;nop in either mode if the
-        // section gets reinterpreted).
-        Architecture::Arm => &[0x00, 0xbf, 0x00, 0xbf],
-        // x86 NOP is the single byte 0x90; the fill loop repeats it.
-        Architecture::X86_64 | Architecture::X86 => &[0x90],
-        Architecture::Other => &[0; 4],
+/// Write instruction-appropriate padding for a shrunk executable
+/// section. ARMv7 uses mapping symbols or a proven single function
+/// mode; other architectures retain their existing fixed patterns.
+fn emit_nop_padding(
+    writer: &mut Writer<'_>,
+    count: usize,
+    container: &Container,
+    section: &Section,
+    address: u64,
+    extent: u64,
+) -> Result<(), ContainerWriteError> {
+    let padding = if container.architecture == Architecture::Arm {
+        let mode = arm_padding_mode_at(container, section, address, extent)?;
+        arm_padding_bytes(count, mode, "ARM trailing padding")?
+    } else {
+        let pattern: &[u8] = match container.architecture {
+            // AArch64 NOP: 0xd503201f little-endian.
+            Architecture::Aarch64 => &[0x1f, 0x20, 0x03, 0xd5],
+            // x86 NOP is the single byte 0x90; the fill loop repeats it.
+            Architecture::X86_64 | Architecture::X86 => &[0x90],
+            Architecture::Other => &[0; 4],
+            Architecture::Arm => unreachable!("handled above"),
+        };
+        let mut padding = Vec::with_capacity(count);
+        while padding.len() < count {
+            padding.extend_from_slice(pattern);
+        }
+        padding.truncate(count);
+        padding
     };
-    let mut padding = Vec::with_capacity(count);
-    while padding.len() < count {
-        padding.extend_from_slice(pattern);
+    writer.write(&padding);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::{BinaryFormat, Symbol, SymbolBinding, SymbolId, SymbolKind};
+
+    fn arm_container(symbols: Vec<Symbol>) -> Container {
+        Container {
+            format: BinaryFormat::Elf,
+            architecture: Architecture::Arm,
+            kind: ContainerKind::SharedObject,
+            sections: vec![Section {
+                id: SectionId(0),
+                name: ".text".to_string(),
+                address: 0x1000,
+                size: 16,
+                bytes: vec![0; 16],
+                kind: SectionKind::Text,
+                align: 4,
+                flags: None,
+                raw_sh_type: None,
+            }],
+            symbols,
+            relocations: Vec::new(),
+            file_flags: None,
+            elf_image: None,
+            macho_image: None,
+            pe_image: None,
+            dwarf: None,
+        }
     }
-    writer.write(&padding[..count]);
+
+    fn arm_symbol(id: usize, name: &str, address: u64, kind: SymbolKind) -> Symbol {
+        Symbol {
+            id: SymbolId(id),
+            name: name.to_string(),
+            address,
+            size: 4,
+            kind,
+            binding: SymbolBinding::Global,
+            section: Some(SectionId(0)),
+            is_undefined: false,
+            flags: None,
+        }
+    }
+
+    #[test]
+    fn arm_original_extent_padding_uses_arm_nops_for_uniform_arm_section() {
+        let container = arm_container(vec![arm_symbol(
+            0,
+            "arm_function",
+            0x1000,
+            SymbolKind::Function,
+        )]);
+        let bytes = build_original_extent_stub_arm(&container.sections[0], 16, 0x2000, &container)
+            .expect("uniform A32 padding");
+
+        for chunk in bytes[4..].as_chunks::<4>().0 {
+            assert_eq!(chunk, &ARM_NOP_PADDING);
+        }
+    }
+
+    #[test]
+    fn arm_original_extent_padding_honours_mapping_symbols() {
+        let container = arm_container(vec![
+            arm_symbol(0, "$a", 0x1000, SymbolKind::Unknown),
+            arm_symbol(1, "$t", 0x1008, SymbolKind::Unknown),
+            arm_symbol(2, "$d", 0x100c, SymbolKind::Unknown),
+        ]);
+        let bytes = build_original_extent_stub_arm(&container.sections[0], 16, 0x2000, &container)
+            .expect("mapping-symbol padding");
+
+        assert_eq!(&bytes[0..8], ARM_NOP_PADDING.repeat(2));
+        assert_eq!(&bytes[8..12], THUMB_NOP_PADDING.repeat(2));
+        assert_eq!(&bytes[12..16], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn arm_original_extent_padding_rejects_unproven_mixed_modes() {
+        let container = arm_container(vec![
+            arm_symbol(0, "arm_function", 0x1000, SymbolKind::Function),
+            arm_symbol(1, "thumb_function", 0x1009, SymbolKind::Function),
+        ]);
+        let err = build_original_extent_stub_arm(&container.sections[0], 16, 0x2000, &container)
+            .expect_err("mixed modes without mapping symbols must not be guessed");
+        assert!(
+            err.to_string().contains("mapping symbols"),
+            "unexpected error: {err}"
+        );
+    }
 }

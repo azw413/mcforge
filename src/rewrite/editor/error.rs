@@ -90,6 +90,10 @@ pub enum EditError {
         /// The appended function.
         name: String,
     },
+    /// Executable padding was requested for ARMv7 code whose A32/Thumb
+    /// mode could not be proven. Emitting a guess could put invalid
+    /// instructions in a fall-through path.
+    ArmPaddingModeUnknown(String),
     /// A function can't be moved safely; `reason` says why.
     CannotRelocateFunction {
         /// The function's entry address.
@@ -346,6 +350,11 @@ impl std::fmt::Display for EditError {
                 "appended function {name:?} contains a call but has no unwind \
                  information (only code moved from a function with shareable \
                  unwind data gets it)"
+            ),
+            Self::ArmPaddingModeUnknown(context) => write!(
+                f,
+                "cannot prove A32/Thumb mode for executable padding in {context}; \
+                 provide mapping symbols or use a single-mode append"
             ),
             Self::CannotRelocateFunction { address, reason } => {
                 write!(f, "can't move the function at {address:#x}: {reason}")

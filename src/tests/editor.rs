@@ -401,6 +401,174 @@ fn libtool_checker_bytes() -> Vec<u8> {
     std::fs::read(&path).expect("read libtool-checker.so")
 }
 
+fn add_thumb_bx_lr(editor: &mut BinaryEditor, name: &str) -> u64 {
+    use crate::isa::armv7::operand::{DecodedOperand, Register, RegisterClass};
+    use crate::isa::armv7::table_generated::ThumbMnemonicGenerated;
+    use crate::isa::armv7::ThumbIsa;
+    use crate::rewrite::ir::{RewriteInstruction, RewriteOperand};
+
+    let body = vec![RewriteInstruction::<ThumbIsa> {
+        mnemonic: ThumbMnemonicGenerated::Bx,
+        operands: vec![RewriteOperand::Decoded(DecodedOperand::Register(
+            Register {
+                class: RegisterClass::R,
+                index: 14,
+            },
+        ))],
+        original_address: None,
+        source_size: None,
+        layout_size: None,
+    }];
+    editor
+        .binary
+        .add_function::<ThumbIsa>(name, body)
+        .expect("add Thumb function");
+    editor.binary.function_address(name).expect("Thumb symbol")
+}
+
+fn add_arm_bx_lr(editor: &mut BinaryEditor, name: &str) -> u64 {
+    use crate::isa::armv7::arm::table_generated::ArmMnemonicGenerated;
+    use crate::isa::armv7::arm::ArmIsa;
+    use crate::isa::armv7::operand::{DecodedOperand, Register, RegisterClass};
+    use crate::rewrite::ir::{RewriteInstruction, RewriteOperand};
+
+    let body = vec![RewriteInstruction::<ArmIsa> {
+        mnemonic: ArmMnemonicGenerated::Bx,
+        operands: vec![
+            RewriteOperand::Decoded(DecodedOperand::Condition(14)),
+            RewriteOperand::Decoded(DecodedOperand::Register(Register {
+                class: RegisterClass::R,
+                index: 14,
+            })),
+        ],
+        original_address: None,
+        source_size: None,
+        layout_size: None,
+    }];
+    editor
+        .binary
+        .add_function::<ArmIsa>(name, body)
+        .expect("add ARM function");
+    editor.binary.function_address(name).expect("ARM symbol")
+}
+
+fn commit_armv7_append_with_dependency(mut editor: BinaryEditor) -> (Vec<u8>, Container) {
+    editor
+        .binary
+        .add_library_dependency("libmcforge-padding-test.so")
+        .expect("add library dependency");
+    let written = editor.commit_to_bytes().expect("commit ARMv7 append");
+    let reparsed = Container::from_bytes(&written).expect("re-parse ARMv7 append");
+    (written, reparsed)
+}
+
+fn assert_elf32_append_metadata(written: &[u8], container: &Container) {
+    assert_eq!(written[4], 1, "expected ELFCLASS32");
+    let phoff = u32::from_le_bytes(written[0x1c..0x20].try_into().unwrap()) as u64;
+    let phentsize = u16::from_le_bytes(written[0x2a..0x2c].try_into().unwrap()) as u64;
+    let phnum = u16::from_le_bytes(written[0x2c..0x2e].try_into().unwrap()) as u64;
+    assert_eq!(phentsize, 32, "ELF32 program headers are 32 bytes");
+
+    let image = container.elf_image.as_ref().expect("ELF image");
+    let pt_phdr = image
+        .program_headers
+        .iter()
+        .find(|ph| ph.p_type == object::elf::PT_PHDR)
+        .expect("PT_PHDR");
+    assert_eq!(pt_phdr.p_offset, phoff);
+    assert_eq!(pt_phdr.p_filesz, phnum * phentsize);
+    assert_eq!(pt_phdr.p_align, 4);
+
+    let pht_end = phoff + phnum * phentsize;
+    assert!(pht_end <= written.len() as u64, "PHT extends past EOF");
+    for ph in &image.program_headers {
+        if ph.p_type != object::elf::PT_LOAD {
+            continue;
+        }
+        let end = ph
+            .p_offset
+            .checked_add(ph.p_filesz)
+            .expect("PT_LOAD file range overflow");
+        assert!(
+            end <= written.len() as u64,
+            "PT_LOAD file range {:#x}..{end:#x} exceeds EOF {:#x}",
+            ph.p_offset,
+            written.len()
+        );
+        assert!(ph.p_filesz <= ph.p_memsz);
+    }
+    assert!(
+        image.program_headers.iter().any(|ph| {
+            ph.p_type == object::elf::PT_LOAD
+                && phoff >= ph.p_offset
+                && pht_end <= ph.p_offset + ph.p_filesz
+        }),
+        "no PT_LOAD covers the program-header table"
+    );
+}
+
+fn assert_split_append_padding(
+    written: &[u8],
+    container: &Container,
+    address: u64,
+    body_len: usize,
+    expected_pattern: &[u8],
+) {
+    let image = container.elf_image.as_ref().expect("ELF image");
+    let code = image
+        .program_headers
+        .iter()
+        .find(|ph| {
+            ph.p_type == object::elf::PT_LOAD
+                && ph.p_flags & object::elf::PF_X != 0
+                && address >= ph.p_vaddr
+                && address < ph.p_vaddr + ph.p_filesz
+        })
+        .expect("executable PT_LOAD containing appended function");
+    let body_offset = (code.p_offset + address - code.p_vaddr) as usize;
+    let padding_start = body_offset + body_len;
+    let padding_end = (code.p_offset + code.p_filesz) as usize;
+    assert!(padding_end <= written.len());
+    let padding = &written[padding_start..padding_end];
+    assert!(!padding.is_empty(), "test must exercise split padding");
+    assert_eq!(padding.len() % expected_pattern.len(), 0);
+    for (index, chunk) in padding.chunks_exact(expected_pattern.len()).enumerate() {
+        assert_eq!(
+            chunk,
+            expected_pattern,
+            "wrong padding at byte {}",
+            index * expected_pattern.len()
+        );
+    }
+}
+
+#[test]
+fn elf32_armv7_append_program_headers_are_self_consistent() {
+    let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    add_thumb_bx_lr(&mut editor, "elf32_metadata_thumb");
+    let (written, reparsed) = commit_armv7_append_with_dependency(editor);
+    assert_elf32_append_metadata(&written, &reparsed);
+}
+
+#[test]
+fn armv7_split_append_padding_matches_thumb_mode() {
+    let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    let address = add_thumb_bx_lr(&mut editor, "thumb_padding");
+    let (written, reparsed) = commit_armv7_append_with_dependency(editor);
+    assert_split_append_padding(&written, &reparsed, address, 2, &[0x00, 0xbf]);
+}
+
+#[test]
+fn armv7_split_append_padding_matches_arm_mode() {
+    let container = Container::from_bytes(&libtool_checker_bytes()).expect("parse");
+    let mut editor = BinaryEditor::new(&container).expect("editor");
+    let address = add_arm_bx_lr(&mut editor, "arm_padding");
+    let (written, reparsed) = commit_armv7_append_with_dependency(editor);
+    assert_split_append_padding(&written, &reparsed, address, 4, &[0x00, 0xf0, 0x20, 0xe3]);
+}
+
 /// Resolve DT_NEEDED entries against the *current* DT_STRTAB
 /// vaddr rather than the section-named `.dynstr`. After
 /// `add_library_dependency`, DT_STRTAB points at a new dynstr

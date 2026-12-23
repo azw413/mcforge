@@ -481,8 +481,12 @@ fn pack_operand(
                     bits: 25,
                 });
             }
-            let h = ((displacement & 0x2) >> 1) as u32;
-            let words = displacement / 4;
+            // The decoder sign-extends imm24:H:0. Euclidean division
+            // keeps the word and halfword components consistent for
+            // negative displacements: -2 is words = -1, H = 1, whereas
+            // truncating division would incorrectly produce words = 0.
+            let words = displacement.div_euclid(4);
+            let h = (displacement.rem_euclid(4) / 2) as u32;
             if !(-(1i64 << 23)..(1i64 << 23)).contains(&words) {
                 return Err(EncodeError::BranchOutOfRange {
                     slot,
@@ -935,6 +939,35 @@ mod tests {
             })
             .expect("copied BL target");
         assert_eq!(copied_target, target);
+    }
+
+    #[test]
+    fn blx_immediate_round_trips_halfword_displacements() {
+        let row = match_generated(0xfa00_0000).expect("BLX immediate row");
+        assert_eq!(row.format, "blx\t%B");
+        let address = 0x400_0000u64;
+
+        for displacement in [-0x200_0000, -6, -2, 2, 6, 0x1ff_fffe] {
+            let target = (address as i64 + 8 + displacement) as u64;
+            let operands = vec![DecodedOperand::BranchTarget(target)];
+            let word = encode_with_row(row, &operands, address)
+                .unwrap_or_else(|err| panic!("encode displacement {displacement:#x}: {err:?}"));
+            let (decoded, unhandled) = decode_operands_from_format(row.format, word, address);
+            assert!(unhandled.is_empty(), "unhandled slots: {unhandled:?}");
+            let decoded_target = decoded.iter().find_map(|operand| match operand {
+                DecodedOperand::BranchTarget(target) => Some(*target),
+                _ => None,
+            });
+            assert_eq!(
+                decoded_target,
+                Some(target),
+                "displacement {displacement:#x} encoded as {word:#010x}"
+            );
+        }
+
+        let operands = vec![DecodedOperand::BranchTarget(address + 6)];
+        let word = encode_with_row(row, &operands, address).expect("encode BLX -2");
+        assert_eq!(word, 0xfbff_ffff);
     }
 
     #[test]

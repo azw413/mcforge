@@ -236,6 +236,41 @@ fn arm_inline_data_retargets_literal_load_when_data_is_shifted() {
 }
 
 #[test]
+fn thumb_conditional_branch_beyond_t3_range_is_widened() {
+    // Minimal conditional-branch IR, without row-tail OpaqueBits (whose
+    // preservation during Thumb widening is a separate IR redesign).
+    let branch = RewriteInstruction::<ThumbIsa> {
+        mnemonic: crate::isa::armv7::table_generated::ThumbMnemonicGenerated::B,
+        operands: vec![
+            RewriteOperand::Decoded(crate::isa::armv7::operand::DecodedOperand::Condition(0)),
+            RewriteOperand::Branch(Target::Absolute(0x50_0000)),
+        ],
+        original_address: Some(0x1000),
+        source_size: Some(2),
+        layout_size: None,
+    };
+    let container = container_with_text(0x1000, vec![0; 4]);
+    let plan = RewritePlan::from_instructions(vec![branch], Some(&container));
+    let layout = lay_out(&plan, 0x5000, Some(&container)).expect("widen far conditional branch");
+    let output = emit(&plan, &layout, Some(&container))
+        .expect("emit widened conditional branch")
+        .bytes;
+    assert_eq!(output.len(), 8);
+
+    let decoded = crate::isa::armv7::sweep::disassemble_bytes(0x5000, &output)
+        .expect("decode widened branch pair");
+    assert_eq!(decoded.len(), 2);
+    let far_target = decoded[1]
+        .operands
+        .iter()
+        .find_map(|operand| match operand {
+            crate::isa::armv7::operand::DecodedOperand::BranchTarget(target) => Some(*target),
+            _ => None,
+        });
+    assert_eq!(far_target, Some(0x50_0000));
+}
+
+#[test]
 fn thumb16_out_of_range_literal_is_a_layout_error() {
     // More than 1020 bytes of insertion puts a 16-bit literal load beyond
     // its forward-only reach. Layout must reject it before emission rather

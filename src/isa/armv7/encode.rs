@@ -1128,8 +1128,11 @@ fn pack_b_cond_wide_target(
     let s = (displacement >> 20) & 0x1;
     let imm6 = (raw_u >> 12) & 0x3f;
     let imm11 = (raw_u >> 1) & 0x7ff;
-    let j1 = (raw_u >> 17) & 0x1;
-    let j2 = (raw_u >> 18) & 0x1;
+    // T3 encodes the displacement as S:J2:J1:imm6:imm11:0.
+    // J1 is therefore displacement bit 18 and J2 bit 19 (not the
+    // adjacent imm6 bits at 17 and 18).
+    let j1 = (raw_u >> 18) & 0x1;
+    let j2 = (raw_u >> 19) & 0x1;
     place_field(word, 26, 26, s as u32);
     place_field(word, 16, 21, imm6);
     place_field(word, 13, 13, j1);
@@ -1324,6 +1327,45 @@ mod tests {
             matches!(err, EncodeError::RegisterOutOfRange { index: 9, .. }),
             "got: {err:?}"
         );
+    }
+
+    #[test]
+    fn conditional_b_w_round_trips_positive_and_negative_displacements() {
+        let row = match_generated(0xf000_8000, ThumbWidth::Word).expect("conditional B.W row");
+        assert!(
+            row.format.contains("b%22-25c.w"),
+            "unexpected row format: {}",
+            row.format
+        );
+        let address = 0x20_0000u64;
+
+        for displacement in [
+            -0x10_0000, -0x0e_0000, -0x04_0002, -2, 0, 2, 0x04_0000, 0x0f_fffe,
+        ] {
+            let target = (address as i64 + 4 + displacement) as u64;
+            let operands = vec![
+                DecodedOperand::Condition(0),
+                DecodedOperand::BranchTarget(target),
+            ];
+            let (word, width) = encode_with_row(row, &operands, address)
+                .unwrap_or_else(|err| panic!("encode displacement {displacement:#x}: {err:?}"));
+            assert_eq!(width, ThumbWidth::Word);
+
+            let (decoded, unhandled) = decode_operands_from_format(row.format, word, address, 4);
+            assert!(unhandled.is_empty(), "unhandled slots: {unhandled:?}");
+            let decoded_target = decoded.iter().find_map(|operand| match operand {
+                DecodedOperand::BranchTarget(target) => Some(*target),
+                _ => None,
+            });
+            assert_eq!(
+                decoded_target,
+                Some(target),
+                "displacement {displacement:#x} encoded as {word:#010x}"
+            );
+
+            let (round_trip, _) = encode_with_row(row, &decoded, address).expect("re-encode");
+            assert_eq!(round_trip, word, "displacement {displacement:#x}");
+        }
     }
 
     #[test]

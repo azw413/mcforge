@@ -50,10 +50,39 @@ use object::write::StringId;
 use object::Endianness;
 use std::collections::HashMap;
 
-/// Page alignment for appended segments. The input's PT_LOAD
-/// segments use 64 KiB alignment on aarch64; we match that so the
-/// dynamic linker accepts the new segment without complaint.
-pub(crate) const APPEND_PAGE_ALIGN: u64 = 0x10000;
+/// Minimum page alignment for appended segments.
+const MIN_APPEND_PAGE_ALIGN: u64 = 0x1000;
+/// Largest supported page alignment, also the fallback without load metadata.
+const MAX_APPEND_PAGE_ALIGN: u64 = 0x10000;
+
+/// Page alignment for an appended segment, derived from the strictest input
+/// `PT_LOAD`. This preserves 16/64 KiB ARM64 layouts without inflating 4 KiB
+/// ARMv7 outputs to a fixed 64 KiB boundary. Invalid or unsupported values
+/// are rejected rather than silently weakening the input's requirements.
+pub(crate) fn append_page_align(image: &ElfImage) -> Result<u64, ContainerWriteError> {
+    let mut strictest = None;
+    for header in image
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == elf::PT_LOAD)
+    {
+        let normalized = normalize_append_page_align(header.p_align)?;
+        strictest = Some(strictest.map_or(normalized, |current: u64| current.max(normalized)));
+    }
+    Ok(strictest.unwrap_or(MAX_APPEND_PAGE_ALIGN))
+}
+
+fn normalize_append_page_align(max_align: u64) -> Result<u64, ContainerWriteError> {
+    if max_align == 0 || max_align == 1 {
+        Ok(MIN_APPEND_PAGE_ALIGN)
+    } else if max_align.is_power_of_two() && max_align <= MAX_APPEND_PAGE_ALIGN {
+        Ok(max_align.max(MIN_APPEND_PAGE_ALIGN))
+    } else {
+        Err(ContainerWriteError::ObjectWrite(format!(
+            "unsupported ELF PT_LOAD alignment {max_align:#x}; expected a power of two no greater than 0x10000 (smaller values round up to 0x1000)"
+        )))
+    }
+}
 
 /// ARMv7 A32 `nop` (`0xe320f000`, little-endian).
 pub(crate) const ARM_NOP_PADDING: [u8; 4] = [0x00, 0xf0, 0x20, 0xe3];
@@ -68,8 +97,8 @@ pub(crate) const THUMB_NOP_PADDING: [u8; 2] = [0x00, 0xbf];
 /// and lays out the bytes against that address.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct AppendedSegment {
-    /// Virtual address the new segment loads at. Must be page-aligned
-    /// to [`APPEND_PAGE_ALIGN`] and beyond the input's mapped range.
+    /// Virtual address the new segment loads at. Must be aligned to
+    /// [`append_page_align`] and beyond the input's mapped range.
     pub vaddr: u64,
     /// Bytes of the new segment, laid out so any internal
     /// PC-relative references resolve correctly when interpreted
@@ -147,41 +176,51 @@ struct CodeDataSplit {
     code_split: u64,
 }
 
-fn compute_code_data_split(appended: &AppendedSegment) -> CodeDataSplit {
+fn compute_code_data_split(
+    appended: &AppendedSegment,
+    page_align: u64,
+) -> Result<CodeDataSplit, ContainerWriteError> {
     let total = appended.bytes.len() as u64;
     let code_len = appended.code_len;
-    if code_len == 0 || code_len >= total {
-        return CodeDataSplit { code_split: 0 };
+    if code_len == 0 || code_len == total {
+        return Ok(CodeDataSplit { code_split: 0 });
     }
-    // The editor must have page-aligned code_len. If not,
-    // the data half's vaddr won't satisfy ELF's
-    // `vaddr % page == file_offset % page` rule. Detect and
-    // fail loudly instead of silently corrupting layout.
-    if !code_len.is_multiple_of(APPEND_PAGE_ALIGN) {
-        // Not strictly fatal — many test fixtures use small
-        // code_len without a real page alignment. Log via
-        // eprintln (no log dep in this crate); writer
-        // continues with a single PT_LOAD by zeroing
-        // code_split. Production callers that hit this
-        // should ensure pre-padding.
-        return CodeDataSplit { code_split: 0 };
+    if code_len > total {
+        return Err(ContainerWriteError::ObjectWrite(format!(
+            "appended code length {code_len:#x} exceeds segment length {total:#x}"
+        )));
     }
-    CodeDataSplit {
+    // The data half's vaddr must satisfy ELF's
+    // `vaddr % page == file_offset % page` rule. Never fall back to a
+    // single potentially W+X segment when that invariant is not met.
+    if !code_len.is_multiple_of(page_align) {
+        return Err(ContainerWriteError::ObjectWrite(format!(
+            "appended code/data split {code_len:#x} is not aligned to {page_align:#x}"
+        )));
+    }
+    Ok(CodeDataSplit {
         code_split: code_len,
-    }
+    })
 }
 
 /// Pick a virtual address for an appended segment: the maximum
 /// vaddr the input's PT_LOAD segments reach, page-aligned up.
-pub(crate) fn pick_append_vaddr(image: &ElfImage) -> u64 {
-    let max_input_vaddr = image
+pub(crate) fn pick_append_vaddr(image: &ElfImage) -> Result<u64, ContainerWriteError> {
+    let mut max_input_vaddr = 0;
+    for header in image
         .program_headers
         .iter()
-        .filter(|p| p.p_type == elf::PT_LOAD)
-        .map(|p| p.p_vaddr.saturating_add(p.p_memsz))
-        .max()
-        .unwrap_or(0);
-    align_up(max_input_vaddr, APPEND_PAGE_ALIGN)
+        .filter(|header| header.p_type == elf::PT_LOAD)
+    {
+        let end = header.p_vaddr.checked_add(header.p_memsz).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite(format!(
+                "input PT_LOAD range at {:#x} with memory size {:#x} overflows",
+                header.p_vaddr, header.p_memsz
+            ))
+        })?;
+        max_input_vaddr = max_input_vaddr.max(end);
+    }
+    append_align_up(image, max_input_vaddr)
 }
 
 pub fn write(container: &Container) -> Result<Vec<u8>, ContainerWriteError> {
@@ -584,9 +623,18 @@ fn write_with_appended_segment(
     // Pick the new segment's virtual address. Make sure we're past
     // the grown section's nominal end too, since some inputs have a
     // lone trailing section that's not in any PT_LOAD's memsz.
-    let base_vaddr = pick_append_vaddr(image);
-    let new_seg_vaddr = base_vaddr.max(grown_section.address + grown.original_extent);
-    let new_seg_vaddr = align_up(new_seg_vaddr, APPEND_PAGE_ALIGN);
+    let base_vaddr = pick_append_vaddr(image)?;
+    let grown_end = grown_section
+        .address
+        .checked_add(grown.original_extent)
+        .ok_or_else(|| {
+            ContainerWriteError::ObjectWrite(format!(
+                "grown section range at {:#x} with extent {:#x} overflows",
+                grown_section.address, grown.original_extent
+            ))
+        })?;
+    let new_seg_vaddr = append_align_up(image, base_vaddr.max(grown_end))?;
+    validate_append_range(container, new_seg_vaddr, grown_section.bytes.len() as u64)?;
 
     // Build the original-extent stub bytes: NOPs everywhere except
     // at function entry points, which become trampolines forwarding
@@ -649,9 +697,14 @@ pub(crate) fn write_with_appended_segment_inner(
     // For `code_len = 0` (all-data) or `code_len ==
     // bytes.len()` (all-code) we emit a single PT_LOAD as
     // before; the split fields are zeroed.
-    let split = compute_code_data_split(&appended);
+    let page_align = append_page_align(image)?;
+    let split = compute_code_data_split(&appended, page_align)?;
     let new_seg_filesz = appended.bytes.len() as u64;
     let new_seg_memsz = new_seg_filesz;
+    validate_append_range(container, new_seg_vaddr, new_seg_filesz)?;
+    if let Some(writable) = writable.as_ref() {
+        validate_append_range(container, writable.vaddr, writable.bytes.len() as u64)?;
+    }
 
     // ---------------------------------------------------------------
     // Drive Writer through reserve / write phases. Original sections
@@ -815,16 +868,19 @@ pub(crate) fn write_with_appended_segment_inner(
     // coverage (which runs from the code offset through the trailing
     // PHT) never overlaps it.
     let writable_file_offset = writable.as_ref().map(|w| {
-        writer.write_align(APPEND_PAGE_ALIGN as usize);
-        writer.reserve(w.bytes.len(), APPEND_PAGE_ALIGN as usize) as u64
+        writer.write_align(page_align as usize);
+        writer.reserve(w.bytes.len(), page_align as usize) as u64
     });
 
     // Reserve the appended segment's bytes at a fresh, page-aligned
     // file offset. Place it after the section header table so all
     // earlier offsets stay valid.
-    writer.write_align(APPEND_PAGE_ALIGN as usize);
-    let appended_file_offset =
-        writer.reserve(new_seg_filesz as usize, APPEND_PAGE_ALIGN as usize) as u64;
+    writer.write_align(page_align as usize);
+    let appended_file_offset = writer.reserve(new_seg_filesz as usize, page_align as usize) as u64;
+    validate_append_file_range(container, appended_file_offset, new_seg_filesz)?;
+    if let (Some(writable), Some(offset)) = (writable.as_ref(), writable_file_offset) {
+        validate_append_file_range(container, offset, writable.bytes.len() as u64)?;
+    }
 
     // Finally reserve the program header table at the end. We
     // reserve_program_headers *late* so its offset reflects the
@@ -952,7 +1008,7 @@ pub(crate) fn write_with_appended_segment_inner(
             sh_size: w.bytes.len() as u64,
             sh_link: 0,
             sh_info: 0,
-            sh_addralign: APPEND_PAGE_ALIGN,
+            sh_addralign: page_align,
             sh_entsize: 0,
         });
     }
@@ -963,10 +1019,10 @@ pub(crate) fn write_with_appended_segment_inner(
     // bytes), then the appended segment. write_align matches each
     // reserve call.
     if let Some(w) = writable.as_ref() {
-        writer.write_align(APPEND_PAGE_ALIGN as usize);
+        writer.write_align(page_align as usize);
         writer.write(&w.bytes);
     }
-    writer.write_align(APPEND_PAGE_ALIGN as usize);
+    writer.write_align(page_align as usize);
     writer.write(&appended.bytes);
 
     // Program header table at end. If a phdr's p_vaddr falls
@@ -1000,10 +1056,36 @@ pub(crate) fn write_with_appended_segment_inner(
         + 1
         + appended_pt_load_count as u64
         + writable_pt_load_count as u64;
-    let pht_file_offset =
-        (appended_file_offset + new_seg_filesz + elf_align - 1) & !(elf_align - 1);
-    let pht_size = phdr_count * phdr_entry_size;
-    let pht_vaddr = new_seg_vaddr + (pht_file_offset - appended_file_offset);
+    let overflow = |message: &str| ContainerWriteError::ObjectWrite(message.to_string());
+    let pht_size = phdr_count
+        .checked_mul(phdr_entry_size)
+        .ok_or_else(|| overflow("ELF program-header size overflows"))?;
+    let appended_file_end = appended_file_offset
+        .checked_add(new_seg_filesz)
+        .ok_or_else(|| overflow("appended ELF file range overflows"))?;
+    let pht_file_offset = align_up_checked(appended_file_end, elf_align)
+        .ok_or_else(|| overflow("ELF program-header file offset overflows"))?;
+    let pht_vaddr = new_seg_vaddr
+        .checked_add(
+            pht_file_offset
+                .checked_sub(appended_file_offset)
+                .ok_or_else(|| overflow("ELF program-header file range underflows"))?,
+        )
+        .ok_or_else(|| overflow("ELF program-header virtual address overflows"))?;
+    // Cover the program-header table — bionic verifies the
+    // runtime PHT address lies within some PT_LOAD; otherwise
+    // it rejects with `loaded phdr ... not in loadable segment`.
+    let pht_end = pht_file_offset
+        .checked_add(pht_size)
+        .ok_or_else(|| overflow("ELF program-header file range overflows"))?;
+    let total_cover = pht_end
+        .checked_sub(appended_file_offset)
+        .ok_or_else(|| overflow("ELF appended coverage underflows"))?;
+    validate_append_file_range(container, appended_file_offset, total_cover)?;
+    validate_append_range(container, new_seg_vaddr, total_cover)?;
+    let new_seg_end = new_seg_vaddr
+        .checked_add(new_seg_filesz)
+        .ok_or_else(|| overflow("appended ELF virtual range overflows"))?;
     writer.write_program_header(&ProgramHeader {
         p_type: elf::PT_PHDR,
         p_flags: elf::PF_R,
@@ -1015,10 +1097,14 @@ pub(crate) fn write_with_appended_segment_inner(
         p_align: elf_align,
     });
     for phdr in &phdrs_to_emit {
-        let p_offset = if phdr.p_vaddr >= new_seg_vaddr
-            && phdr.p_vaddr + phdr.p_filesz <= new_seg_vaddr + new_seg_filesz
-        {
-            appended_file_offset + (phdr.p_vaddr - new_seg_vaddr)
+        let phdr_end = phdr
+            .p_vaddr
+            .checked_add(phdr.p_filesz)
+            .ok_or_else(|| overflow("input program-header virtual range overflows"))?;
+        let p_offset = if phdr.p_vaddr >= new_seg_vaddr && phdr_end <= new_seg_end {
+            appended_file_offset
+                .checked_add(phdr.p_vaddr - new_seg_vaddr)
+                .ok_or_else(|| overflow("relocated program-header file offset overflows"))?
         } else {
             phdr.p_offset
         };
@@ -1033,11 +1119,6 @@ pub(crate) fn write_with_appended_segment_inner(
             p_align: phdr.p_align,
         });
     }
-    // Cover the program-header table — bionic verifies the
-    // runtime PHT address lies within some PT_LOAD; otherwise
-    // it rejects with `loaded phdr ... not in loadable segment`.
-    let pht_end = pht_file_offset + phdr_count * phdr_entry_size;
-    let total_cover = pht_end - appended_file_offset;
 
     // The writable segment's own R+W PT_LOAD, emitted before the code
     // PT_LOAD(s) so PT_LOADs ascend by vaddr (it sits below the code
@@ -1053,7 +1134,7 @@ pub(crate) fn write_with_appended_segment_inner(
             p_paddr: w.vaddr,
             p_filesz: wlen,
             p_memsz: wlen,
-            p_align: APPEND_PAGE_ALIGN,
+            p_align: page_align,
         });
     }
 
@@ -1077,9 +1158,19 @@ pub(crate) fn write_with_appended_segment_inner(
             p_paddr: new_seg_vaddr,
             p_filesz: total_cover,
             p_memsz: total_cover,
-            p_align: APPEND_PAGE_ALIGN,
+            p_align: page_align,
         });
     } else {
+        let data_file_offset = appended_file_offset
+            .checked_add(split.code_split)
+            .ok_or_else(|| overflow("split ELF data file offset overflows"))?;
+        let data_vaddr = new_seg_vaddr
+            .checked_add(split.code_split)
+            .ok_or_else(|| overflow("split ELF data virtual address overflows"))?;
+        let data_len = total_cover
+            .checked_sub(split.code_split)
+            .ok_or_else(|| overflow("split ELF data length underflows"))?;
+        validate_append_range(container, data_vaddr, data_len)?;
         writer.write_program_header(&ProgramHeader {
             p_type: elf::PT_LOAD,
             p_flags: elf::PF_R | elf::PF_X,
@@ -1088,17 +1179,17 @@ pub(crate) fn write_with_appended_segment_inner(
             p_paddr: new_seg_vaddr,
             p_filesz: split.code_split,
             p_memsz: split.code_split,
-            p_align: APPEND_PAGE_ALIGN,
+            p_align: page_align,
         });
         writer.write_program_header(&ProgramHeader {
             p_type: elf::PT_LOAD,
             p_flags: elf::PF_R | elf::PF_W,
-            p_offset: appended_file_offset + split.code_split,
-            p_vaddr: new_seg_vaddr + split.code_split,
-            p_paddr: new_seg_vaddr + split.code_split,
-            p_filesz: total_cover - split.code_split,
-            p_memsz: total_cover - split.code_split,
-            p_align: APPEND_PAGE_ALIGN,
+            p_offset: data_file_offset,
+            p_vaddr: data_vaddr,
+            p_paddr: data_vaddr,
+            p_filesz: data_len,
+            p_memsz: data_len,
+            p_align: page_align,
         });
     }
     let _ = new_seg_memsz;
@@ -1162,11 +1253,13 @@ fn build_original_extent_stub_x86(
         }
         let symbol_offset = symbol.address - section.address;
         let trampoline_address = section.address + symbol_offset;
-        let target_address = new_seg_vaddr + symbol_offset;
+        let target_address = new_seg_vaddr.checked_add(symbol_offset).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite("trampoline target address overflows".into())
+        })?;
 
         // `jmp rel32`: displacement is relative to the END of the 5-byte jump.
-        let displacement = target_address as i64 - (trampoline_address as i64 + 5);
-        if !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&displacement) {
+        let displacement = i128::from(target_address) - (i128::from(trampoline_address) + 5);
+        if !(i128::from(i32::MIN)..=i128::from(i32::MAX)).contains(&displacement) {
             return Err(ContainerWriteError::ObjectWrite(format!(
                 "x86 trampoline displacement for {} ({displacement}) exceeds rel32 range",
                 symbol.name,
@@ -1210,9 +1303,11 @@ fn build_original_extent_stub_aarch64(
         }
         let symbol_offset = symbol.address - section.address;
         let trampoline_address = section.address + symbol_offset;
-        let target_address = new_seg_vaddr + symbol_offset;
+        let target_address = new_seg_vaddr.checked_add(symbol_offset).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite("trampoline target address overflows".into())
+        })?;
 
-        let displacement_bytes = target_address as i64 - trampoline_address as i64;
+        let displacement_bytes = i128::from(target_address) - i128::from(trampoline_address);
         if displacement_bytes % 4 != 0 {
             return Err(ContainerWriteError::ObjectWrite(format!(
                 "trampoline target {target_address:#x} for {} not 4-aligned \
@@ -1221,7 +1316,7 @@ fn build_original_extent_stub_aarch64(
             )));
         }
         let displacement_words = displacement_bytes / 4;
-        if !(-(1 << 25)..(1 << 25)).contains(&displacement_words) {
+        if !(-(1i128 << 25)..(1i128 << 25)).contains(&displacement_words) {
             return Err(ContainerWriteError::ObjectWrite(format!(
                 "trampoline displacement for {} ({} words) exceeds \
                  b imm26 range",
@@ -1473,9 +1568,11 @@ fn build_original_extent_stub_arm(
         }
         let symbol_offset = entry_addr - section.address;
         let trampoline_address = section.address + symbol_offset;
-        let target_address = new_seg_vaddr + symbol_offset;
+        let target_address = new_seg_vaddr.checked_add(symbol_offset).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite("trampoline target address overflows".into())
+        })?;
 
-        let displacement_bytes = target_address as i64 - trampoline_address as i64;
+        let displacement_bytes = i128::from(target_address) - i128::from(trampoline_address);
         let dst = symbol_offset as usize;
 
         if is_thumb {
@@ -1488,7 +1585,7 @@ fn build_original_extent_stub_arm(
                     symbol.name,
                 )));
             }
-            if !(-(1 << 24)..(1 << 24)).contains(&off) {
+            if !(-(1i128 << 24)..(1i128 << 24)).contains(&off) {
                 return Err(ContainerWriteError::ObjectWrite(format!(
                     "Thumb trampoline displacement for {} ({} bytes) exceeds B.W range",
                     symbol.name, off,
@@ -1527,7 +1624,7 @@ fn build_original_extent_stub_arm(
                 )));
             }
             let imm24 = (displacement_bytes - 8) / 4;
-            if !(-(1 << 23)..(1 << 23)).contains(&imm24) {
+            if !(-(1i128 << 23)..(1i128 << 23)).contains(&imm24) {
                 return Err(ContainerWriteError::ObjectWrite(format!(
                     "ARM trampoline displacement for {} ({} words) exceeds B imm24 range",
                     symbol.name, imm24,
@@ -1547,13 +1644,66 @@ fn build_original_extent_stub_arm(
     Ok(bytes)
 }
 
-fn align_up(value: u64, align: u64) -> u64 {
-    let r = value % align;
-    if r == 0 {
-        value
+fn align_up_checked(value: u64, align: u64) -> Option<u64> {
+    let remainder = value % align;
+    if remainder == 0 {
+        Some(value)
     } else {
-        value + (align - r)
+        value.checked_add(align - remainder)
     }
+}
+
+pub(crate) fn append_align_up(image: &ElfImage, value: u64) -> Result<u64, ContainerWriteError> {
+    let page_align = append_page_align(image)?;
+    align_up_checked(value, page_align).ok_or_else(|| {
+        ContainerWriteError::ObjectWrite(format!(
+            "appended ELF address overflow while aligning {value:#x} to {page_align:#x}"
+        ))
+    })
+}
+
+pub(crate) fn validate_append_file_range(
+    container: &Container,
+    start: u64,
+    len: u64,
+) -> Result<(), ContainerWriteError> {
+    let end = start.checked_add(len).ok_or_else(|| {
+        ContainerWriteError::ObjectWrite(format!(
+            "appended ELF file range at {start:#x} with length {len:#x} overflows"
+        ))
+    })?;
+    let is_64 = matches!(
+        container.architecture,
+        Architecture::Aarch64 | Architecture::X86_64
+    );
+    if !is_64 && (start > u64::from(u32::MAX) || end > u64::from(u32::MAX) + 1) {
+        return Err(ContainerWriteError::ObjectWrite(format!(
+            "appended ELF32 file range {start:#x}..{end:#x} exceeds the 4 GiB file space"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_append_range(
+    container: &Container,
+    start: u64,
+    len: u64,
+) -> Result<(), ContainerWriteError> {
+    let end = start.checked_add(len).ok_or_else(|| {
+        ContainerWriteError::ObjectWrite(format!(
+            "appended ELF range at {start:#x} with length {len:#x} overflows"
+        ))
+    })?;
+    let is_64 = matches!(
+        container.architecture,
+        Architecture::Aarch64 | Architecture::X86_64
+    );
+    if !is_64 && (start > u64::from(u32::MAX) || end > u64::from(u32::MAX) + 1) {
+        return Err(ContainerWriteError::ObjectWrite(format!(
+            "appended ELF32 range {start:#x}..{end:#x} exceeds the 4 GiB address space"
+        )));
+    }
+    Ok(())
 }
 
 fn default_sh_flags_for_kind(kind: SectionKind) -> u64 {
@@ -1624,6 +1774,96 @@ mod tests {
     use super::*;
     use crate::container::{BinaryFormat, Symbol, SymbolBinding, SymbolId, SymbolKind};
 
+    #[test]
+    fn append_alignment_normalizes_page_sizes_and_rejects_unsupported_values() {
+        for (input, expected) in [
+            (0, 0x1000),
+            (1, 0x1000),
+            (0x800, 0x1000),
+            (0x1000, 0x1000),
+            (0x4000, 0x4000),
+            (0x10000, 0x10000),
+        ] {
+            assert_eq!(
+                normalize_append_page_align(input).expect("supported alignment"),
+                expected,
+                "{input:#x}"
+            );
+        }
+        for input in [0x3000, 0x20000, u64::MAX] {
+            assert!(
+                normalize_append_page_align(input).is_err(),
+                "{input:#x} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn append_alignment_uses_the_strictest_input_load() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/elf-armv7-android-arm-init.so");
+        let bytes = std::fs::read(path).expect("read ARMv7 alignment fixture");
+        let mut container = Container::from_bytes(&bytes).expect("parse ARMv7 fixture");
+        let image = container.elf_image.as_mut().expect("ELF image");
+        assert_eq!(append_page_align(image).expect("4 KiB alignment"), 0x1000);
+        assert!(append_align_up(image, u64::MAX).is_err());
+
+        let mut loads = image
+            .program_headers
+            .iter_mut()
+            .filter(|header| header.p_type == elf::PT_LOAD);
+        loads.next().expect("first PT_LOAD").p_align = 0x4000;
+        for header in loads {
+            header.p_align = 0x1000;
+        }
+        assert_eq!(append_page_align(image).expect("16 KiB alignment"), 0x4000);
+
+        image
+            .program_headers
+            .iter_mut()
+            .filter(|header| header.p_type == elf::PT_LOAD)
+            .nth(1)
+            .expect("second PT_LOAD")
+            .p_align = 0x3000;
+        assert!(
+            append_page_align(image).is_err(),
+            "an invalid lower alignment must not be hidden by a valid maximum"
+        );
+    }
+
+    #[test]
+    fn append_range_enforces_the_elf32_address_space() {
+        let container = arm_container(Vec::new());
+        assert!(validate_append_range(&container, u64::from(u32::MAX), 1).is_ok());
+        assert!(validate_append_range(&container, u64::from(u32::MAX), 2).is_err());
+        assert!(validate_append_range(&container, u64::from(u32::MAX) + 1, 0).is_err());
+        assert!(validate_append_range(&container, u64::MAX, 2).is_err());
+        assert!(validate_append_file_range(&container, u64::from(u32::MAX), 1).is_ok());
+        assert!(validate_append_file_range(&container, u64::from(u32::MAX), 2).is_err());
+        assert!(validate_append_file_range(&container, u64::from(u32::MAX) + 1, 0).is_err());
+
+        let mut container64 = container;
+        container64.architecture = Architecture::Aarch64;
+        assert!(validate_append_range(&container64, u64::from(u32::MAX) + 1, 0x1000).is_ok());
+        assert!(validate_append_file_range(&container64, u64::from(u32::MAX) + 1, 0x1000).is_ok());
+    }
+
+    #[test]
+    fn code_data_split_rejects_misaligned_code_prefixes() {
+        let mut appended = AppendedSegment::new(0x1000, vec![0; 0x1004]);
+        appended.code_len = 4;
+        assert!(compute_code_data_split(&appended, 0x1000).is_err());
+        appended.code_len = 0x1000;
+        assert_eq!(
+            compute_code_data_split(&appended, 0x1000)
+                .expect("aligned split")
+                .code_split,
+            0x1000
+        );
+        appended.code_len = 0x1008;
+        assert!(compute_code_data_split(&appended, 0x1000).is_err());
+    }
+
     fn arm_container(symbols: Vec<Symbol>) -> Container {
         Container {
             format: BinaryFormat::Elf,
@@ -1693,6 +1933,38 @@ mod tests {
         assert_eq!(&bytes[0..8], ARM_NOP_PADDING.repeat(2));
         assert_eq!(&bytes[8..12], THUMB_NOP_PADDING.repeat(2));
         assert_eq!(&bytes[12..16], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn trampoline_displacements_reject_extreme_addresses_without_wrapping() {
+        let container = arm_container(vec![arm_symbol(
+            0,
+            "arm_function",
+            0x1000,
+            SymbolKind::Function,
+        )]);
+        let far_above_i64 = 0x8000_0000_0000_1000;
+        assert!(build_original_extent_stub_x86(
+            &container.sections[0],
+            16,
+            far_above_i64,
+            &container
+        )
+        .is_err());
+        assert!(build_original_extent_stub_aarch64(
+            &container.sections[0],
+            16,
+            far_above_i64,
+            &container
+        )
+        .is_err());
+        assert!(build_original_extent_stub_arm(
+            &container.sections[0],
+            16,
+            far_above_i64,
+            &container
+        )
+        .is_err());
     }
 
     #[test]

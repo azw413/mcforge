@@ -125,7 +125,7 @@ impl BinaryState {
             .as_ref()
             .map(|s| s.bytes.len() as u64)
             .unwrap_or(0);
-        let cumulative_offset = (raw_cumulative + 3) & !3;
+        let cumulative_offset = self.align_append_offset(raw_cumulative, 4)?;
         if cumulative_offset > raw_cumulative {
             let state = self.appended.get_or_insert(AppendedFunctionsState {
                 segment_vaddr,
@@ -138,7 +138,7 @@ impl BinaryState {
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
-        let function_vaddr = segment_vaddr + cumulative_offset;
+        let function_vaddr = self.append_vaddr(segment_vaddr, cumulative_offset, body_bytes)?;
 
         // Register the symbol in the container *before* laying out
         // the function so the function's body can refer to itself
@@ -287,7 +287,7 @@ impl BinaryState {
             .as_ref()
             .map(|s| s.bytes.len() as u64)
             .unwrap_or(0);
-        let cumulative_offset = (raw_cumulative + 3) & !3;
+        let cumulative_offset = self.align_append_offset(raw_cumulative, 4)?;
         if cumulative_offset > raw_cumulative {
             let state = self.appended.get_or_insert(AppendedFunctionsState {
                 segment_vaddr,
@@ -300,7 +300,7 @@ impl BinaryState {
             });
             state.bytes.resize(cumulative_offset as usize, 0);
         }
-        let function_vaddr = segment_vaddr + cumulative_offset;
+        let function_vaddr = self.append_vaddr(segment_vaddr, cumulative_offset, 0)?;
 
         // Register the symbol before layout so the body can self-reference.
         let symbol_id = SymbolId(self.container.symbols.len());
@@ -529,6 +529,14 @@ impl BinaryState {
         };
 
         // Pad cumulative bytes up to the requested alignment.
+        let cumulative = self
+            .appended
+            .as_ref()
+            .map(|state| state.bytes.len() as u64)
+            .unwrap_or(0);
+        let aligned_cumulative = self.align_append_offset(cumulative, align)?;
+        let blob_vaddr =
+            self.append_vaddr(segment_vaddr, aligned_cumulative, bytes.len() as u64)?;
         let state = self.appended.get_or_insert(AppendedFunctionsState {
             segment_vaddr,
             bytes: Vec::new(),
@@ -538,17 +546,9 @@ impl BinaryState {
             pe_runtime_functions: Vec::new(),
             pe_tls_callbacks: Vec::new(),
         });
-        let cumulative = state.bytes.len() as u64;
-        let aligned_cumulative = if align <= 1 {
-            cumulative
-        } else {
-            (cumulative + align - 1) & !(align - 1)
-        };
         if aligned_cumulative > cumulative {
             state.bytes.resize(aligned_cumulative as usize, 0);
         }
-
-        let blob_vaddr = state.segment_vaddr + aligned_cumulative;
         // Retain the raw bytes (base-independent) at their aligned offset so
         // the Mach-O commit fallback can copy them verbatim when re-emitting
         // the payload at a fresh segment base.
@@ -619,20 +619,21 @@ impl BinaryState {
             Some(state) => state.segment_vaddr,
             None => self.pick_append_vaddr()?,
         };
+        let cumulative = self
+            .appended_writable
+            .as_ref()
+            .map(|state| state.bytes.len() as u64)
+            .unwrap_or(0);
+        let aligned_cumulative = self.align_append_offset(cumulative, align)?;
+        let blob_vaddr =
+            self.append_vaddr(segment_vaddr, aligned_cumulative, bytes.len() as u64)?;
         let state = self.appended_writable.get_or_insert(WritableState {
             segment_vaddr,
             bytes: Vec::new(),
         });
-        let cumulative = state.bytes.len() as u64;
-        let aligned_cumulative = if align <= 1 {
-            cumulative
-        } else {
-            (cumulative + align - 1) & !(align - 1)
-        };
         if aligned_cumulative > cumulative {
             state.bytes.resize(aligned_cumulative as usize, 0);
         }
-        let blob_vaddr = state.segment_vaddr + aligned_cumulative;
         state.bytes.extend_from_slice(bytes);
 
         let symbol_id = SymbolId(self.container.symbols.len());

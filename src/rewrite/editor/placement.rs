@@ -407,25 +407,46 @@ impl BinaryState {
                     .elf_image
                     .as_ref()
                     .ok_or(EditError::AppendMissingElfImage)?;
-                let mut floor = image
+                let mut floor = 0;
+                for header in image
                     .program_headers
                     .iter()
-                    .filter(|p| p.p_type == object::elf::PT_LOAD)
-                    .map(|p| p.p_vaddr.saturating_add(p.p_memsz))
-                    .max()
-                    .unwrap_or(0);
+                    .filter(|header| header.p_type == object::elf::PT_LOAD)
+                {
+                    let end = header.p_vaddr.checked_add(header.p_memsz).ok_or_else(|| {
+                        ContainerWriteError::ObjectWrite(format!(
+                            "input PT_LOAD range at {:#x} with memory size {:#x} overflows",
+                            header.p_vaddr, header.p_memsz
+                        ))
+                    })?;
+                    floor = floor.max(end);
+                }
                 // Sit above any already-placed appended region so the
                 // code and writable segments never overlap (whichever
                 // was allocated first keeps the lower vaddr).
                 if let Some(a) = &self.appended {
-                    floor = floor.max(a.segment_vaddr + a.bytes.len() as u64);
+                    let end = a
+                        .segment_vaddr
+                        .checked_add(a.bytes.len() as u64)
+                        .ok_or_else(|| {
+                            ContainerWriteError::ObjectWrite("appended ELF range overflows".into())
+                        })?;
+                    floor = floor.max(end);
                 }
                 if let Some(w) = &self.appended_writable {
-                    floor = floor.max(w.segment_vaddr + w.bytes.len() as u64);
+                    let end = w
+                        .segment_vaddr
+                        .checked_add(w.bytes.len() as u64)
+                        .ok_or_else(|| {
+                            ContainerWriteError::ObjectWrite("writable ELF range overflows".into())
+                        })?;
+                    floor = floor.max(end);
                 }
-                const PAGE: u64 = 0x10000;
-                let aligned = (floor + PAGE - 1) & !(PAGE - 1);
-                Ok(aligned.max(PAGE))
+                let page_align = crate::container::elf_writer::append_page_align(image)?;
+                let aligned = crate::container::elf_writer::append_align_up(image, floor)?;
+                let aligned = aligned.max(page_align);
+                crate::container::elf_writer::validate_append_range(&self.container, aligned, 0)?;
+                Ok(aligned)
             }
             crate::container::BinaryFormat::Macho => {
                 let image = self
@@ -980,6 +1001,29 @@ impl BinaryState {
             .collect())
     }
 
+    pub(super) fn align_append_offset(&self, value: u64, align: u64) -> Result<u64, EditError> {
+        if align <= 1 {
+            return Ok(value);
+        }
+        if !align.is_power_of_two() {
+            return Err(EditError::InvalidAlignment);
+        }
+        let aligned = value.checked_add(align - 1).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite("append offset alignment overflows".into())
+        })?;
+        Ok(aligned & !(align - 1))
+    }
+
+    pub(super) fn append_vaddr(&self, base: u64, offset: u64, len: u64) -> Result<u64, EditError> {
+        let address = base.checked_add(offset).ok_or_else(|| {
+            ContainerWriteError::ObjectWrite("appended address addition overflows".into())
+        })?;
+        if self.container.format == crate::container::BinaryFormat::Elf {
+            crate::container::elf_writer::validate_append_range(&self.container, address, len)?;
+        }
+        Ok(address)
+    }
+
     /// The vaddr the next [`Self::add_data`] with this `align` will assign — without
     /// appending anything. Lets a caller build position-dependent appended content
     /// (e.g. a blob that must reference other sections by a fixed delta) before
@@ -994,11 +1038,7 @@ impl BinaryState {
             .as_ref()
             .map(|s| s.bytes.len() as u64)
             .unwrap_or(0);
-        let aligned_cumulative = if align <= 1 {
-            cumulative
-        } else {
-            (cumulative + align - 1) & !(align - 1)
-        };
-        Ok(segment_vaddr + aligned_cumulative)
+        let aligned_cumulative = self.align_append_offset(cumulative, align)?;
+        self.append_vaddr(segment_vaddr, aligned_cumulative, 0)
     }
 }

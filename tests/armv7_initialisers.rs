@@ -402,6 +402,38 @@ fn check_append(mode: &str, thumb: bool, with_init: bool) {
     let output = Container::from_bytes(&written).expect("reparse append");
     let output_dynamic = dynamic(&written, &output);
 
+    assert!(
+        written.len() < 0x10000,
+        "tiny {mode} fixture grew from {} to {} bytes with fixed 64 KiB padding",
+        input.len(),
+        written.len()
+    );
+
+    let expected_align = original
+        .elf_image
+        .as_ref()
+        .expect("original ELF image")
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == PT_LOAD)
+        .map(|header| header.p_align)
+        .max()
+        .expect("original PT_LOAD alignment");
+    assert_eq!(expected_align, 0x1000, "fixture uses 4 KiB pages");
+    for header in output
+        .elf_image
+        .as_ref()
+        .expect("output ELF image")
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == PT_LOAD)
+    {
+        assert_eq!(
+            header.p_align, expected_align,
+            "appended PT_LOAD must preserve the input page alignment"
+        );
+    }
+
     let new_init_vaddr = tag(&output_dynamic, DT_INIT_ARRAY);
     let new_init_size = tag(&output_dynamic, DT_INIT_ARRAYSZ) as usize;
     assert_eq!(new_init_size, original_init_size + 4);

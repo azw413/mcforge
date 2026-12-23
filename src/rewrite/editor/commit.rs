@@ -571,7 +571,7 @@ fn commit_elf_append(input: ElfAppendCommit<'_>) -> Result<Vec<u8>, EditError> {
     // If the segment will mix code (function bodies
     // already in `appended.bytes`) with data (rebuilt
     // dynsym/dynstr or relocated `.dynamic`), pad the
-    // code prefix up to APPEND_PAGE_ALIGN here, BEFORE
+    // code prefix up to the input's page alignment here, BEFORE
     // any extension routine assigns vaddrs to data.
     // Reason: the writer emits two PT_LOADs for split
     // segments (Android refuses W+X), so code and
@@ -590,8 +590,7 @@ fn commit_elf_append(input: ElfAppendCommit<'_>) -> Result<Vec<u8>, EditError> {
             || !pending_appended_init_slots.is_empty());
     if needs_split {
         let cur = appended.bytes.len() as u64;
-        let aligned = (cur + crate::container::elf_writer::APPEND_PAGE_ALIGN - 1)
-            & !(crate::container::elf_writer::APPEND_PAGE_ALIGN - 1);
+        let aligned = crate::container::elf_writer::append_align_up(&image, cur)?;
         let pad = (aligned - cur) as usize;
         if pad > 0 {
             if updated.architecture == Architecture::Arm {

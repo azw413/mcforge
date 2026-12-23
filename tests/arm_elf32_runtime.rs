@@ -246,14 +246,77 @@ fn run_initialiser_host(library_path: &str) -> String {
         .to_string()
 }
 
+fn initialiser_fixture_name(mode: &str, page_align: u64) -> String {
+    let suffix = match page_align {
+        0x1000 => "-4k",
+        0x4000 => "-16k",
+        0x10000 => "",
+        _ => panic!("unsupported test page alignment {page_align:#x}"),
+    };
+    format!("libinitialiser-{mode}{suffix}.so")
+}
+
+fn assert_runtime_page_layout(
+    input: &[u8],
+    written: &[u8],
+    page_align: u64,
+    position: InitialiserPosition,
+) {
+    let original = Container::from_bytes(input).expect("parse original runtime library");
+    let output = Container::from_bytes(written).expect("parse rewritten runtime library");
+    let original_loads = original
+        .elf_image
+        .as_ref()
+        .expect("original ELF image")
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == 1)
+        .count();
+    let loads: Vec<_> = output
+        .elf_image
+        .as_ref()
+        .expect("output ELF image")
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == 1)
+        .collect();
+    for header in &loads {
+        assert_eq!(header.p_align, page_align);
+        assert_eq!(
+            header.p_vaddr % page_align,
+            header.p_offset % page_align,
+            "PT_LOAD VA/file congruence at {header:?}"
+        );
+    }
+
+    assert!(loads.len() > original_loads, "missing appended PT_LOAD");
+    let appended = &loads[original_loads..];
+    if matches!(position, InitialiserPosition::Append) {
+        assert_eq!(appended.len(), 2, "Append needs distinct RX/RW loads");
+        assert_eq!(appended[0].p_flags, 4 | 1, "appended code is R-X");
+        assert_eq!(appended[1].p_flags, 4 | 2, "appended data is R-W");
+        assert_eq!(appended[0].p_filesz, page_align, "one code padding page");
+    } else {
+        assert_eq!(appended.len(), 1, "slot hijack appends one R-X load");
+        assert_eq!(appended[0].p_flags, 4 | 1, "appended code is R-X");
+    }
+    let last = appended.last().expect("appended PT_LOAD");
+    assert_eq!(
+        written.len() as u64,
+        last.p_offset + last.p_filesz,
+        "output ends at the exact appended/PHT extent"
+    );
+}
+
 fn run_initialiser_case(
     library_mode: &str,
     wrapper_mode: &str,
     position: InitialiserPosition,
     expected: &str,
+    page_align: u64,
 ) {
     let fixtures = harness_dir().join("fixtures");
-    let input_path = fixtures.join(format!("libinitialiser-{library_mode}.so"));
+    let input_path = fixtures.join(initialiser_fixture_name(library_mode, page_align));
     let input = std::fs::read(&input_path).expect("read initialiser runtime library");
     let container = Container::from_bytes(&input).expect("parse initialiser runtime library");
     let mark_name = format!("mark_injected_{wrapper_mode}");
@@ -282,9 +345,11 @@ fn run_initialiser_case(
     let written = editor
         .commit_to_bytes()
         .expect("commit initialiser runtime edit");
-    let file_name = format!("libinitialiser-{library_mode}-{wrapper_mode}-{position:?}.so");
+    assert_runtime_page_layout(&input, &written, page_align, position);
+    let file_name =
+        format!("libinitialiser-{library_mode}-{wrapper_mode}-{position:?}-{page_align:x}.so");
     let output_path = ensure_scratch_dir().join(&file_name);
-    std::fs::write(&output_path, written).expect("write mutated initialiser library");
+    std::fs::write(&output_path, &written).expect("write mutated initialiser library");
     let library_path = format!("/work/scratch/{file_name}");
     assert_eq!(
         run_initialiser_host(&library_path),
@@ -306,16 +371,31 @@ fn elf32_initialisers_execute_and_chain_under_qemu() {
         String::from_utf8_lossy(&build.stderr)
     );
 
-    for mode in ["arm", "thumb"] {
-        assert_eq!(
-            run_initialiser_host(&format!("/work/fixtures/libinitialiser-{mode}.so")),
-            "2 1 2",
-            "baseline constructor order for {mode}"
-        );
-        for wrapper_mode in ["arm", "thumb"] {
-            run_initialiser_case(mode, wrapper_mode, InitialiserPosition::First, "3 4 1 2");
+    for page_align in [0x1000, 0x4000, 0x10000] {
+        for mode in ["arm", "thumb"] {
+            let fixture = initialiser_fixture_name(mode, page_align);
+            assert_eq!(
+                run_initialiser_host(&format!("/work/fixtures/{fixture}")),
+                "2 1 2",
+                "baseline constructor order for {mode} at {page_align:#x}"
+            );
+            for wrapper_mode in ["arm", "thumb"] {
+                run_initialiser_case(
+                    mode,
+                    wrapper_mode,
+                    InitialiserPosition::First,
+                    "3 4 1 2",
+                    page_align,
+                );
+            }
+            run_initialiser_case(mode, mode, InitialiserPosition::Last, "3 1 4 2", page_align);
+            run_initialiser_case(
+                mode,
+                mode,
+                InitialiserPosition::Append,
+                "3 1 2 4",
+                page_align,
+            );
         }
-        run_initialiser_case(mode, mode, InitialiserPosition::Last, "3 1 4 2");
-        run_initialiser_case(mode, mode, InitialiserPosition::Append, "3 1 2 4");
     }
 }
